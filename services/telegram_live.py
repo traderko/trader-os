@@ -776,9 +776,9 @@ class TelegramLive:
 
             async def run():
                 if nsl:
-                    await self._apply_level(client, token, chat_id, aid, "sl", rsl, nsl, me)
+                    await self._apply_level(client, token, chat_id, aid, "sl", rsl, nsl, me, whole=targets)
                 if ntp:
-                    await self._apply_level(client, token, chat_id, aid, "tp", rtp, ntp, me)
+                    await self._apply_level(client, token, chat_id, aid, "tp", rtp, ntp, me, whole=targets)
             self._bg(run())
             return "같은 SL/TP 거는 중"
         if data.startswith("pos:pick:"):
@@ -806,7 +806,7 @@ class TelegramLive:
 
             async def run_pick():
                 for f, v, need in jobs:
-                    await self._apply_level(client, token, chat_id, aid, f, v, need, me)
+                    await self._apply_level(client, token, chat_id, aid, f, v, need, me, whole=targets)
             self._bg(run_pick())
             return "맞추는 중"
         if data.startswith("pos:set:"):
@@ -839,11 +839,33 @@ class TelegramLive:
             return "본전 SL 설정 중"
         cur = targets[0].get(field) if len(targets) == 1 else None
         label = "SL(손절)" if field == "sl" else "TP(익절)"
+        name = label.split('(')[0]
+        dg = me.get("digits")
+        # 지금 손익 · 지금 걸린 SL/TP 에 닿으면 손익 (수수료 · 스왑 포함)
+        pnl_lines = []
+        try:
+            at, now, bal = await self._at_price(aid, me, targets)
+            pnl_lines.append(f"지금 손익 <b>{_money(now)}</b>{_pct(now, bal)}")
+            from services.sltp import level_options
+            for f in (("sl", "tp") if field == "sl" else ("tp", "sl")):
+                o = level_options(targets, f)
+                nm = "SL" if f == "sl" else "TP"
+                if len(o) == 1 and all(p.get(f) for p in targets):
+                    v = at(o[0]["value"])
+                    pnl_lines.append(f"지금 {nm} {self._fmt_price(o[0]['value'], dg)} → 닿으면 <b>{_money(v)}</b>{_pct(v, bal)}")
+                elif o:                                     # 포지션마다 다름 - 값마다 '전부 그 값이면' 손익
+                    pnl_lines.append(f"지금 {nm} 값이 {len(o)}가지" + (" (빠진 것 있음)" if any(not p.get(f) for p in targets) else "")
+                                     + " · 전부 그 값이면: " + " · ".join(f"{self._fmt_price(x['value'], dg)} → {_money(at(x['value']))}" for x in o[:3]))
+                else:
+                    pnl_lines.append(f"지금 {nm} 없음")
+        except Exception as e:
+            print(f"[telegram_live] SL/TP 손익 계산 실패: {e}")
         r = await self._send(
             client, token, chat_id,
             f"{self._describe(me, targets)}\n{label} 가격을 보내세요.\n"
-            f"현재가 {self._fmt_price(me.get('price_current'), me.get('digits'))}"
-            + (f" · 지금 {label.split('(')[0]} {self._fmt_price(cur, me.get('digits'))}" if len(targets) == 1 else "")
+            f"현재가 {self._fmt_price(me.get('price_current'), dg)}"
+            + (f" · 지금 {name} {self._fmt_price(cur, dg)}" if len(targets) == 1 and not pnl_lines else "")
+            + ("\n" + "\n".join(pnl_lines) if pnl_lines else "")
             + "\n금액도 됩니다: <code>-200</code> 손실 200 자리 · <code>+100</code> 수익 100 자리 · <code>-2%</code> 잔고의 2%"
             + "\n0 을 보내면 해제 · 그만두려면 /cancel",
             reply_markup={"force_reply": True, "input_field_placeholder": "예: 3990.5 또는 -200"},
@@ -968,6 +990,11 @@ class TelegramLive:
         """SL/TP 가 서로 다를 때 - 값마다 버튼 (최근에 고친 값이 맨 앞)"""
         d = me.get("digits")
         lines = [f"📋 <b>맞추기</b> · {self._describe(me, targets)}", "어느 값으로 전부 맞출까요?"]
+        try:
+            at, now, bal = await self._at_price(aid, me, targets)
+            lines.append(f"지금 손익 {_money(now)}{_pct(now, bal)} · 아래는 전부 그 값으로 맞췄을 때 닿으면 손익 (수수료 · 스왑 포함)")
+        except Exception:
+            at, bal = None, None
         rows, recent_any = [], False
         for f in ("sl", "tp"):
             o = opts[f]
@@ -977,23 +1004,41 @@ class TelegramLive:
                 continue
             if len(o) == 1:
                 left = sum(1 for p in targets if not p.get(f))
-                lines.append(f"{name}: {self._fmt_price(o[0]['value'], d)} 하나" + (f" (빠진 {left}개는 이 값으로)" if left else ""))
+                lines.append(f"{name}: {self._fmt_price(o[0]['value'], d)} 하나" + (f" (빠진 {left}개는 이 값으로)" if left else "")
+                             + (f" → {_money(at(o[0]['value']))}{_pct(at(o[0]['value']), bal)}" if at else ""))
                 continue
             lines.append(f"{name}: 값이 {len(o)}가지")
+            if at:
+                for x in o[:4]:
+                    v = at(x["value"])
+                    lines.append(f"  · {name} {self._fmt_price(x['value'], d)} ({x['count']}개) → <b>{_money(v)}</b>{_pct(v, bal)}")
             row = []
             for i, x in enumerate(o[:4]):
                 recent = i == 0 and x["changed"] > 0
                 recent_any |= recent
-                row.append({"text": f"{name} {self._fmt_price(x['value'], d)} · {x['count']}개" + (" · 최근 고침" if recent else ""),
+                row.append({"text": f"{name} {self._fmt_price(x['value'], d)} · {x['count']}개" + (" · 최근" if recent else "")
+                                    + (f" → {_money(at(x['value']))}" if at else ""),
                             "callback_data": f"pos:pick:{f}:{aid}:{me['ticket']}:{x['value']!r}"})
             rows += [[b] for b in row]
         if recent_any:
-            rows.insert(0, [{"text": "⚡ 최근 고친 값으로 맞추기" + (" (SL·TP 둘 다)" if all(len(opts[f]) > 1 for f in ("sl", "tp")) else ""), "callback_data": f"pos:pick:both:{aid}:{me['ticket']}"}])
+            both = all(len(opts[f]) > 1 for f in ("sl", "tp"))
+            first = next((opts[f][0]["value"] for f in ("sl", "tp") if len(opts[f]) > 1 and opts[f][0]["changed"] > 0), None)
+            rows.insert(0, [{"text": "⚡ 최근 고친 값으로 맞추기" + (" (SL·TP 둘 다)" if both else "")
+                                     + (f" → {_money(at(first))}" if at and first and not both else ""),
+                             "callback_data": f"pos:pick:both:{aid}:{me['ticket']}"}])
         if not recent_any:
             lines.append("<i>어느 값을 최근에 고쳤는지 모릅니다 (서버가 켜진 뒤 바뀐 게 없음). 맞출 값을 직접 고르세요</i>")
         await self._send(client, token, chat_id, "\n".join(lines), reply_markup={"inline_keyboard": rows})
 
-    async def _apply_level(self, client, token, chat_id, aid, field, price, targets, me) -> None:
+    async def _at_price(self, aid: int, me: dict, targets: list[dict]) -> tuple:
+        """가격 → 그 가격에 닿으면 손익 (수수료 · 스왑 포함) 을 계산하는 함수, 지금 손익, 잔고"""
+        fee = -abs(await _fee_rate(aid, me["symbol"])) * sum(p["volume"] for p in targets)
+        swap = sum(p.get("swap") or 0 for p in targets)
+        now = sum(p.get("profit") or 0 for p in targets) + swap + fee
+        return (lambda price: sum(_proj(p, price) for p in targets) + swap + fee), now, await _balance(aid)
+
+    async def _apply_level(self, client, token, chat_id, aid, field, price, targets, me, whole: list | None = None) -> None:
+        """targets 에 SL/TP 를 걸고 결과 + 닿으면 손익. whole = [📋 맞추기] 처럼 일부만 고칠 때 손익을 낼 같은 종목 · 방향 전체"""
         cur = me.get("price_current") or 0
         buy = me["type"] == 0
         label = "SL" if field == "sl" else "TP"
@@ -1029,11 +1074,15 @@ class TelegramLive:
         what = "해제" if not price else self._fmt_price(price, me.get("digits"))
         msg = f"{'✅' if not failed else '⚠️'} {self._describe(me, targets)}\n{label} {what} · {okn}/{len(targets)}개 적용"
         if price:
-            fee = -abs(await _fee_rate(aid, me["symbol"])) * sum(p["volume"] for p in targets)
-            swap = sum(p.get("swap") or 0 for p in targets)
-            t = sum(_proj(p, price) for p in targets) + swap + fee
-            now = sum(p.get("profit") or 0 for p in targets) + swap + fee
-            msg += f"\n닿으면 <b>{_money(t)}</b>{_pct(t, await _balance(aid))} · 지금 대비 {_s(t - now)} (수수료·스왑 포함)"
+            base = whole if whole and len(whole) > len(targets) else targets
+            if base is not targets:
+                msg += f" (이제 같은 종목 · 방향 {len(base)}개 전부 이 값)"
+            fee = -abs(await _fee_rate(aid, me["symbol"])) * sum(p["volume"] for p in base)
+            swap = sum(p.get("swap") or 0 for p in base)
+            t = sum(_proj(p, price) for p in base) + swap + fee
+            now = sum(p.get("profit") or 0 for p in base) + swap + fee
+            msg += (f"\n닿으면{' (' + str(len(base)) + '개 전체)' if base is not targets else ''} <b>{_money(t)}</b>"
+                    f"{_pct(t, await _balance(aid))} · 지금 {_money(now)} 대비 {_s(t - now)} (수수료·스왑 포함)")
         if failed:
             reasons = {f.get("reason", "") for f in failed}
             msg += "\n실패: " + html.escape(", ".join(sorted(reasons))[:200])
