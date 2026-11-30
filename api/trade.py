@@ -670,9 +670,18 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
         except Exception as e:
             print(f"[trade] 같은 SL/TP 버튼 실패: {e}")
         if len(same) > 1:
-            buttons.append([{"text": f"🛑 SL 전체 {len(same)}개", "callback_data": f"pos:sl:a:{key}"},
-                            {"text": f"🎯 TP 전체", "callback_data": f"pos:tp:a:{key}"},
-                            {"text": "⚖️ 평단 SL", "callback_data": f"pos:be:a:{key}"}])
+            row = [{"text": f"🛑 SL 전체 {len(same)}개", "callback_data": f"pos:sl:a:{key}"},
+                   {"text": f"🎯 TP 전체", "callback_data": f"pos:tp:a:{key}"},
+                   {"text": "⚖️ 평단 SL", "callback_data": f"pos:be:a:{key}"}]
+            # 같은 종목 · 방향 포지션끼리 SL/TP 가 제각각이면 [📋 맞추기] (실시간 현황과 같은 버튼 - 어느 값으로 맞출지 고름)
+            try:
+                from services.sltp import ref_levels
+                _, _, msl, mtp = ref_levels(same, 10 ** 18)
+                if msl or mtp:
+                    row.append({"text": "📋 맞추기", "callback_data": f"pos:sameall:{account_id}:{data.ticket}"})
+            except Exception as e:
+                print(f"[trade] 맞추기 버튼 실패: {e}")
+            buttons.append(row)
         tag_row = _tag_button("o", [trade.id] if trade is not None else [])
         if tag_row:
             buttons.append(tag_row)
