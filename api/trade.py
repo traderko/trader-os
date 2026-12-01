@@ -255,13 +255,9 @@ async def create_trade(
         # 청산 체결의 방향은 반대(BUY 포지션을 닫으면 SELL 체결)라서 진입 방향은 기록된 거래에서 가져옴
         side = trade.position if trade.position and trade.price_open is not None else ("BUY" if data.position == "SELL" else "SELL")
         net = (data.profit or 0) + (data.commission or 0)
-        fcm.send(
-            "🔒 잠금 중 진입 → 강제청산",
-            f"{data.symbol} {side} {data.volume:g}lot · 손익 {net:+,.2f}"
-            + (f"\n잠금 사유: {lock_why}" if lock_why else "")
-            + "\n거래 잠금 상태에서 들어간 포지션이라 tradeLock EA가 바로 청산했습니다.",
-            json.dumps({"type": "trade_lock_forced_close", "symbol": data.symbol, **payload}),
-        )
+        # 잠금 중 여러 번 들어가면 강제청산도 여러 번 → 알림은 잠깐 모아서 한 번 (긴급 다시 알림도 한 개만)
+        _forced_add(account.id, fcm, {"symbol": data.symbol, "side": side, "volume": float(data.volume or 0),
+                                      "net": net, "why": lock_why}, payload)
     elif data.entry_type == "CLOSE" and getattr(data, "magic", 0) == LOSS_LIMIT_MAGIC:
         pass   # 일일 손실 한도로 한꺼번에 청산한 것 - 워커가 요약 알림을 따로 보냄
     else:
@@ -275,7 +271,61 @@ async def create_trade(
 
 
 _bg: set = set()
-_close_tasks: dict = {}             # 거래 id → 청산 정보 저장 중인 작업 (알림이 기다림)
+_close_tasks: dict = {}
+
+# 잠금 중 진입 → 강제청산 알림 모으기: 첫 건 뒤 FORCED_WAIT 초 동안 (계속 오면 최대 FORCED_MAX 초) 모아 한 번에
+FORCED_WAIT, FORCED_MAX = 15, 60
+_forced: dict = {}                  # 계좌 id → {"items": [...], "first": 시각, "last": 시각, "task": 작업}
+
+
+def _forced_add(aid: int, fcm: FCMService, item: dict, payload: dict) -> None:
+    import asyncio
+    import time
+    now = time.time()
+    b = _forced.get(aid)
+    if b is None:
+        b = _forced[aid] = {"items": [], "first": now, "last": now, "payload": payload}
+        t = asyncio.create_task(_forced_flush(aid, fcm))
+        _bg.add(t)
+        t.add_done_callback(_bg.discard)
+    b["items"].append(item)
+    b["last"] = now
+
+
+async def _forced_flush(aid: int, fcm: FCMService) -> None:
+    import asyncio
+    import time
+    while True:
+        await asyncio.sleep(1)
+        b = _forced.get(aid)
+        if b is None:
+            return
+        now = time.time()
+        if now - b["last"] >= FORCED_WAIT or now - b["first"] >= FORCED_MAX:
+            break
+    b = _forced.pop(aid)
+    items = b["items"]
+    n = len(items)
+    total = sum(x["net"] for x in items)
+    groups: dict = {}
+    for x in items:
+        g = groups.setdefault((x["symbol"], x["side"]), [0, 0.0, 0.0])
+        g[0] += 1
+        g[1] += x["volume"]
+        g[2] += x["net"]
+    lines = [f"{sym} {side} {vol:g}lot" + (f" ({cnt}건)" if cnt > 1 else "") + f" · 손익 {net:+,.2f}"
+             for (sym, side), (cnt, vol, net) in groups.items()]
+    whys = []
+    for x in items:
+        if x["why"] and x["why"] not in whys:
+            whys.append(x["why"])
+    title = "🔒 잠금 중 진입 → 강제청산" + (f" {n}건" if n > 1 else "")
+    body = ("\n".join(lines) + (f"\n합계 손익 {total:+,.2f}" if len(groups) > 1 else "")
+            + (f"\n잠금 사유: {' · '.join(whys)}" if whys else "")
+            + "\n거래 잠금 상태에서 들어간 포지션이라 tradeLock EA가 바로 청산했습니다."
+            + ("\n잠금 중에는 진입할 때마다 바로 청산돼요. 잠금이 풀린 뒤 들어가세요." if n > 1 else ""))
+    sym0 = items[0]["symbol"]
+    fcm.send(title, body, json.dumps({"type": "trade_lock_forced_close", "symbol": sym0, "count": n, **b["payload"]}))             # 거래 id → 청산 정보 저장 중인 작업 (알림이 기다림)
 
 # 청산 이유 → 알림·웹에 쓰는 말
 CLOSE_REASON_KR = {"sl": "🛑 SL에 걸림", "tp": "🎯 TP에 걸림", "manual": "✋ 직접 청산", "auto": "🤖 자동 청산",
