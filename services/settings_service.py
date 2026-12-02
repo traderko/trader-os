@@ -128,6 +128,8 @@ DEFAULTS: dict = {
                              "asia_open": True, "euro_open": True, "us_open": True},
             "margin_use":   {"enabled": True, "text": "되돌리지 않고, 바로 가지 않는 곳에서 비중을 키웠는가?\n너무 많은 손실을 감내하고 있는가?",
                              "levels": [10, 20, 30], "repeat": 0},
+            "float_loss":   {"enabled": True, "text": "손절 계획대로 버티고 있는가, 아니면 희망으로 버티고 있는가?",
+                             "levels": [5, 10, 20], "repeat": 0},
             "loss_warn":    {"enabled": True, "text": "나의 최대손실 비율을 허용하였는가?\n너무 많은 손실을 감내하고 있는가?"},
             "same_price":   {"enabled": True, "text": "차트에서 보여준 근거보다 나의 희망회로가 더 우선시되는가?", "minutes": 30, "count": 3, "pct": 0.2},
             "size_jump":    {"enabled": True, "text": "되돌리지 않고, 바로 가지 않는 곳에서 비중을 키웠는가?", "ratio": 2.0, "lookback": 20},

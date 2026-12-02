@@ -28,6 +28,7 @@
 | `/grids` | 진행 중인 구간매매·청산 | [구간매매 (KTR 분할 진입)](grid.md) |
 | `/ktr` | KTR 표 (장 × 시간봉) · /ktr 최근 (7거래일) · /ktr 브리핑 | [KTR · 장 시작 브리핑](ktr.md) |
 | `/margin` | 증거금 사용률 알림 · 잠금 (/margin 알림 10 20 30 · /margin 잠금 20) | [증거금 경고 · 증거금 잠금](margin.md) |
+| `/lossrate` | 평가손실 경고 - 잔고의 몇 % 손실에서 알릴지 (/손실률 5 10 20) | [평가손실 경고](float-loss.md) |
 | `/bars` | 과거 봉 파일로 받기 (/bars 90 · /bars 90 gold) | [KTR · 장 시작 브리핑](ktr.md) |
 | `/reasons` | 근거 없는 거래 모아 보기 (/근거 3일) | [근거 태그 · 근거별 성과](reasons.md) |
 | `/events` | 이번 주 지표 발표·지표일 잠금 (/지표) | [지표 발표일 잠금 · 이번 주 지표](events.md) |

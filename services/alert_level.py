@@ -42,6 +42,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("nosl_result", "손절 없는 포지션 청산 · 버팀 · 취소", "high", "체결"),
     ("guide:margin_use", "증거금 경고 (10 · 20 · 30%)", "high", "증거금"),
     ("daily_loss_warn", "일일 손실 경고", "high", "손실 한도"),
+    ("guide:float_loss", "평가손실 경고 (잔고의 5 · 10 · 20%)", "high", "손실 한도"),
     ("breakout", "돌파캔들(BOB) · 반대 포지션", "high", "시장"),
     ("trade_lock_consec_loss", "연속 손절 잠금", "high", "잠금"),
     ("loss_reentry", "손실 직후 빠른 재진입", "high", "체결"),

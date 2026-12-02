@@ -1499,6 +1499,9 @@ class TelegramLive:
                             await ktr_brief.cmd(self, client, token, cid, _a)
                         else:
                             await telegram_grid.cmd_ktr(self, client, token, cid, _a)
+                    elif mine and (text.startswith("/손실률") or text.startswith("/lossrate")):
+                        from services import float_loss
+                        await float_loss.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/증거금") or text.startswith("/margin")):
                         from services import margin_alert       # 증거금 사용률 알림 켜기·끄기 · 단계
                         await margin_alert.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1867,6 +1870,7 @@ class TelegramLive:
                             {"command": "grids", "description": "진행 중인 구간매매·청산"},
                             {"command": "ktr", "description": "KTR 표 (장 × 시간봉) · /ktr 최근 (7거래일) · /ktr 브리핑"},
                             {"command": "margin", "description": "증거금 사용률 알림 · 잠금 (/margin 알림 10 20 30 · /margin 잠금 20)"},
+                            {"command": "lossrate", "description": "평가손실 경고 - 잔고의 몇 % 손실에서 알릴지 (/손실률 5 10 20)"},
                             {"command": "bars", "description": "과거 봉 파일로 받기 (/bars 90 · /bars 90 gold)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},
                             {"command": "events", "description": "이번 주 지표 발표·지표일 잠금 (/지표)"},

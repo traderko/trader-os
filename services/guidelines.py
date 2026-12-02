@@ -19,6 +19,8 @@
 #     event_hold   고영향 지표 발표·장 시작(아시아·유로·미국) N분 전인데 포지션을 들고 있음
 #     margin_use   증거금 사용률(사용 증거금 ÷ 평가금)이 정한 단계(예: 10·20·30%)를 넘음 - 단계마다 한 번,
 #                  그 단계 아래로 내려갔다가 다시 넘으면 또 (repeat 분마다 다시, 0 = 한 번만)
+#     float_loss   들고 있는 포지션 평가손실(평가금 - 잔고)이 잔고의 정한 단계(예: 5·10·20%)를 넘음 - margin_use 와 같은 방식
+#                  (텔레그램 /손실률 로 설정 - services/float_loss.py)
 #     random_items 지침 목록에서 무작위 시각(gap_min~gap_max 분 간격)마다 N개 - 정한 시간대·요일만
 #   워커 (trade_lock_worker.py)
 #     loss_warn    일일 손실 한도 '경고' 단계 알림에 지침을 덧붙임
@@ -97,6 +99,10 @@ RULES = [
      "desc": "증거금 사용률(사용 증거금 ÷ 평가금, 실시간 현황의 '증거금 %')이 정한 단계를 넘으면 · 진입으로 넘었으면 체결 즉시 '비중 경고'로 (이번 진입 크기와 같이) · 단계마다 한 번, 내려갔다 다시 넘으면 또",
      "params": [{"k": "levels", "label": "% 단계 (쉼표로)", "type": "levels"},
                 {"k": "repeat", "label": "분마다 다시 (그 단계 위에 있는 동안 · 0 = 한 번만)", "type": "int"}]},
+    {"key": "float_loss", "label": "평가손실 경고",
+     "desc": "들고 있는 포지션 평가손실(평가금 - 잔고, SL 이 있어도)이 잔고의 정한 단계를 넘으면 · 청산은 안 함 · 단계마다 한 번, 내려갔다 다시 넘으면 또 · 텔레그램 /손실률",
+     "params": [{"k": "levels", "label": "% 단계 (쉼표로)", "type": "levels"},
+                {"k": "repeat", "label": "분마다 다시 (그 단계 위에 있는 동안 · 0 = 한 번만)", "type": "int"}]},
     {"key": "loss_warn", "label": "일일 손실 경고", "desc": "일일 손실 한도 '경고' 단계 알림에 덧붙임 (잠금 규칙 탭의 일일 손실 한도가 켜져 있어야 함)",
      "params": []},
     {"key": "random_items", "label": "무작위 지침", "notext": True,
@@ -162,6 +168,7 @@ _rand_next: dict = {"at": None, "sig": None}   # 무작위 지침: 다음에 보
 _rand_bag: list[str] = []                       # 아직 안 보낸 지침 (한 바퀴 - 다 쓰면 다시 만듦)
 _rand_sig: tuple = ()                           # 한 바퀴를 만들 때의 목록·중요도 (바뀌면 새로 만듦)
 _margin_lvl: dict[int, tuple] = {}    # 계좌 → (알린 단계 %, 마지막으로 보낸 시각) (margin_use)
+_float_lvl: dict[int, tuple] = {}     # 계좌 → (알린 단계 %, 마지막으로 보낸 시각) (float_loss)
 MARGIN_HYST = 1.0                     # 단계 아래로 이만큼(%p) 더 내려가야 '내려갔다'로 봄 (경계에서 왔다갔다 할 때 알림 폭주 방지)
 
 
@@ -337,7 +344,7 @@ async def loop() -> None:
     await asyncio.sleep(30)
     while True:
         try:
-            if cfg().get("enabled", True) and (rule("no_sl") or rule("event_hold") or rule("margin_use")):
+            if cfg().get("enabled", True) and (rule("no_sl") or rule("event_hold") or rule("margin_use") or rule("float_loss")):
                 await _check_positions()
         except Exception as e:
             print(f"[guideline] 주기 확인 실패: {e}")
@@ -401,7 +408,7 @@ async def _check_positions() -> None:
                     if at <= horizon:
                         upcoming.append((at, name))
 
-    r_sl, r_mg = rule("no_sl"), rule("margin_use")
+    r_sl, r_mg, r_fl = rule("no_sl"), rule("margin_use"), rule("float_loss")
     alive, checked = set(), set()
     for a in accounts:
         try:
@@ -412,6 +419,8 @@ async def _check_positions() -> None:
         acc = f"계좌 {a.account_number}"
         if r_mg:
             await _check_margin(a, acc, r_mg)
+        if r_fl:
+            await _check_float(a, acc, r_fl, positions)
         if r_sl:
             _load_state()
             # 포지션마다 한 번만 (repeat 분이 있으면 SL 걸 때까지 그 간격으로 다시). 걸린 포지션들은 한 메시지로
@@ -632,6 +641,48 @@ async def _check_margin(a, acc: str, r: dict, entry: str | None = None) -> None:
                + (f" · 마진 레벨 {float(info.get('margin_level') or 0):,.0f}%" if info.get("margin_level") else ""))
         kind = "비중 경고" if entry else "증거금 경고"
         fire("margin_use", a.id, f"{cur:g}", ctx, cooldown_sec=0, title=f"🚨 {kind}" if top else f"⚠️ {kind}")
+
+
+async def _check_float(a, acc: str, r: dict, positions: list) -> None:
+    """평가손실(평가금 - 잔고)이 잔고의 단계를 넘으면 경고 (margin_use 와 같은 방식 - 같은 단계는 한 번)"""
+    from services.worker_client import worker_get
+    try:
+        info = await asyncio.wait_for(worker_get(a.id, "/account-info"), timeout=5)
+    except Exception:
+        return
+    bal, eq = float(info.get("balance") or 0), float(info.get("equity") or 0)
+    if bal <= 0:
+        return
+    fl = eq - bal
+    loss = max(0.0, -fl / bal * 100)
+    levels = sorted(float(x) for x in (r.get("levels") or []))
+    if not levels:
+        return
+    cur = max((x for x in levels if loss >= x), default=0.0)
+    told, last = _float_lvl.get(a.id, (0.0, 0.0))
+    if cur < told and loss < told - MARGIN_HYST:          # 내려감 → 다시 넘으면 또 알림
+        told = cur
+        _float_lvl[a.id] = (told, last)
+    if not cur:
+        return
+    rep_sec = int(r.get("repeat", 0) or 0) * 60
+    if cur > told or (cur == told and rep_sec and time.time() - last >= rep_sec - 5):
+        _float_lvl[a.id] = (cur, time.time())
+        top = cur == levels[-1]
+        nxt = next((x for x in levels if x > cur), None)
+        by: dict[tuple, list] = {}
+        for p in positions:
+            by.setdefault((p["symbol"], "BUY" if p.get("type") == 0 else "SELL"), []).append(p)
+        rows = []
+        for (sym, side), ps in sorted(by.items(), key=lambda kv: sum((p.get("profit") or 0) + (p.get("swap") or 0) for p in kv[1])):
+            pl = sum((p.get("profit") or 0) + (p.get("swap") or 0) for p in ps)
+            rows.append(f"· {sym} {side} {sum(p['volume'] for p in ps):g}lot" + (f" ({len(ps)}개)" if len(ps) > 1 else "")
+                        + f" · {pl:+,.2f}" + ("" if all(p.get("sl") for p in ps) else " · SL 없음" if not any(p.get("sl") for p in ps) else " · SL 없는 것 있음"))
+        ctx = (f"{acc} · 평가손실 {fl:+,.2f} (잔고의 {loss:.1f}% · {cur:g}% 넘음"
+               + (" · 마지막 단계)" if top else f" · 다음 경고 {nxt:g}%)")
+               + f"\n잔고 {bal:,.2f} · 평가금 {eq:,.2f}\n" + "\n".join(rows[:8])
+               + "\n(청산은 하지 않습니다 · 설정 /손실률)")
+        fire("float_loss", a.id, f"{cur:g}", ctx, cooldown_sec=0, title="🚨 평가손실 경고" if top else "📉 평가손실 경고")
 
 
 # ── 지침 → 확인 문구 ────────────────────────────────────────────────
