@@ -39,7 +39,7 @@ from db.models.account import Account
 from db.models.trade_lock_phrase import TradeLockPhrase
 from db.session import AsyncSessionLocal
 from services import trade_lock_service as lock_svc
-from services.settings_service import telegram_cfg
+from services.settings_service import telegram_cfg, update_settings
 from services.worker_client import worker_get
 from services import symbols
 
@@ -1267,11 +1267,37 @@ class TelegramLive:
     SIM_HELP = ("<b>/sim 사용법</b> - 이 가격에 청산하면 오는 알림을 미리 봅니다\n"
                 "• <code>/sim sell 30673 30589 0.2</code> - 방향 진입가 청산가 랏\n"
                 "• <code>/sim buy 2650 2670 0.5 골드</code> - 종목을 정해서 (안 정하면 가격이 비슷한 보유 종목, 없으면 골드)\n"
-                "증거금·여유 증거금·최대 랏도 같이 보여 줍니다.")
+                "증거금·여유 증거금·최대 랏도 같이 보여 줍니다.\n\n"
+                "<b>체결 알림 아래 'N배였다면' 줄</b>\n"
+                "• <code>/sim 끄기</code> · <code>/sim 켜기</code> - 끄고 켜기 (알림의 [🙈 배수 시뮬레이션 끄기] 버튼도 같음)\n"
+                "• <code>/sim 배수 5 10</code> - 몇 배로 볼지")
 
     async def sim(self, client, token, chat_id: str, args: str) -> None:
         from services.simulate import simulate
         parts = args.replace(",", "").split()
+        # 체결 알림 아래 'N배였다면' 줄 켜고 끄기
+        if parts and parts[0] in ("끄기", "꺼", "off", "켜기", "켜", "on", "배수"):
+            if parts[0] == "배수":
+                try:
+                    mult = [float(x.rstrip("배x")) for x in parts[1:]]
+                    mult = [int(x) if x == int(x) else x for x in mult if 0 < x <= 1000]
+                except ValueError:
+                    mult = []
+                if not mult:
+                    await self._send(client, token, chat_id, "예: <code>/sim 배수 5 10</code>")
+                    return
+                try:
+                    update_settings({"telegram": {"trade_sim": True, "trade_sim_mult": mult}})
+                except ValueError as e:
+                    await self._send(client, token, chat_id, f"⚠️ {html.escape(str(e))}")
+                    return
+            else:
+                update_settings({"telegram": {"trade_sim": parts[0] in ("켜기", "켜", "on")}})
+            cfg = telegram_cfg()
+            await self._send(client, token, chat_id, (
+                f"🧪 체결 알림 아래 배수 시뮬레이션: <b>켜짐</b> ({', '.join(f'{m:g}배' for m in cfg['trade_sim_mult'])})"
+                if cfg["trade_sim"] else "🙈 체결 알림 아래 배수 시뮬레이션: <b>꺼짐</b> (다시 켜기: /sim 켜기)"))
+            return
         if len(parts) < 4 or parts[0].lower() not in ("buy", "sell", "b", "s", "매수", "매도", "롱", "숏", "long", "short"):
             await self._send(client, token, chat_id, self.SIM_HELP)
             return
@@ -1644,6 +1670,18 @@ class TelegramLive:
                         answer = "등록된 대화에서만 쓸 수 있습니다"
                     else:
                         answer = await nosl_guard.button(self, client, token, cid, data)
+                elif data == "simoff":                # 체결 알림 아래 'N배였다면' 줄 끄기 (다시 켜기: /sim 켜기)
+                    from services import alert_level
+                    if cid not in alert_level.chats():
+                        answer = "등록된 대화에서만 쓸 수 있습니다"
+                    else:
+                        update_settings({"telegram": {"trade_sim": False}})
+                        answer = "🙈 배수 시뮬레이션을 껐어요 - 다시 켜려면 /sim 켜기"
+                        m = cb.get("message") or {}
+                        rows = [r for r in ((m.get("reply_markup") or {}).get("inline_keyboard") or [])
+                                if not any(b.get("callback_data") == "simoff" for b in r)]
+                        await self._call(client, token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
+                                         reply_markup={"inline_keyboard": rows})
                 elif data.startswith("ua:"):          # 🔴 긴급 알림 [✅ 확인] - 다시 알림 멈춤 (services/alert_level.py)
                     from services import alert_level
                     if cid not in alert_level.chats():

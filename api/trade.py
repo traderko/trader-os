@@ -474,6 +474,8 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                 sim = await _mult_lines(db, account_id, items, cfg["trade_sim_mult"])
                 if sim:
                     body += "\n\n" + "\n".join(sim)
+                    # 한 번에 끌 수 있게 - 다시 켜기: /sim 켜기 (services/telegram_live.py)
+                    buttons = (buttons or []) + [[{"text": "🙈 배수 시뮬레이션 끄기", "callback_data": "simoff"}]]
     except Exception as e:
         print(f"[trade] 알림 문구 만들기 실패: {e}")
         title, body, buttons = f"[{data.entry_type}] {data.symbol}", f"{data.position} {data.volume:g}lot 📍{data.price}", None
