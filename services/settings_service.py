@@ -30,7 +30,8 @@ DEFAULTS: dict = {
         "consec_loss_lookback_hours": 24,    # 최근 몇 시간 안의 거래만 셈
         "consec_loss_unlock_minutes": 60,    # 문구 입력 시 풀리는 시간
         # 양방향 손절 잠금 (services/whipsaw_lock.py) - 매수 손절 뒤 매도 손절(또는 반대)이면 정한 시간 동안 풀 수 없게 잠금
-        "whipsaw_enabled": True,
+        "whipsaw_enabled": False,            # 기본 꺼짐 (관리 화면에서 켬)
+        "whipsaw_v2": True,                  # 기본값을 끔으로 바꾼 표시 - 아래 _migrate_legacy
         "whipsaw_lock_minutes": 60,          # 풀 수 없는 시간 (지나면 정기 재확인 문구로)
         "whipsaw_lookback_hours": 6,         # 두 손절 사이가 이 시간 안일 때만
         # 정기 재확인
@@ -242,6 +243,11 @@ def _migrate_legacy(data: dict) -> dict:
         lock["checkin_default"] = {"mode": "bars", "every": lock["day_block_hours"]}
     for k in _LEGACY_CHECKIN_KEYS:
         lock.pop(k, None)
+    # 양방향 손절 잠금은 처음(v0.18.29)에 기본 켜짐이었다가 기본 꺼짐으로 바뀜 → 그때 저장된 켜짐을 한 번 끔
+    # (이후 관리 화면에서 켜면 whipsaw_v2 가 같이 저장되어 그대로 유지)
+    if "whipsaw_enabled" in lock and "whipsaw_v2" not in lock:
+        lock["whipsaw_enabled"] = False
+        lock["whipsaw_v2"] = True
     if "sessions" not in lock and any(k in lock for k in _LEGACY_SESSION_KEYS):
         asia = copy.deepcopy(DEFAULTS["lock"]["sessions"][0])
         asia["enabled"] = lock.get("session_enabled", asia["enabled"])
@@ -309,7 +315,7 @@ def _validate(settings: dict) -> None:
 
     lock["daily_loss_enabled"] = bool(lock.get("daily_loss_enabled", False))
     lock["weekend_off"] = bool(lock.get("weekend_off", True))
-    lock["whipsaw_enabled"] = bool(lock.get("whipsaw_enabled", True))
+    lock["whipsaw_enabled"] = bool(lock.get("whipsaw_enabled", False))
     steps = [lock[k] for k in ("daily_loss_warn_pct", "daily_loss_block_pct", "daily_loss_close_pct") if lock[k] > 0]
     if steps != sorted(steps) or len(set(steps)) != len(steps):
         raise SettingsError("일일 손실 한도는 경고 < 새 진입 차단 < 전부 청산 순서로 커져야 합니다. (안 쓰는 단계는 0)")

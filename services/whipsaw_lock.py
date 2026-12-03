@@ -10,7 +10,7 @@
   - 잠그면서 문구 해제 기록(unlocked_until)도 지움 → 시간이 지나면 정기 재확인 문구를 다시 입력해야 거래 가능
   - 이미 더 늦게까지 걸린 잠금(수동 · 손실 한도)이 있으면 그대로 둠
   - 같은 손절 쌍으로는 한 번만 잠금 (마지막 손절 시각을 key 로 기억)
-설정: settings lock.whipsaw_enabled / whipsaw_lock_minutes / whipsaw_lookback_hours (관리 화면 잠금 규칙)
+설정 (기본 꺼짐): settings lock.whipsaw_enabled / whipsaw_lock_minutes / whipsaw_lookback_hours (관리 화면 잠금 규칙)
 상태: data/whipsaw_lock/<계좌id>.json {"locked": bool, "until": iso, "since": iso, "key": epoch}
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ MERGE_SEC = 60       # 같은 방향으로 이 초 안에 닫힌 건 한 번의 
 MIN_GAP_SEC = 30     # 매수 · 매도를 거의 동시에 닫은 건(양방향 동시 정리) 방향을 바꾼 손절로 보지 않음
 MIN_LOSS_PCT = 0.1   # 잔고의 이 % 보다 작은 손실(본전 근처 정리)은 손절로 세지 않음
                      # (지난 거래로 돌려 보니 이걸 빼면 잠금 횟수가 3분의 2로 줄고 막아 준 손실은 거의 같음)
-DEFAULTS = {"enabled": True, "minutes": 60, "lookback_hours": 6}
+DEFAULTS = {"enabled": False, "minutes": 60, "lookback_hours": 6}
 
 
 def cfg() -> dict:
