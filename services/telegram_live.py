@@ -1527,6 +1527,12 @@ class TelegramLive:
                             await ktr_brief.cmd(self, client, token, cid, _a)
                         else:
                             await telegram_grid.cmd_ktr(self, client, token, cid, _a)
+                    elif mine and (text.startswith("/날씨") or text.startswith("/weather")):
+                        from services import weather_brief      # 아침 날씨 · 동네 · 알림 시각
+                        await weather_brief.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/컨디션") or text.startswith("/condition")):
+                        from services import weather_brief      # 컨디션 기록 · 컨디션별 손익
+                        await weather_brief.cmd_condition(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/손실률") or text.startswith("/lossrate")):
                         from services import float_loss
                         await float_loss.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1710,6 +1716,15 @@ class TelegramLive:
                         from services import telegram_help
                         try:
                             answer = await telegram_help.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                        except Exception as e:
+                            answer = f"실패: {e}"[:190]
+                elif data.startswith("wx:") or data.startswith("cond:"):   # 날씨 동네 고르기 · 컨디션 기록 (services/weather_brief.py)
+                    if cid != str(telegram_cfg()["chat_id"] or ""):
+                        answer = "등록된 대화에서만 쓸 수 있습니다"
+                    else:
+                        from services import weather_brief
+                        try:
+                            answer = await weather_brief.button(self, client, token, cid, data, cb.get("message") or {})
                         except Exception as e:
                             answer = f"실패: {e}"[:190]
                 elif data.startswith("ktr7:"):        # 최근 7거래일 KTR (services/ktr_brief.py)
@@ -1900,6 +1915,8 @@ class TelegramLive:
                             {"command": "withdraw", "description": "출금 가능액 · 출금 알림 (/출금 알림 30 · /출금 큰수익 20)"},
                             {"command": "wallet", "description": "바이낸스 · 개인 지갑 잔고 (/잔고 · /잔고 추가 네트워크 주소 이름)"},
                             {"command": "events", "description": "이번 주 지표 발표·지표일 잠금 (/지표)"},
+                            {"command": "condition", "description": "오늘 컨디션 기록 · 컨디션별 손익 (/컨디션)"},
+                            {"command": "weather", "description": "오늘 날씨 · 동네 · 아침 알림 (/날씨 서울 강남구)"},
                             {"command": "stats", "description": "매매 통계 - 승률·PF·종목·장별 (/통계)"},
                             {"command": "bob", "description": "돌파캔들(BOB) 알림 - 반대 포지션 경고 · 시간봉 켜기·끄기"},
                             {"command": "oneway", "description": "원웨이 장 - 지금 몇 KTR 갔는지·알림 설정 (/원웨이)"},

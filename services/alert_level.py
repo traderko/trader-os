@@ -70,6 +70,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("event", "지표 발표 예정", "normal", "시장"),
     ("grid", "구간매매 시작 · 추가 리밋", "normal", "체결"),
     ("ktr_brief", "장 시작 KTR 브리핑", "quiet", "시장"),
+    ("weather", "아침 날씨 · 컨디션 체크", "normal", "생활"),
 ]
 _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}
 # 보내는 곳이 쓰는 이름 → 위 목록의 kind

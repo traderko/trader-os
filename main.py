@@ -460,6 +460,9 @@ async def lifespan(app: FastAPI):
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
+    # 14) 아침 날씨 · 컨디션 체크 (services/weather_brief.py - 일교차 · 갑자기 추워짐 경고)
+    from services import weather_brief
+    weather_task = asyncio.create_task(weather_brief.loop())
  
     yield
  
@@ -474,6 +477,7 @@ async def lifespan(app: FastAPI):
     market_task.cancel()
     ktr_brief_task.cancel()
     syminfo_task.cancel()
+    weather_task.cancel()
     await admin_app.stop_admin_server(admin_server, admin_task)
     watchdog_task.cancel()
     lag_task.cancel()
