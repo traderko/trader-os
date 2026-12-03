@@ -52,6 +52,7 @@ UNLOCK_TTL = 300             # 잠금 풀기 문구를 보여준 뒤 답장을 �
 TYPE_SEC_PER_CHAR = 0.15     # 이보다 빨리 온 답장은 붙여넣기로 보고 거절 (한글 직접 입력은 보통 글자당 0.2초 이상)
 
 _REASON = {"restricted_window": "정기 재확인", "consec_loss": "연속 손절", "manual": "수동 잠금"}
+_MANUAL_KR = {"loss_limit": "일일 손실 한도 잠금", "margin": "증거금 잠금", "whipsaw": "양방향 손절 잠금"}
 
 recent_chats: list[dict] = []      # 관리 화면 [chat id 찾기] 용
 # 대화방별로 마지막에 올라온 메시지 번호 - "맨 아래 유지" 방식에서 현황이 위로 밀렸는지 판단
@@ -188,7 +189,7 @@ def _lock_line(s: dict | None) -> str:
         if reason == "manual":
             if s.get("manual_kind") == "margin":
                 return f"<b>증거금 잠금</b> · 사용률이 내려가면 풀림 (추가 진입은 바로 청산){daily}"
-            what = "손실 한도 잠금" if s.get("manual_kind") == "loss_limit" else "수동 잠금"
+            what = {"loss_limit": "손실 한도 잠금", "whipsaw": "양방향 손절 잠금"}.get(s.get("manual_kind"), "수동 잠금")
             return f"<b>{what}</b> · {_hm(s.get('remaining_sec', 0))} 뒤 해제{daily}"
         return f"<b>잠김</b> · {html.escape(why)}{daily}"
     return f"거래 가능 · {_hm(s.get('remaining_sec', 0))} 뒤 재확인{daily}"
@@ -661,7 +662,8 @@ class TelegramLive:
                 return
             if st.get("reason") == "manual":
                 await self._send(client, token, chat_id,
-                                 f"🔒 {num} 은(는) 수동 잠금입니다. 문구로 풀 수 없고 {_hm(st.get('remaining_sec', 0))} 뒤에 풀립니다.")
+                                 f"🔒 {num} 은(는) {_MANUAL_KR.get(st.get('manual_kind'), '수동 잠금')}입니다. "
+                                 f"문구로 풀 수 없고 {_hm(st.get('remaining_sec', 0))} 뒤에 풀립니다.")
                 return
             types = st.get("phrase_types") or [st.get("phrase_type")]
             rows = (await db.execute(select(TradeLockPhrase.phrase, TradeLockPhrase.weight).where(

@@ -29,6 +29,10 @@ DEFAULTS: dict = {
         "consec_loss_threshold": 3,          # 이 횟수 이상 연속 손절이면 잠금
         "consec_loss_lookback_hours": 24,    # 최근 몇 시간 안의 거래만 셈
         "consec_loss_unlock_minutes": 60,    # 문구 입력 시 풀리는 시간
+        # 양방향 손절 잠금 (services/whipsaw_lock.py) - 매수 손절 뒤 매도 손절(또는 반대)이면 정한 시간 동안 풀 수 없게 잠금
+        "whipsaw_enabled": True,
+        "whipsaw_lock_minutes": 60,          # 풀 수 없는 시간 (지나면 정기 재확인 문구로)
+        "whipsaw_lookback_hours": 6,         # 두 손절 사이가 이 시간 안일 때만
         # 정기 재확인
         # 정기 재확인 규칙 목록 (관리 화면에서 추가·삭제). 시간대끼리 겹치면 안 됨.
         #   start_min / end_min: 한국 시간 기준 분(0~1410, 30분 단위). 끝이 시작보다 작으면 자정을 넘김.
@@ -173,6 +177,8 @@ _LOCK_RANGES = {
     "consec_loss_threshold": (1, 20),
     "consec_loss_lookback_hours": (1, 168),
     "consec_loss_unlock_minutes": (1, 24 * 60),
+    "whipsaw_lock_minutes": (1, 24 * 60),
+    "whipsaw_lookback_hours": (1, 48),
     "manual_lock_max_minutes": (1, 7 * 24 * 60),
     "daily_loss_warn_pct": (0, 50),
     "daily_loss_block_pct": (0, 50),
@@ -183,6 +189,8 @@ _LABELS = {
     "consec_loss_threshold": "연속 손절 횟수",
     "consec_loss_lookback_hours": "연속 손절 계산 기간(시간)",
     "consec_loss_unlock_minutes": "연속 손절 해제 시간(분)",
+    "whipsaw_lock_minutes": "양방향 손절 잠금 시간(분)",
+    "whipsaw_lookback_hours": "양방향 손절 계산 기간(시간)",
     "manual_lock_max_minutes": "수동 잠금 최대 시간(분)",
     "daily_loss_warn_pct": "손실 경고(%)",
     "daily_loss_block_pct": "새 진입 차단(%)",
@@ -301,6 +309,7 @@ def _validate(settings: dict) -> None:
 
     lock["daily_loss_enabled"] = bool(lock.get("daily_loss_enabled", False))
     lock["weekend_off"] = bool(lock.get("weekend_off", True))
+    lock["whipsaw_enabled"] = bool(lock.get("whipsaw_enabled", True))
     steps = [lock[k] for k in ("daily_loss_warn_pct", "daily_loss_block_pct", "daily_loss_close_pct") if lock[k] > 0]
     if steps != sorted(steps) or len(set(steps)) != len(steps):
         raise SettingsError("일일 손실 한도는 경고 < 새 진입 차단 < 전부 청산 순서로 커져야 합니다. (안 쓰는 단계는 0)")

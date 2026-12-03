@@ -45,6 +45,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("guide:float_loss", "평가손실 경고 (잔고의 5 · 10 · 20%)", "high", "손실 한도"),
     ("breakout", "돌파캔들(BOB) · 반대 포지션", "high", "시장"),
     ("trade_lock_consec_loss", "연속 손절 잠금", "high", "잠금"),
+    ("trade_lock_whipsaw", "양방향 손절 잠금", "high", "잠금"),
     ("loss_reentry", "손실 직후 빠른 재진입", "high", "체결"),
     ("ea_outdated", "EA 예전 버전 · 두 개 실행", "high", "서버 · MT5"),
     ("market", "휴장 · 조기 종료 · 거래 멈춤", "high", "시장"),
@@ -74,7 +75,7 @@ _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}
 # 보내는 곳이 쓰는 이름 → 위 목록의 kind
 # 긴급이어도 다시 알림 · 확인 버튼을 붙이지 않는 것 (자기 버튼 · 카운트다운이 있는 알림)
 NO_REPEAT = {"nosl_guard"}
-ALIAS = {"trade_lock_consec_clear": "trade_lock_unlocked", "addon": "grid", "guideline": "guide"}
+ALIAS = {"trade_lock_consec_clear": "trade_lock_unlocked", "trade_lock_whipsaw_end": "trade_lock_unlocked", "addon": "grid", "guideline": "guide"}
 
 
 # ── 설정 ──

@@ -358,6 +358,10 @@ async def get_lock_state(db: AsyncSession, account_id: int) -> dict:
         from services import margin_lock
         if margin_lock.locked_by_margin(account_id, lock.manual_lock_until):
             extra["manual_kind"] = "margin"            # 증거금 사용률 잠금 - 사용률이 내려가면 저절로 풀림
+        else:
+            from services import whipsaw_lock
+            if whipsaw_lock.locked_by_whipsaw(account_id, lock.manual_lock_until):
+                extra["manual_kind"] = "whipsaw"       # 양방향 손절 잠금 - 시간이 지나면 정기 재확인 문구로
 
     if session is not None:
         extra["session"] = {

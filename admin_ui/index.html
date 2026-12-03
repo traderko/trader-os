@@ -298,6 +298,19 @@
     </div>
 
     <div class="panel">
+      <h2>양방향 손절 잠금</h2>
+      <p class="hint">매수 손절 바로 뒤에 매도 손절(또는 그 반대)이 나오면, 방향이 계속 바뀌는 흔들리는 장으로 보고 정한 시간 동안 거래를 잠급니다.
+        이 시간에는 <b>확인 문구로도 풀 수 없고</b>, 시간이 지나면 정기 재확인 문구를 입력해야 거래할 수 있습니다.
+        두 손절 사이에 이익 청산이 있으면 세지 않습니다. 잠금 강제청산은 빼고 셉니다.</p>
+      <div class="row"><label class="name">양방향 손절 잠금 사용</label>
+        <label class="switch"><input type="checkbox" data-k="whipsaw_enabled"> 켜기</label></div>
+      <div class="row"><label class="name">풀 수 없게 잠글 시간</label>
+        <input type="number" data-k="whipsaw_lock_minutes" min="1" max="1440"><span class="unit">분</span></div>
+      <div class="row"><label class="name">두 손절 사이가 몇 시간 안일 때만<small>더 오래 떨어져 있으면 세지 않음</small></label>
+        <input type="number" data-k="whipsaw_lookback_hours" min="1" max="48"><span class="unit">시간</span></div>
+    </div>
+
+    <div class="panel">
       <h2>정기 재확인</h2>
       <p class="hint">시간이 지날 때마다 확인 문구를 다시 입력해야 거래할 수 있습니다. 시간대별로 간격을 다르게 정할 수 있고,
         규칙끼리 시간대가 겹치면 안 됩니다. 시간은 <b>한국 시간</b> 기준입니다.</p>
@@ -940,8 +953,9 @@ function renderAccounts(s) {
       const dl = L.daily_loss && L.daily_loss.enabled
         ? `<small class="daily">오늘 손실 <b>${Number(L.daily_loss.pct || 0).toFixed(1)}%</b> · ${[['warn', '경고'], ['block', '차단'], ['close', '청산']].filter(([k]) => L.daily_loss[k]).map(([k, n]) => `${n} ${L.daily_loss[k]}%`).join(' · ')}</small>` : '';
       const lossLock = L.manual_kind === 'loss_limit';
+      const kindName = { loss_limit: '일일 손실 한도', margin: '증거금 사용률 한도', whipsaw: '양방향 손절' }[L.manual_kind];
       lock = L.locked
-        ? `<div class="lockbox locked"><b>🔒 잠김 · ${lossLock ? '일일 손실 한도' : esc(why)}${causes}</b><small>${L.reason === 'manual' ? `${lossLock ? '다음 거래일 시작(07:00, 서머타임 아닐 때 08:00)에 풀림 · ' : ''}남은 시간 ${hm(L.remaining_sec)}` : (L.phrase_type === 'session' ? '전용 문구를 입력해야 풀립니다' : '확인 문구를 입력해야 풀립니다')}</small>
+        ? `<div class="lockbox locked"><b>🔒 잠김 · ${kindName || esc(why)}${causes}</b><small>${L.reason === 'manual' ? `${lossLock ? '다음 거래일 시작(07:00, 서머타임 아닐 때 08:00)에 풀림 · ' : ''}남은 시간 ${hm(L.remaining_sec)}` : (L.phrase_type === 'session' ? '전용 문구를 입력해야 풀립니다' : '확인 문구를 입력해야 풀립니다')}</small>
             ${L.reason === 'manual' ? (lossLock ? `<div><button class="btn unlock-btn" data-loss-release="${a.id}">손실 한도 잠금 풀기</button></div>` : '') : `<div><button class="btn unlock-btn" data-unlock="${a.id}">잠금 풀기</button></div>`}
             <div class="unlock" id="unlock-${a.id}" hidden></div>${dl}</div>`
         : `<div class="lockbox open"><b>🔓 거래 가능</b><small>${esc(why)} · ${hm(L.remaining_sec)} 뒤 다시 잠김</small>${dl}</div>`;
@@ -1160,7 +1174,7 @@ async function loadSettings() {
 // ── 기본값: 칸마다 '기본 N' (누르면 그 값으로 채움, 저장해야 적용) + 패널별 '기본값' 버튼 ──
 let defaults = null;
 const DEF_FIELDS = [   // [칸, 기본값 가져오기]
-  ...['consec_loss_threshold', 'consec_loss_lookback_hours', 'consec_loss_unlock_minutes', 'daily_loss_enabled',
+  ...['consec_loss_threshold', 'consec_loss_lookback_hours', 'consec_loss_unlock_minutes', 'whipsaw_enabled', 'whipsaw_lock_minutes', 'whipsaw_lookback_hours', 'daily_loss_enabled',
       'daily_loss_warn_pct', 'daily_loss_block_pct', 'daily_loss_close_pct', 'manual_lock_max_minutes', 'weekend_off']
     .map((k) => [`#rules [data-k="${k}"]`, (d) => d.lock[k]]),
   ['#tgLive', (d) => d.telegram.live_enabled], ['#tgLiveSec', (d) => d.telegram.live_interval_sec],

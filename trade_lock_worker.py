@@ -498,6 +498,92 @@ async def _margin_lock_loop(mt5, account_row):
         await asyncio.sleep(LOSS_POLL_SEC)
 
 
+# ── 양방향 손절 잠금 (services/whipsaw_lock.py) ─────────────────────
+WHIPSAW_POLL_SEC = 5
+
+
+def _recent_closes_sync(mt5, hours: int) -> list[tuple[float, str, float, str]]:
+    """최근 hours 시간 안의 청산 [(실제 시각 epoch, 포지션 방향 'b'|'s', 손익, 종목)]
+    잠금 강제청산(EA 990099) · 일일 손실 한도 청산(990098)은 직접 한 매매가 아니라서 뺌"""
+    from services.trade_lock_service import broker_wallclock_to_kst
+    now_kst = datetime.now(KST)
+
+    def to_broker(kst_dt: datetime) -> datetime:
+        utc_dt = kst_dt.astimezone(timezone.utc)
+        return utc_dt + timedelta(hours=Mt5Client._get_broker_offset(utc_dt))
+
+    deals = mt5.history_deals_get(to_broker(now_kst - timedelta(hours=hours)), to_broker(now_kst + timedelta(minutes=5)))
+    out = []
+    for d in deals or []:
+        if d.entry not in (1, 2) or int(getattr(d, "magic", 0) or 0) in (990099, 990098):
+            continue
+        if d.type not in (0, 1):                      # 매수 · 매도 체결만 (입출금 등 제외)
+            continue
+        wall = datetime.fromtimestamp(d.time, timezone.utc).replace(tzinfo=None)
+        t = broker_wallclock_to_kst(wall).timestamp()
+        side = "b" if d.type == 1 else "s"            # 매도 체결로 닫힘 = 매수 포지션
+        out.append((t, side, float(d.profit + d.swap + d.commission), d.symbol))
+    return out
+
+
+async def _whipsaw_loop(mt5, account_row):
+    """매수 손절 뒤 매도 손절(또는 반대)이 나오면 정한 시간 동안 풀 수 없게 잠금. 시간이 지나면 정기 재확인 문구로"""
+    from services import whipsaw_lock as WL
+    import time as _time
+
+    aid, number = account_row.id, account_row.account_number
+    side_kr = {"b": "매수", "s": "매도"}
+    while True:
+        try:
+            c = WL.cfg()
+            st = WL.read_state(aid)
+            now = datetime.now(KST)
+            if st.get("locked") and datetime.fromisoformat(st["until"]) <= now:
+                st["locked"] = False
+                WL.write_state(aid, st)
+                print(f"[whipsaw] {number} 잠금 시간 끝")
+                async with AsyncSessionLocal() as db:
+                    lk = await db.scalar(select(TradeLock).where(TradeLock.account_id == aid))
+                still = lk is not None and lk.manual_lock_until is not None and lk.manual_lock_until.replace(tzinfo=KST) > now + timedelta(minutes=1)
+                if not still:      # 그사이 더 긴 수동 · 손실 한도 잠금이 걸렸으면 조용히
+                    _fcm.send("🔓 양방향 손절 잠금 끝",
+                              f"계좌 {number}: 풀 수 없는 시간이 끝났습니다. 이제 확인 문구를 입력하면 거래할 수 있습니다.\n"
+                              f"들어가기 전에 지금이 방향이 보이는 장인지 먼저 확인하세요.",
+                              '{"type":"trade_lock_whipsaw_end","account_number":"%s"}' % number)
+            if c["enabled"]:
+                closes = await asyncio.to_thread(_recent_closes_sync, mt5, c["lookback_hours"])
+                info = await asyncio.to_thread(mt5.account_info)
+                min_loss = float(info.balance) * WL.MIN_LOSS_PCT / 100 if info is not None else 0.0
+                hit = WL.detect(closes, c["lookback_hours"] * 3600, _time.time(), min_loss)
+                if hit is not None:
+                    a, b = hit
+                    key = round(b["t"])
+                    if st.get("key") != key:
+                        until = datetime.fromtimestamp(b["t"], KST) + timedelta(minutes=c["minutes"])
+                        st = {**st, "key": key}
+                        if until > now:
+                            async with AsyncSessionLocal() as db:
+                                mine, real_until = await WL.lock(db, aid, until)
+                            if mine:
+                                st.update(locked=True, until=until.isoformat(), since=now.isoformat())
+                            print(f"[whipsaw] {number} {side_kr[a['side']]} 손절 {a['pnl']:.2f} → {side_kr[b['side']]} 손절 {b['pnl']:.2f}"
+                                  f" - {real_until:%H:%M}까지 잠금" + ("" if mine else " (이미 더 긴 잠금)"))
+                            def line(e):
+                                n = f" {e['n']}건" if e["n"] > 1 else ""
+                                return f"{datetime.fromtimestamp(e['t'], KST):%H:%M} {side_kr[e['side']]}{n} {'·'.join(e['syms'])} {e['pnl']:+,.2f}"
+                            _fcm.send("🔒 양방향 손절 잠금",
+                                      f"계좌 {number}: 방향을 바꿔 연달아 손절했습니다.\n{line(a)}\n{line(b)}\n\n"
+                                      f"방향이 계속 바뀌는 흔들리는 장일 수 있습니다. "
+                                      + (f"{real_until:%H:%M}까지 {c['minutes']}분 동안 새로 들어가는 포지션은 바로 청산됩니다 (문구로 풀 수 없음). "
+                                         if mine else f"이미 {real_until:%m/%d %H:%M}까지 잠겨 있습니다. ")
+                                      + "그 뒤에는 확인 문구를 입력해야 거래할 수 있습니다.\n지금 포지션은 그대로 둡니다.",
+                                      '{"type":"trade_lock_whipsaw","account_number":"%s"}' % number)
+                        WL.write_state(aid, st)
+        except Exception as e:
+            print(f"[whipsaw] account={aid} 오류: {e}")
+        await asyncio.sleep(WHIPSAW_POLL_SEC)
+
+
 def _remember_chart_symbol(mt5, account_row) -> None:
     """MT5 시작 차트(tradeLock EA가 붙는 차트)에 쓸 종목을 이 계좌의 실제 종목 이름으로 기록.
     브로커마다 금 종목 이름이 달라서(XAUUSD / XAUUSD+ / GOLD) 없는 이름을 넣으면 차트가 안 열리고 EA도 안 붙는다.
@@ -591,6 +677,7 @@ async def lifespan(app: FastAPI):
     loss_task = asyncio.create_task(_loss_limit_loop(mt5, account_row))
     margin_task = asyncio.create_task(_margin_lock_loop(mt5, account_row))
     nosl_task = asyncio.create_task(_nosl_guard_loop(mt5, account_row))
+    whipsaw_task = asyncio.create_task(_whipsaw_loop(mt5, account_row))
     sltp_task = asyncio.create_task(_sltp_watch_loop(mt5))
 
     yield
@@ -599,6 +686,7 @@ async def lifespan(app: FastAPI):
     loss_task.cancel()
     margin_task.cancel()
     nosl_task.cancel()
+    whipsaw_task.cancel()
     sltp_task.cancel()
 
     await asyncio.to_thread(mt5.shutdown)
