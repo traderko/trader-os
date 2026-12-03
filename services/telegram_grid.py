@@ -34,7 +34,8 @@ HELP = ("<b>/grid 구간매매</b>\n"
         "• <code>/grid 골드 매도 고정랏 0.1랏 손실5%</code> - 구간 수도 자동 (손절선과 여유를 두고 가장 많이)\n"
         "• <code>/grid 나스닥 매수 1% 손절가20430</code> - 주요 고점·저점을 손절가로, 그 안에 들어가는 구간 수 자동 (고정 랏 분할도 됨)\n"
         "더 넣을 수 있는 것: <code>아시아/유로/미장</code> <code>2분/5분/10분/1시간/2시간</code> (기본: 지금 장 · 2분), "
-        "<code>차등</code> (KTR 거래 랏 배분), <code>oanda</code>, <code>ktr=62.4</code> (직접), <code>#계좌번호</code>\n"
+        "<code>차등</code> (KTR 거래 랏 배분), <code>oanda</code>, <code>ktr=62.4</code> (직접), "
+        "<code>atr</code> (KTR 대신 하루 ATR - 그 시간봉 하루치 평균 봉 크기), <code>#계좌번호</code>\n"
         "미리보기를 보고 <b>주문 실행</b>을 눌러야 주문합니다. <code>/grid</code> 만 보내면 버튼으로 하나씩 고릅니다.\n"
         "• <code>/ktr 나스닥</code> - KTR 표   • <code>/grids</code> - 진행 중인 구간매매")
 
@@ -76,7 +77,7 @@ async def _account(number: str | None):
 def parse(args: str) -> dict:
     """'/grid' 뒤 글자 → {body, sym, tf, sess, src, ktr, account}"""
     o = {"body": {"side": None, "mode": "ktr", "method": "equal", "stop_mode": "ktr"},
-         "sym": None, "tf": "2m", "sess": None, "src": "mt5", "ktr": None, "account": None, "bad": []}
+         "sym": None, "tf": "2m", "sess": None, "src": "mt5", "ktr": None, "account": None, "bad": [], "atr": False}
     b = o["body"]
     pct_seen = None
     for raw in args.replace(",", " ").split():
@@ -93,6 +94,8 @@ def parse(args: str) -> dict:
             b["mode"] = "avg"
         elif w in ("ktr", "ktr거래"):
             b["mode"] = "ktr"
+        elif w in ("atr", "하루atr"):                 # KTR 대신 하루 ATR 로 간격 · 손절 (services/grid.py compute_atr)
+            o["atr"] = True
         elif w in ("차등", "차등손실", "half"):
             b["method"] = "half"
         elif w in ("동일", "동일손실", "equal"):
@@ -220,6 +223,10 @@ async def cmd_grid(live, client, token, chat_id: str, args: str) -> None:
     try:
         if o["ktr"]:
             b["ktr"], info = o["ktr"], "(직접)"
+        elif o.get("atr"):
+            a = await grid.compute_atr(acc.id, o["sym"], o["sym"], o["src"], o["tf"])
+            b["ktr"] = a["atr"]
+            info = f"(하루 ATR · {TF_KR[o['tf']]}봉 {a['bars']}개 평균{' · OANDA' if o['src'] == 'oanda' else ''} · 아래 'KTR' = 이 ATR)"
         else:
             k = await grid.compute_ktr(acc.id, o["sym"], o["sym"], o["src"], o["tf"], o["sess"])
             b["ktr"] = k["ktr"]
@@ -251,6 +258,8 @@ def _table_text(t: dict) -> str:
         cells = t["cells"].get(x["id"], {})
         name = short.get(x["id"], x["name"]) + ("*" if x["id"] == t["current"] else "")
         rows.append(_pad(name, 8, False) + "".join(_pad(_k(cells.get(tf, {}).get("ktr")), 8) for tf in t["tfs"]))
+    if t["cells"].get("atr"):               # 하루 ATR (참고용 · 장 시작 직전 하루치 평균 봉 크기)
+        rows.append(_pad("하루ATR", 8, False) + "".join(_pad(_k(t["cells"]["atr"].get(tf, {}).get("ktr")), 8) for tf in t["tfs"]))
     from datetime import datetime
     evs = t.get("events") or []
     for ev in evs:                          # ⭐ 주요 지표 발표 봉 (예정이면 시각만)
@@ -267,6 +276,8 @@ def _table_text(t: dict) -> str:
     return (f"📏 <b>{html.escape(label)} KTR</b> ({'OANDA' if t['source'] == 'oanda' else 'MT5'}) · * 지금 장\n"
             f"<pre>{html.escape(head)}\n" + "\n".join(html.escape(r) for r in rows) + "</pre>"
             f"<i>{html.escape(opens)} 시작 · 아시아장은 직전+첫 봉</i>"
+            + ("\n<i>하루ATR = 지금 장 시작 직전 하루치 봉 크기 평균 (참고용 · <code>/grid … atr</code> 로 구간 간격에 쓸 수 있음)</i>"
+               if t["cells"].get("atr") else "")
             + "".join(f"\n<i>⭐ {datetime.fromisoformat(ev['time']):%m/%d %H:%M} {html.escape(' · '.join(ev['names']))}</i>" for ev in evs)
             + (f"\n<i>… = 발표 봉이 아직 안 끝남</i>" if any(c.get("live") for ev in evs for c in t["cells"].get(ev["id"], {}).values()) else "")
             + errs)

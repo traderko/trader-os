@@ -91,7 +91,7 @@ async def _candles_mt5(account_id: int, symbol: str, tf: str, start: datetime, e
     rows = await worker_get(account_id, "/rates", {
         "symbol": symbol, "timeframe": TIMEFRAMES[tf][0],
         "from_ts": start.astimezone(timezone.utc).isoformat(), "to_ts": end.astimezone(timezone.utc).isoformat()})
-    return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"])} for r in rows]
+    return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r.get("close") or 0) or None} for r in rows]
 
 
 def _candles_oanda_sync(instrument: str, tf: str, start: datetime, end: datetime) -> list[dict]:
@@ -117,7 +117,7 @@ def _candles_oanda_sync(instrument: str, tf: str, start: datetime, end: datetime
     out = []
     for c in r.json().get("candles", []):
         t = datetime.fromisoformat(c["time"].split(".")[0].replace("Z", "") + "+00:00")
-        out.append({"t": int(t.timestamp()), "h": float(c["mid"]["h"]), "l": float(c["mid"]["l"])})
+        out.append({"t": int(t.timestamp()), "h": float(c["mid"]["h"]), "l": float(c["mid"]["l"]), "c": float(c["mid"]["c"])})
     return out
 
 
@@ -155,6 +155,45 @@ def _ktr_from(candles: list[dict], sid: str, opened: datetime, tf: str, source: 
         "tf": tf, "source": source, "high": hi, "low": lo,
         "candles": [{"time": datetime.fromtimestamp(c["t"], KST).isoformat(), "high": c["h"], "low": c["l"]} for c in used],
     }
+
+
+# ── 하루 ATR: 그 시간봉으로 하루치(최소 14개) 봉의 True Range 평균 ──
+#   장 시작 봉 하나(KTR)보다 그 뒤 몇 시간의 변동성을 더 잘 맞힘 (2025-10 ~ 2026-11 나스닥 · 골드 5분봉,
+#   이후 4시간 평균 봉 크기와 로그 상관 KTR 0.63~0.72 · 하루 ATR 0.74~0.81 · 둘 같이 0.78~0.85).
+#   방향은 알려 주지 않음 - 손절 폭 · 랏 크기를 정하는 참고용. 기본은 KTR 그대로, /grid ... atr 일 때만 씀.
+ATR_MIN_BARS = 14
+
+
+def atr_bars(tf: str) -> int:
+    return max(ATR_MIN_BARS, 1440 // TIMEFRAMES[tf][1])
+
+
+def _atr_from(candles: list[dict], tf: str, end_ts: float) -> dict | None:
+    """end_ts 전에 끝난 봉으로 하루 ATR. 봉이 ATR_MIN_BARS 개도 안 되면 None"""
+    mins = TIMEFRAMES[tf][1]
+    done = [c for c in candles if c["t"] + mins * 60 <= end_ts]
+    use = done[-(atr_bars(tf) + 1):]
+    if len(use) < ATR_MIN_BARS + 1:
+        return None
+    trs = []
+    for p, c in zip(use, use[1:]):
+        pc = p.get("c")
+        trs.append(c["h"] - c["l"] if pc is None else max(c["h"], pc) - min(c["l"], pc))
+    return {"atr": sum(trs) / len(trs), "bars": len(trs), "tf": tf}
+
+
+async def compute_atr(account_id: int, group: str, broker_symbol: str, source: str, tf: str,
+                      end: datetime | None = None) -> dict:
+    """end(기본 지금) 직전까지의 하루 ATR - 주말을 넘어가도 되게 넉넉히 받음"""
+    if tf not in TIMEFRAMES:
+        raise GridError("시간봉은 2m, 5m, 10m, 1h, 2h 중 하나입니다.")
+    end = end or datetime.now(KST)
+    span = timedelta(minutes=TIMEFRAMES[tf][1]) * (atr_bars(tf) + 2)
+    candles = await _candles(account_id, broker_symbol or group, source, tf, end - span - timedelta(days=3), end)
+    r = _atr_from(candles, tf, end.timestamp())
+    if r is None:
+        raise GridError("ATR 을 구할 봉이 모자랍니다.")
+    return r
 
 
 def _window(opens: list[datetime], tf: str, now: datetime) -> tuple[datetime, datetime]:
@@ -248,6 +287,9 @@ async def ktr_table(account_id: int, group: str, source: str, now: datetime | No
                 cells[sid][tf] = {"ktr": r["ktr"], "high": r["high"], "low": r["low"]}
             except GridError as e:
                 cells[sid][tf] = {"error": str(e)}
+        a = _atr_from(candles, tf, max(opens.values()).timestamp())   # 지금 장 시작 직전 하루 ATR (참고용) - 같은 봉으로
+        if a:
+            cells.setdefault("atr", {})[tf] = {"ktr": a["atr"], "bars": a["bars"]}
         for ev in events:
             if ev["pending"]:
                 continue
@@ -259,7 +301,7 @@ async def ktr_table(account_id: int, group: str, source: str, now: datetime | No
         "symbol": group, "source": source, "current": current_session(now),
         "sessions": [{"id": sid, "name": SESSIONS[sid][0], "open": opens[sid].isoformat()} for sid in SESSIONS],
         "events": [{k: ev[k] for k in ("id", "name", "names", "time", "pending")} for ev in events],
-        "tfs": list(TIMEFRAMES), "cells": cells, "errors": errors,
+        "tfs": list(TIMEFRAMES), "cells": cells, "errors": errors, "atr_bars": {tf: atr_bars(tf) for tf in TIMEFRAMES},
     }
 
 

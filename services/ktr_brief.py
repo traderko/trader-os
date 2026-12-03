@@ -287,18 +287,21 @@ def brief_text(sid: str, opened: datetime, now: datetime, data: dict) -> str:
     """data: {group: {"today": {tf: ktr}, "avg": {tf: ktr}}}"""
     out = [f"📏 <b>{SHORT[sid]} 시작 KTR</b> · {opened.astimezone(KST):%m/%d %H:%M}"]
     for g, d in data.items():
-        lines = [_pad(_label(g), 7, False) + _pad("오늘", 8) + _pad("평소", 8) + _pad("배", 6)]
+        atr = d.get("atr") or {}
+        lines = [_pad(_label(g), 7, False) + _pad("오늘", 8) + _pad("평소", 8) + (_pad("ATR", 8) if atr else "") + _pad("배", 6)]
         for tf in TFS:
             t, a = d["today"].get(tf), d["avg"].get(tf)
             if t is None:
                 due = opened + timedelta(minutes=grid.TIMEFRAMES[tf][1])
-                lines.append(_pad(TF_KR[tf], 7, False) + _pad("…", 8) + _pad(_k(a), 8) + _pad(f"{due.astimezone(KST):%H:%M}", 7))
+                lines.append(_pad(TF_KR[tf], 7, False) + _pad("…", 8) + _pad(_k(a), 8)
+                             + (_pad(_k(atr.get(tf)), 8) if atr else "") + _pad(f"{due.astimezone(KST):%H:%M}", 7))
                 continue
             r = t / a if a else None
             lines.append(_pad(TF_KR[tf], 7, False) + _pad(_k(t), 8) + _pad(_k(a), 8)
-                         + _pad(f"{r:.1f}" if r else "-", 6) + _mark(r))
+                         + (_pad(_k(atr.get(tf)), 8) if atr else "") + _pad(f"{r:.1f}" if r else "-", 6) + _mark(r))
         out.append("<pre>" + "\n".join(html.escape(x) for x in lines) + "</pre>")
-    out.append(f"<i>평소 = 지난 {AVG_DAYS}거래일 같은 장 평균 · 🔥 {HOT}배 넘음 · 💤 {COLD}배 안 됨 · … = 그 봉이 끝나는 시각에 채움</i>")
+    out.append(f"<i>평소 = 지난 {AVG_DAYS}거래일 같은 장 평균 · 🔥 {HOT}배 넘음 · 💤 {COLD}배 안 됨 · … = 그 봉이 끝나는 시각에 채움"
+               + (" · ATR = 장 시작 직전 하루치 봉 크기 평균 (참고용)" if any(d.get("atr") for d in data.values()) else "") + "</i>")
     return "\n".join(out)
 
 
@@ -330,7 +333,15 @@ async def _brief_once(now: datetime, st: dict) -> None:
                     today[tf] = None
             hist = await history(aid, g, sid, AVG_DAYS + 1, now)
             past = [(o, d) for o, d in hist if o < opened][:AVG_DAYS]
-            data[g] = {"today": today, "avg": {tf: _avg(past, tf) for tf in TFS}}
+            atr = (s.get("atr") or {}).get(g) or {}          # 하루 ATR - 장 시작 직전 기준이라 한 번 구하면 그대로
+            for tf in TFS:
+                if atr.get(tf) is None:
+                    try:
+                        atr[tf] = (await grid.compute_atr(aid, g, g, "mt5", tf, end=opened))["atr"]
+                    except Exception:
+                        atr[tf] = None
+            s.setdefault("atr", {})[g] = atr
+            data[g] = {"today": today, "avg": {tf: _avg(past, tf) for tf in TFS}, "atr": {k: v for k, v in atr.items() if v}}
         if not any(v for d in data.values() for v in d["today"].values()):
             continue                                 # 봉이 하나도 없음 (휴장)
         filled = sorted(tf for d in data.values() for tf, v in d["today"].items() if v)
