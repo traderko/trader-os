@@ -1527,6 +1527,9 @@ class TelegramLive:
                             await ktr_brief.cmd(self, client, token, cid, _a)
                         else:
                             await telegram_grid.cmd_ktr(self, client, token, cid, _a)
+                    elif mine and (text.startswith("/역방향") or text.startswith("/countertrend")):
+                        from services import countertrend       # 역방향 진입 경고 켜고 끄기 · 기준
+                        await countertrend.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/날씨") or text.startswith("/weather")):
                         from services import weather_brief      # 아침 날씨 · 동네 · 알림 시각
                         await weather_brief.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1923,6 +1926,7 @@ class TelegramLive:
                             {"command": "show", "description": "실시간 현황에 보일 것 · 위치 (/표시 · /표시 위 · /표시 아래)"},
                             {"command": "help", "description": "가이드 - 기능마다 쓰는 법 · 알림 예시 (/도움말 · /증거금 도움말)"},
                             {"command": "alerts", "description": "알림 중요도 - 🔴 긴급 · 🟠 중요 · ⚪ 보통 · 🔕 조용 (/중요도)"},
+                            {"command": "countertrend", "description": "역방향 진입 경고 켜기·끄기·기준 (/역방향)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},

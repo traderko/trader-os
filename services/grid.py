@@ -91,7 +91,8 @@ async def _candles_mt5(account_id: int, symbol: str, tf: str, start: datetime, e
     rows = await worker_get(account_id, "/rates", {
         "symbol": symbol, "timeframe": TIMEFRAMES[tf][0],
         "from_ts": start.astimezone(timezone.utc).isoformat(), "to_ts": end.astimezone(timezone.utc).isoformat()})
-    return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r.get("close") or 0) or None} for r in rows]
+    return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r.get("close") or 0) or None,
+             "o": float(r.get("open") or 0) or None} for r in rows]
 
 
 def _candles_oanda_sync(instrument: str, tf: str, start: datetime, end: datetime) -> list[dict]:
@@ -117,7 +118,7 @@ def _candles_oanda_sync(instrument: str, tf: str, start: datetime, end: datetime
     out = []
     for c in r.json().get("candles", []):
         t = datetime.fromisoformat(c["time"].split(".")[0].replace("Z", "") + "+00:00")
-        out.append({"t": int(t.timestamp()), "h": float(c["mid"]["h"]), "l": float(c["mid"]["l"]), "c": float(c["mid"]["c"])})
+        out.append({"t": int(t.timestamp()), "h": float(c["mid"]["h"]), "l": float(c["mid"]["l"]), "c": float(c["mid"]["c"]), "o": float(c["mid"]["o"])})
     return out
 
 

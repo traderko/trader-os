@@ -479,6 +479,18 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
     except Exception as e:
         print(f"[trade] 알림 문구 만들기 실패: {e}")
         title, body, buttons = f"[{data.entry_type}] {data.symbol}", f"{data.position} {data.volume:g}lot 📍{data.price}", None
+    if data.entry_type == "OPEN":             # 그날 흐름과 반대로 들어가면 맨 위에 ⚠️ (services/countertrend.py)
+        try:
+            from services import countertrend
+            from services.grid import kind_of
+            if kind_of(data.magic) is None:   # 구간매매 주문은 계획된 것이라 빼고
+                vol = sum(d.volume for _, d, _ in items)
+                avg = sum(d.price * d.volume for _, d, _ in items) / vol if vol else data.price
+                w = await asyncio.wait_for(countertrend.check(account_id, data.symbol, data.position, avg, kst_time), 5)
+                if w:
+                    title, body = "⚠️ " + title, w + "\n\n" + body
+        except Exception as e:
+            print(f"[trade] 역방향 판단 실패: {e}")
     if "type" not in payload:                 # 알림 중요도 (services/alert_level.py) - 진입 · 청산
         payload = {**payload, "type": "trade_close" if data.entry_type == "CLOSE" else "trade_open"}
     fcm.send(title, body, json.dumps(payload), buttons=buttons)
