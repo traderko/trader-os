@@ -92,7 +92,7 @@ async def _candles_mt5(account_id: int, symbol: str, tf: str, start: datetime, e
         "symbol": symbol, "timeframe": TIMEFRAMES[tf][0],
         "from_ts": start.astimezone(timezone.utc).isoformat(), "to_ts": end.astimezone(timezone.utc).isoformat()})
     return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r.get("close") or 0) or None,
-             "o": float(r.get("open") or 0) or None} for r in rows]
+             "o": float(r.get("open") or 0) or None, "v": int(r.get("tick_volume") or 0)} for r in rows]
 
 
 def _candles_oanda_sync(instrument: str, tf: str, start: datetime, end: datetime) -> list[dict]:

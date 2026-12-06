@@ -67,6 +67,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("withdraw_big", "큰 수익 출금 알림", "high", "돈"),
     ("wallet", "지갑 입금", "normal", "돈"),
     ("oneway", "원웨이 장", "normal", "시장"),
+    ("zone", "매물대 · 120이평 도착", "quiet", "시장"),
     ("event", "지표 발표 예정", "normal", "시장"),
     ("grid", "구간매매 시작 · 추가 리밋", "normal", "체결"),
     ("ktr_brief", "장 시작 KTR 브리핑", "quiet", "시장"),
