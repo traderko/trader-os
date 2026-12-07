@@ -6,7 +6,7 @@
 #   TraderOS 실시간 · 20:31
 #   12345678  거래 가능 · 52분 뒤 재확인
 #   평가금 10,385.60 · 손익 +385.00
-#   증거금 12.9%  ▰▱▱▱▱▱▱▱▱▱  여유 · 강제청산 200%
+#   증거금 8.9%  ▰▰▱▱▱▱▱▱▱▱  여유 · 강제청산 200%
 #   🧈 XAUUSD+  BUY 0.40 @4,466.27  +383.80
 #      SL시 -200.20 (3/3) · TP시 +245.00 (1/3)
 #   전체 SL·TP시 (종목·방향이 2개 이상일 때)
@@ -162,12 +162,15 @@ def _hm(sec: int) -> str:
 
 def _margin_line(util: float, info: dict) -> str:
     """증거금 사용률(사용 증거금 ÷ 평가금) 강조 줄 - 굵은 % · 막대 · 단계 · 강제청산 되는 사용률
-    단계: 30% 아래 여유 · 50% 아래 보통 · 70% 아래 주의 · 그 위 ⚠️ 위험"""
+    단계: 10% 아래 여유 · 30% 아래 주의 · 30% 이상 ⚠️ 위험
+      (레버리지 500배면 10% = 실제 50배 · 골드 약 $80 반대로 가면 청산, 30% = 150배 · 약 $24 - 하루 변동보다 작음)
+    막대: 한 칸 5% (6칸 = 30% 부터 위험)"""
     so = float(info.get("margin_so_so") or 0) or 50.0
     so_util = 100 * 100 / so if int(info.get("margin_so_mode") or 0) == 0 and so > 0 else None   # 마진레벨 so% = 사용률 100/so×100%
-    n = max(0, min(10, round(util / 10)))
+    n = max(0, min(10, round(util / 5)))
     bar = "▰" * n + "▱" * (10 - n)
-    grade = "여유" if util < 30 else "보통" if util < 50 else "<b>주의</b>" if util < 70 else "⚠️ <b>위험</b>"
+    grade = ("여유" if util < 10 else "<b>주의</b> · 10% 넘음" if util < 30
+             else "⚠️ <b>위험</b> · 조금만 반대로 가도 청산")
     tail = f" · 강제청산 {so_util:.0f}%" if so_util and util > 0 else ""
     return f"증거금 <b>{util:.1f}%</b>  {bar}  {grade}{tail}"
 
