@@ -4,6 +4,7 @@
     (유로장 시작 전 · 미장 시작 전 · 거래일 끝나기 전. 0 이거나 지난 알림과 같은 금액이면 안 보냄)
     버튼: [📋 금액 복사] [💸 출금 페이지 (브로커 회원 페이지)]
   - 알림 뒤 그 거래일이 끝날 때까지 2분마다 입출금 기록을 보고, 출금이 잡히면 '출금 확인됨 · 남은 출금 가능' 알림
+  - 계좌에 새 입금이 잡히면 '입금 확인' 알림 (입금한 돈은 이제 내 돈이 아니다 - 출금해야 진짜 내 돈)
   - /출금 (/withdraw) : 지금 바로 계좌마다 출금 가능액 + 버튼
     /출금 알림 30      : 장 바뀌기 30분 전에 알림 (10~300)
     /출금 알림 끄기|켜기
@@ -37,6 +38,10 @@ LINKS = {
     "hantec": ("한텍", "https://portal-mu.hmarkets.com/#walletbal"),
 }
 DEFAULTS = {"enabled": True, "lead_min": 30, "big_enabled": True, "big_pct": 20}
+WD_LINE = "💵 <i>출금해서 통장에 들어와야 진짜 내 돈입니다. 계좌에 있는 수익은 아직 시장 돈이에요.</i>"
+WD_DONE_LINE = "💵 <i>이제 진짜 내 돈이 됐습니다. 통장에 들어온 돈만 내 돈이에요.</i>"
+DEPOSIT_LINE = ("🧾 <i>입금한 돈은 이제 내 돈이 아닙니다. 계좌의 증거금은 내 돈이 아니에요.\n"
+                "내 돈은 출금해서 통장에 들어온 돈뿐입니다.</i>")
 BIG_RECHECK_SEC = 300         # 큰 수익 같지만 확인해 보니 아니면(입금 등) 이만큼 뒤에 다시 확인
 
 
@@ -141,6 +146,7 @@ async def _message(acc: Account, r: dict, head: str = "💸 오늘 출금 가능
     if r.get("over"):
         lines.append(f"⚠️ 오늘 규칙보다 {_f(r['over'])} 더 출금했습니다")
     lines.append(f"<i>{_deadline_txt()} 전에 출금해야 오늘 몫으로 계산됩니다 (그 뒤면 다음 거래일 몫에서 빠짐)</i>")
+    lines.append(WD_LINE)
     kb = []
     row = []
     if r["withdrawable"] > 0:
@@ -231,7 +237,8 @@ async def check_once(live, client, now: datetime | None = None) -> None:
                 rec["last"] = round(r["withdrawable"], 2)
                 text = (f"✅ 출금 확인됨 · <b>{html.escape(acc.account_number)}</b>\n"
                         f"오늘 출금 {_f(wd)} · 남은 출금 가능 <b>{_f(r['withdrawable'])}</b>"
-                        + (f"\n⚠️ 오늘 규칙보다 {_f(r['over'])} 더 출금했습니다" if r.get("over") else ""))
+                        + (f"\n⚠️ 오늘 규칙보다 {_f(r['over'])} 더 출금했습니다" if r.get("over") else "")
+                        + "\n" + WD_DONE_LINE)
                 await _send(live, client, text, {})
     if changed:
         _save(st)
@@ -274,9 +281,29 @@ async def _big_profit(live, client, acc: Account, rec: dict, c: dict) -> bool:
     return True
 
 
+async def deposits_once(live, client) -> None:
+    """새 입금 알림 - 잔고가 바뀌면 equity_log 가 입출금 내역을 보고 새 입금을 쌓아 둠 → 여기서 보냄"""
+    from services import equity_log
+    from services.loss_limit import KST
+    while equity_log.new_deposits:
+        aid, amount, ts = equity_log.new_deposits.pop(0)
+        async with AsyncSessionLocal() as db:
+            acc = await db.get(Account, aid)
+        name = html.escape(acc.account_number) if acc else str(aid)
+        when = datetime.fromtimestamp(ts, KST)
+        text = (f"📥 입금 확인 · <b>{name}</b>\n"
+                f"<b>+{_f(amount)}</b>  ({when:%m/%d %H:%M})\n"
+                + DEPOSIT_LINE)
+        await _send(live, client, text, {}, kind="deposit")
+
+
 async def loop(live, client) -> None:
     await asyncio.sleep(60)
     while True:
+        try:
+            await deposits_once(live, client)
+        except Exception as e:
+            print(f"[withdraw-notice] 입금 알림 실패: {e}")
         try:
             await check_once(live, client)
         except Exception as e:

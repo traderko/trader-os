@@ -33,6 +33,8 @@ _cur: dict[int, dict] = {}          # 계좌 → 지금 분의 값 {ts, bal, eq,
 _last_bal: dict[int, float] = {}
 _last_obs: dict[int, float] = {}
 _flow_check: set[int] = set()
+new_deposits: list[tuple[int, float, int]] = []   # 새로 잡힌 입금 (계좌, 금액, 시각) - withdraw_notice 가 꺼내서 알림
+DEPOSIT_ALERT_SEC = 6 * 3600                       # 이보다 오래된 입금은 알리지 않음 (처음 켰을 때 지난 입금이 몰려오지 않게)
 _fail_until: dict[int, float] = {}
 
 
@@ -145,8 +147,20 @@ async def _check_flows(aid: int) -> None:
     if rows:
         with _lock:
             c = _db()
+            had = {t for (t,) in c.execute("SELECT ticket FROM flows WHERE account_id = ?", (aid,))}
             c.executemany("INSERT OR IGNORE INTO flows VALUES (?,?,?,?)", rows)
             c.commit()
+        # 새 입금 - 출금 실패로 되돌려 받은 돈(같은 금액 출금과 짝)은 빼고
+        try:
+            from api.account_router import _drop_failed_withdrawals
+            deps, _, _ = _drop_failed_withdrawals(r.get("deposits") or [], r.get("withdrawals") or [])
+        except Exception:
+            deps = r.get("deposits") or []
+        real = {int(d["ticket"]) for d in deps if d.get("ticket") is not None}
+        now_ts = time.time()
+        for _aid, ticket, ts, amount in rows:
+            if amount > 0 and ticket in real and ticket not in had and had and now_ts - ts <= DEPOSIT_ALERT_SEC:
+                new_deposits.append((aid, amount, ts))
 
 
 async def loop() -> None:
