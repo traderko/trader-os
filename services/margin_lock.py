@@ -32,7 +32,8 @@ def cfg() -> dict:
         pct = min(100.0, max(1.0, float(raw.get("pct", DEFAULTS["pct"]))))
     except (TypeError, ValueError):
         pct = DEFAULTS["pct"]
-    return {"enabled": bool(raw.get("enabled", DEFAULTS["enabled"])), "pct": pct}
+    from services.settings_service import lock_on
+    return {"enabled": bool(raw.get("enabled", DEFAULTS["enabled"])) and lock_on(), "pct": pct}   # 전체 자동 잠금을 끄면 같이 꺼짐
 
 
 def save_cfg(patch: dict) -> dict:

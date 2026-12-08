@@ -54,6 +54,7 @@ REASON_KR = {
     "session_window": "집중 구간",
     "consec_loss": "연속손절",
     "manual": "수동 잠금",
+    "off": "자동 잠금 꺼짐",
 }
 
 
@@ -130,7 +131,8 @@ async def event_names_on(db: AsyncSession, broker_date: date) -> list[str]:
 
 async def get_session_window(db: AsyncSession, now: datetime) -> SessionWindow | None:
     """지금 걸려 있는 집중 구간(설정 lock.sessions 중 시간·요일/지표일이 맞는 것). 없으면 None."""
-    sessions = [x for x in lock_cfg()["sessions"] if x["enabled"]]
+    from services.settings_service import lock_on
+    sessions = [x for x in lock_cfg()["sessions"] if x["enabled"]] if lock_on("sessions_enabled") else []
     if not sessions:
         return None
 
@@ -280,14 +282,16 @@ def determine_current_reason_and_since(
         since = lock.manual_lock_since.replace(tzinfo=KST) if lock.manual_lock_since else now
         return "manual", since
  
+    from services.settings_service import lock_on
     if weekend_end(now) is None:      # 주말(설정)에는 정기 재확인·집중 구간 잠금을 쉼
-        block_start, _ = current_checkin_block(now)
-        candidates.append(("restricted_window", block_start))  # 평일에는 하루 종일 항상 후보로 들어감
+        if lock_on("checkin_enabled"):
+            block_start, _ = current_checkin_block(now)
+            candidates.append(("restricted_window", block_start))  # 켜져 있으면 평일에는 하루 종일 항상 후보로 들어감
 
         if session is not None:
             candidates.append(("session_window", session.start))
  
-    if lock.consec_loss_active:
+    if lock.consec_loss_active and lock_on("consec_loss_enabled"):
         since = lock.consec_loss_since.replace(tzinfo=KST) if lock.consec_loss_since else now
         candidates.append(("consec_loss", since))
  
@@ -328,6 +332,14 @@ async def get_lock_state(db: AsyncSession, account_id: int) -> dict:
     if wk_end is not None:
         session = None
     current_reason, since_kst = determine_current_reason_and_since(lock, now, session)
+    if current_reason is None and wk_end is None:    # 평일인데 걸리는 잠금이 없음 = 관리 화면에서 꺼 둠
+        from services import loss_limit
+        out = {"locked": False, "reason": "off", "remaining_sec": 0,
+               "phrase_type": PHRASE_TYPE_CHECKIN, "phrase_types": [PHRASE_TYPE_CHECKIN]}
+        daily = loss_limit.public_info(account_id)
+        if daily is not None:
+            out["daily_loss"] = daily
+        return out
     if current_reason is None:           # 주말 - 잠그지 않음 (월요일 장 시작 때 정기 재확인으로 다시 잠김)
         from services import loss_limit
         out = {"locked": False, "reason": "weekend", "remaining_sec": int((wk_end - now).total_seconds()),

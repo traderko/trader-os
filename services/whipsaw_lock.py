@@ -32,7 +32,7 @@ def cfg() -> dict:
     from services.settings_service import lock_cfg
     L = lock_cfg()
     return {
-        "enabled": bool(L.get("whipsaw_enabled", DEFAULTS["enabled"])),
+        "enabled": bool(L.get("whipsaw_enabled", DEFAULTS["enabled"])) and bool(L.get("enabled", True)),   # 전체 자동 잠금을 끄면 같이 꺼짐
         "minutes": int(L.get("whipsaw_lock_minutes", DEFAULTS["minutes"])),
         "lookback_hours": int(L.get("whipsaw_lookback_hours", DEFAULTS["lookback_hours"])),
     }

@@ -25,6 +25,11 @@ WEEKDAY_KR = ["월요일", "화요일", "수요일", "목요일", "금요일", "
 
 DEFAULTS: dict = {
     "lock": {
+        # 켜기 · 끄기 (관리 화면 잠금 규칙 맨 위) - enabled 를 끄면 자동 잠금 전부 쉼 (스스로 건 수동 잠금은 그대로)
+        "enabled": True,                     # 전체 자동 잠금
+        "checkin_enabled": True,             # 정기 재확인
+        "consec_loss_enabled": True,         # 연속 손절
+        "sessions_enabled": True,            # 집중 구간 (구간마다 '사용' 도 따로 있음)
         # 연속손절 잠금
         "consec_loss_threshold": 3,          # 이 횟수 이상 연속 손절이면 잠금
         "consec_loss_lookback_hours": 24,    # 최근 몇 시간 안의 거래만 셈
@@ -291,6 +296,13 @@ def lock_cfg() -> dict:
     return get_settings()["lock"]
 
 
+def lock_on(key: str | None = None) -> bool:
+    """자동 잠금이 켜져 있는지 - 전체(lock.enabled)가 켜져 있고, key(예: checkin_enabled)도 켜져 있으면 True.
+    예전 설정 파일에 없는 키는 켜짐으로 봄"""
+    L = lock_cfg()
+    return bool(L.get("enabled", True)) and (key is None or bool(L.get(key, True)))
+
+
 def telegram_cfg() -> dict:
     t = get_settings()["telegram"]
     return {
@@ -316,6 +328,8 @@ def _validate(settings: dict) -> None:
     lock["daily_loss_enabled"] = bool(lock.get("daily_loss_enabled", False))
     lock["weekend_off"] = bool(lock.get("weekend_off", True))
     lock["whipsaw_enabled"] = bool(lock.get("whipsaw_enabled", False))
+    for k in ("enabled", "checkin_enabled", "consec_loss_enabled", "sessions_enabled"):
+        lock[k] = bool(lock.get(k, True))
     steps = [lock[k] for k in ("daily_loss_warn_pct", "daily_loss_block_pct", "daily_loss_close_pct") if lock[k] > 0]
     if steps != sorted(steps) or len(set(steps)) != len(steps):
         raise SettingsError("일일 손실 한도는 경고 < 새 진입 차단 < 전부 청산 순서로 커져야 합니다. (안 쓰는 단계는 0)")

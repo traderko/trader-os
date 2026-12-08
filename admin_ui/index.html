@@ -287,6 +287,23 @@
   <!-- 잠금 규칙 -->
   <section id="rules">
     <div class="panel">
+      <h2>잠금 켜기 · 끄기</h2>
+      <p class="hint"><b>전체 자동 잠금</b>을 끄면 정기 재확인 · 연속 손절 · 집중 구간은 물론 양방향 손절 · 일일 손실 한도 · 증거금 잠금도 모두 쉽니다.
+        전체를 켠 채로 아래에서 하나씩 끌 수도 있습니다. <b>스스로 건 수동 잠금(/잠금 90 등)은 끄더라도 정한 시간까지 그대로</b>입니다. 저장해야 적용됩니다.</p>
+      <div class="row"><label class="name">전체 자동 잠금<small>끄면 아래 잠금이 모두 쉼</small></label>
+        <label class="switch"><input type="checkbox" data-k="enabled" id="lkAll"> 켜기</label></div>
+      <div class="lk-parts">
+        <div class="row"><label class="name">정기 재확인<small>시간마다 확인 문구 (아래 '정기 재확인' 규칙)</small></label>
+          <label class="switch"><input type="checkbox" data-k="checkin_enabled"> 켜기</label></div>
+        <div class="row"><label class="name">연속 손절 잠금</label>
+          <label class="switch"><input type="checkbox" data-k="consec_loss_enabled"> 켜기</label></div>
+        <div class="row"><label class="name">집중 구간<small>구간마다 '사용' 도 따로 있음</small></label>
+          <label class="switch"><input type="checkbox" data-k="sessions_enabled"> 켜기</label></div>
+        <div class="row"><label class="name">양방향 손절 · 일일 손실 한도 · 증거금 잠금<small>양방향 · 일일 손실은 아래 각 패널의 켜기, 증거금 잠금은 텔레그램 /증거금 잠금</small></label><span></span></div>
+      </div>
+    </div>
+
+    <div class="panel">
       <h2>연속 손절 잠금</h2>
       <p class="hint">손절이 연달아 나오면 거래를 잠급니다.</p>
       <div class="row"><label class="name">연속 손절 몇 번이면 잠글까요</label>
@@ -762,7 +779,7 @@ const API = 'api/';
 let isRemote = false;   // 다른 기기에서 비밀번호로 연 화면인지 (ping 이 알려줌)
 const REASON = {
   weekend: '주말 (잠금 쉼)', restricted_window: '정기 재확인', session_window: '아시아장 집중 구간',
-  consec_loss: '연속 손절', manual: '수동 잠금',
+  consec_loss: '연속 손절', manual: '수동 잠금', off: '자동 잠금 꺼짐',
 };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -958,7 +975,7 @@ function renderAccounts(s) {
         ? `<div class="lockbox locked"><b>🔒 잠김 · ${kindName || esc(why)}${causes}</b><small>${L.reason === 'manual' ? `${lossLock ? '다음 거래일 시작(07:00, 서머타임 아닐 때 08:00)에 풀림 · ' : ''}남은 시간 ${hm(L.remaining_sec)}` : (L.phrase_type === 'session' ? '전용 문구를 입력해야 풀립니다' : '확인 문구를 입력해야 풀립니다')}</small>
             ${L.reason === 'manual' ? (lossLock ? `<div><button class="btn unlock-btn" data-loss-release="${a.id}">손실 한도 잠금 풀기</button></div>` : '') : `<div><button class="btn unlock-btn" data-unlock="${a.id}">잠금 풀기</button></div>`}
             <div class="unlock" id="unlock-${a.id}" hidden></div>${dl}</div>`
-        : `<div class="lockbox open"><b>🔓 거래 가능</b><small>${esc(why)} · ${hm(L.remaining_sec)} 뒤 다시 잠김</small>${dl}</div>`;
+        : `<div class="lockbox open"><b>🔓 거래 가능</b><small>${esc(why)}${L.reason === 'off' ? '' : ` · ${hm(L.remaining_sec)} 뒤 다시 잠김`}</small>${dl}</div>`;
     }
     const m = a.mt5;
     const mt5 = m ? `<dl class="kv">
@@ -1060,8 +1077,10 @@ $('ckAdd').onclick = () => {
 function fillRules() {
   const L = settings.lock;
   document.querySelectorAll('#rules [data-k]').forEach((el) => {
-    if (el.type === 'checkbox') el.checked = !!L[el.dataset.k]; else el.value = L[el.dataset.k];
+    if (el.type === 'checkbox') el.checked = L[el.dataset.k] ?? ['enabled', 'checkin_enabled', 'consec_loss_enabled', 'sessions_enabled'].includes(el.dataset.k);
+    else el.value = L[el.dataset.k];
   });
+  lkPartsDim();
   ckDraft = JSON.parse(JSON.stringify(L.checkin_rules || []));
   ckDefault = { ...(L.checkin_default || { mode: 'bars', every: 2 }) };
   renderCheckins();
@@ -1174,7 +1193,7 @@ async function loadSettings() {
 // ── 기본값: 칸마다 '기본 N' (누르면 그 값으로 채움, 저장해야 적용) + 패널별 '기본값' 버튼 ──
 let defaults = null;
 const DEF_FIELDS = [   // [칸, 기본값 가져오기]
-  ...['consec_loss_threshold', 'consec_loss_lookback_hours', 'consec_loss_unlock_minutes', 'whipsaw_enabled', 'whipsaw_lock_minutes', 'whipsaw_lookback_hours', 'daily_loss_enabled',
+  ...['enabled', 'checkin_enabled', 'consec_loss_enabled', 'sessions_enabled', 'consec_loss_threshold', 'consec_loss_lookback_hours', 'consec_loss_unlock_minutes', 'whipsaw_enabled', 'whipsaw_lock_minutes', 'whipsaw_lookback_hours', 'daily_loss_enabled',
       'daily_loss_warn_pct', 'daily_loss_block_pct', 'daily_loss_close_pct', 'manual_lock_max_minutes', 'weekend_off']
     .map((k) => [`#rules [data-k="${k}"]`, (d) => d.lock[k]]),
   ['#tgLive', (d) => d.telegram.live_enabled], ['#tgLiveSec', (d) => d.telegram.live_interval_sec],
@@ -1244,6 +1263,9 @@ $('tgDef').onclick = () => {
   refreshDefChips(); toast('알림 설정을 기본값으로 채웠습니다 (토큰·chat id 는 그대로). 저장을 눌러야 적용됩니다.');
 };
 
+// 전체 자동 잠금을 끄면 세부 스위치를 흐리게 (값은 그대로 - 다시 켜면 그 설정대로)
+function lkPartsDim() { const p = document.querySelector('#rules .lk-parts'); if (p) p.style.opacity = $('lkAll').checked ? '' : '0.45'; }
+$('lkAll').addEventListener('change', lkPartsDim);
 $('rulesReset').onclick = fillRules;
 $('rulesSave').onclick = async () => {
   const lock = {};

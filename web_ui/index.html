@@ -1283,7 +1283,7 @@ function resetForAccountOrSymbol() {
 }
 
 // ── 잠금 상태 ──
-const REASON = { weekend: '🌙 주말 · 잠금 쉼', restricted_window: '정기 재확인', consec_loss: '연속 손절', manual: '수동 잠금' };
+const REASON = { off: '자동 잠금 꺼짐', weekend: '🌙 주말 · 잠금 쉼', restricted_window: '정기 재확인', consec_loss: '연속 손절', manual: '수동 잠금' };
 function reasonText(s) {
   if (s.reason && s.reason.startsWith('session_window'))
     return (s.session && s.session.names && s.session.names.length ? s.session.names.join('·') + ' ' : '') + '집중 구간';
@@ -1321,7 +1321,7 @@ function renderLock() {
       ${manual ? '' : '<button class="btn small" id="unlockOpen">잠금 풀기</button>'}`;
   } else {
     el.className = 'lock open';
-    el.innerHTML = `<div style="flex:1"><b>🔓 거래 가능</b><small>${esc(why)}${why ? ' · ' : ''}${hm(s.remaining_sec)} 뒤 다시 잠김</small>${dl}</div>
+    el.innerHTML = `<div style="flex:1"><b>🔓 거래 가능</b><small>${esc(why)}${s.reason === 'off' ? '' : `${why ? ' · ' : ''}${hm(s.remaining_sec)} 뒤 다시 잠김`}</small>${dl}</div>
       <button class="btn small" id="selfLockOpen" title="정한 시간 동안 확인 문구로도 못 풀게 잠급니다">🔒 잠그기</button>`;
   }
 }

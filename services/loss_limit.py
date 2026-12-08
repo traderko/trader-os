@@ -30,7 +30,7 @@ STAGES = ("warn", "block", "close")
 def cfg() -> dict:
     c = lock_cfg()
     return {
-        "enabled": bool(c.get("daily_loss_enabled")),
+        "enabled": bool(c.get("daily_loss_enabled")) and bool(c.get("enabled", True)),   # 전체 자동 잠금을 끄면 같이 꺼짐
         "warn": c.get("daily_loss_warn_pct") or 0,
         "block": c.get("daily_loss_block_pct") or 0,
         "close": c.get("daily_loss_close_pct") or 0,

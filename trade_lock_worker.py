@@ -32,7 +32,7 @@ from db.models.trade_lock import TradeLock
 from db.session import AsyncSessionLocal
 from mt5.mt5Client import Mt5Client
 from services.fcm_service import FCMService, init_firebase
-from services.settings_service import lock_cfg
+from services.settings_service import lock_cfg, lock_on
 from services.trade_lock_service import current_checkin_block, get_session_window, weekend_end
 
 KST = ZoneInfo("Asia/Seoul")
@@ -110,7 +110,8 @@ async def _lock_watch_loop(mt5, account_number: str):
                     await db.commit()
                     await db.refresh(lock)
  
-                should_be_active = consec >= lock_cfg()["consec_loss_threshold"]
+                consec_on = lock_on("consec_loss_enabled")
+                should_be_active = consec_on and consec >= lock_cfg()["consec_loss_threshold"]
 
                 if lock.consec_loss_active != should_be_active:
                     lock.consec_loss_active = should_be_active
@@ -123,7 +124,7 @@ async def _lock_watch_loop(mt5, account_number: str):
                     await db.commit()
 
                     print(f"[{datetime.now()}] account={_account_id} consec_loss_active={should_be_active} (consec={consec})")
-                    if not should_be_active:
+                    if not should_be_active and consec_on:
                         # 문구로 풀지 않았는데 저절로 풀린 경우 - 왜 풀렸는지 알려 줌 (이익 청산·기간 지남)
                         _fcm.send(
                             "거래 잠금 - 연속손절 잠금 풀림",
@@ -154,7 +155,7 @@ async def _lock_watch_loop(mt5, account_number: str):
 
                 # 구간이 끝나면 정기 재확인으로 돌아가며 다시 잠김 (16:00/17:00은 2시간 블록 경계가 아닐 수 있어 따로 알림)
                 session_just_ended = session is None and last_session_start is not None and not first_loop and not weekend
-                if session_just_ended:
+                if session_just_ended and lock_on("checkin_enabled"):
                     _fcm.send(
                         "거래 잠금 - 아시아장 집중 구간 종료",
                         f"계좌 {account_number}: 집중 구간이 끝났습니다. 정기 재확인 문구를 입력해야 거래할 수 있습니다.",
@@ -169,7 +170,7 @@ async def _lock_watch_loop(mt5, account_number: str):
 
             # 집중 구간 안에서는 2시간 블록이 바뀌어도 잠금 사유가 그대로라 알리지 않음
             if (last_block_start is not None and block_start != last_block_start and session is None and not session_just_ended
-                    and not weekend):
+                    and not weekend and lock_on("checkin_enabled")):
                 _fcm.send(
                     "거래 잠금 - 재확인 필요",
                     f"계좌 {account_number}: 새 재확인 구간에 진입해 거래가 잠겼습니다 ({block_minutes}분 단위).",
