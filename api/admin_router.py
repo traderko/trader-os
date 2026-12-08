@@ -228,6 +228,7 @@ async def status(db: AsyncSession = Depends(get_db)):
         return {
             "id": acc.id,
             "account_number": acc.account_number,
+            "label": acc.label,
             "broker": acc.broker.name if acc.broker else None,
             "is_default": acc.is_default,
             "lock_enabled": acc.lock_enabled,
@@ -751,6 +752,7 @@ class AccountIn(BaseModel):
 
 
 class AccountPatch(BaseModel):
+    label: str | None = None             # 계좌 이름 ("" = 지우기)
     archived: bool | None = None         # True = 보관 (MT5 끄고 목록에서 숨김, 거래 기록은 남김) · False = 꺼내기
     lock_enabled: bool | None = None
     is_default: bool | None = None
@@ -766,6 +768,7 @@ def _account_out(acc: Account, info: dict | None = None) -> dict:
         "is_default": acc.is_default,
         "lock_enabled": acc.lock_enabled,
         "archived": bool(acc.archived),
+        "label": acc.label,
         "has_password": bool(acc.password_encrypted),
         # 지금 암호화 키로 풀리는지 - 키가 바뀌었으면(예: .env FERNET_KEY 삭제) 비밀번호를 다시 넣어야 함
         "password_ok": CryptoService().can_decrypt(acc.password_encrypted),
@@ -892,6 +895,9 @@ async def edit_account(account_id: int, body: AccountPatch, db: AsyncSession = D
     acc = await _get_account(db, account_id)
     turned_on = turned_off = False
 
+    if body.label is not None:
+        from services.account import clean_label
+        acc.label = clean_label(body.label)
     if body.archived is True and not acc.archived:
         # 보관: MT5 끄고, 기본 계좌였으면 다른 계좌를 기본으로
         acc.archived = True

@@ -987,7 +987,7 @@ function renderAccounts(s) {
       </dl>` : `<div class="hint" style="margin:0">${a.worker === 'running' ? 'MT5 정보를 가져오지 못했습니다.' : 'MT5 정보 없음'}</div>`;
     return `<div class="panel">
       <div class="acc-head">
-        <span class="acc-num">${esc(a.account_number)}</span>
+        ${a.label ? `<b>${esc(a.label)}</b> · ` : ''}<span class="acc-num">${esc(a.account_number)}</span>
         ${a.broker ? `<span class="badge">${esc(a.broker)}</span>` : ''}
         ${a.is_default ? '<span class="badge warn">기본</span>' : ''}
         <span class="badge ${w[0]}">${w[1]}</span>
@@ -1742,7 +1742,7 @@ async function loadAccounts() {
       const s = byId[a.id] || {}, w = WORKER_TXT[s.worker] || ['', ''];
       return `<div class="phrase" data-acc="${a.id}" style="flex-wrap:wrap">
         <span style="flex:1 1 220px">
-          <b class="acc-num" style="font-size:15px">${esc(a.account_number)}</b>
+          ${a.label ? `<b style="font-size:15px">${esc(a.label)}</b> · ` : ''}<b class="acc-num" style="font-size:15px">${esc(a.account_number)}</b>
           <span class="badge">${esc(a.server || a.broker || '서버 없음')}</span>
           ${a.is_default ? '<span class="badge warn">기본</span>' : ''}
           ${w[1] ? `<span class="badge ${w[0]}">${w[1]}</span>` : ''}
@@ -1756,14 +1756,15 @@ async function loadAccounts() {
         <label class="switch"><input type="checkbox" data-acc-lock ${a.lock_enabled ? 'checked' : ''}> MT5 실행</label>
         ${a.lock_enabled ? `<button class="btn" data-acc-restart ${s.worker === 'starting' ? 'disabled' : ''} title="MT5를 정상 종료한 뒤 다시 띄우고 tradeLock EA를 다시 붙입니다">MT5 재시작</button>` : ''}
         ${a.is_default ? '' : '<button class="btn" data-acc-default>기본으로</button>'}
+        <button class="btn" data-acc-label data-label="${esc(a.label || '')}">이름</button>
         <button class="btn" data-acc-pw>비밀번호 변경</button>
         <button class="btn" data-acc-arch title="MT5 를 끄고 목록 · 텔레그램 · 실시간 현황에서 숨깁니다. 거래 기록은 남습니다">보관</button>
         <button class="btn danger" data-acc-del>삭제</button>
       </div>`;
     }).join('') : '<div class="empty">등록된 계좌가 없습니다. 아래에서 추가하세요.</div>')
-      + (arch.length ? `<details style="margin-top:10px"><summary class="hint">보관한 계좌 ${arch.length}개 — 거래 기록은 남아 있고 웹에서 '보관한 계좌'로 볼 수 있음</summary>`
+      + (arch.length ? `<details style="margin-top:10px"><summary class="hint">보관한 계좌 ${arch.length}개 — 거래 기록은 남아 있음 · 꺼내면 다시 보임</summary>`
         + arch.map((a) => `<div class="phrase" data-acc="${a.id}" style="opacity:.7">
-          <span style="flex:1"><b class="acc-num">${esc(a.account_number)}</b> <span class="badge">${esc(a.server || a.broker || '')}</span> <span class="badge">보관</span></span>
+          <span style="flex:1">${a.label ? esc(a.label) + ' · ' : ''}<b class="acc-num">${esc(a.account_number)}</b> <span class="badge">${esc(a.server || a.broker || '')}</span> <span class="badge">보관</span></span>
           <button class="btn" data-acc-unarch>꺼내기</button>
           <button class="btn danger" data-acc-del>삭제</button></div>`).join('') + '</details>' : '');
     if (accs.some((a) => (byId[a.id] || {}).worker === 'starting')) setTimeout(() => { if ($('acctab').classList.contains('on')) loadAccounts(); }, 3000);
@@ -1783,8 +1784,13 @@ $('accList').addEventListener('click', async (e) => {
       const pw = prompt(`${num} 계좌의 새 비밀번호`); if (!pw) return;
       await api('accounts/' + id, { method: 'PATCH', body: JSON.stringify({ password: pw }) });
       toast('바꿨습니다. MT5에 다시 로그인할 때(서버 재시작 등) 적용됩니다.');
+    } else if (e.target.closest('[data-acc-label]')) {
+      const cur = e.target.closest('[data-acc-label]').dataset.label;
+      const v = prompt(`${num} 계좌 이름 (예: 메인, 골드용 · 20자까지 · 비우면 지움)`, cur); if (v === null) return;
+      await api('accounts/' + id, { method: 'PATCH', body: JSON.stringify({ label: v }) });
+      toast(v.trim() ? `이름을 '${v.trim()}'(으)로 정했습니다.` : '이름을 지웠습니다.');
     } else if (e.target.closest('[data-acc-arch]')) {
-      if (!confirm(`${num} 계좌를 보관할까요?\n\nMT5 · 워커를 끄고 관리 화면 · 텔레그램 · 실시간 현황 목록에서 숨깁니다.\n거래 기록은 지우지 않고 남겨 둡니다 (웹에서 '보관한 계좌'로 조회). 언제든 '꺼내기'로 되돌릴 수 있습니다.`)) return;
+      if (!confirm(`${num} 계좌를 보관할까요?\n\nMT5 · 워커를 끄고 웹 · 관리 화면 · 텔레그램 · 실시간 현황 목록에서 숨깁니다.\n거래 기록은 지우지 않고 남겨 둡니다. 언제든 '꺼내기'로 되돌릴 수 있습니다.`)) return;
       await api('accounts/' + id, { method: 'PATCH', body: JSON.stringify({ archived: true }) });
       toast(`${num}을(를) 보관했습니다. 지금 떠 있는 MT5 창은 직접 닫으세요.`);
     } else if (e.target.closest('[data-acc-unarch]')) {

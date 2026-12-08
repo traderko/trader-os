@@ -591,6 +591,7 @@
   <select id="acc" aria-label="계좌"></select>
   <button class="btn small" id="accDef" hidden title="이 계좌를 기본 계좌로 (★)">☆ 기본으로</button>
   <button class="btn small" id="accMt5" hidden></button>
+  <button class="btn small" id="accName" hidden title="계좌 이름 붙이기 (예: 메인 · 골드용)">✏️ 이름</button>
   <button class="btn small ghost" id="helpOpen" title="가이드 - 기능마다 쓰는 법과 알림 예시">📖</button>
   <div class="theme" id="theme" title="화면 테마">
     <button data-theme="auto">자동</button><button data-theme="light">☀</button><button data-theme="dark">☾</button>
@@ -1196,8 +1197,19 @@ async function loadAccounts() {
   await loadSymbols();
   // 계좌 목록: 캐시가 있으면 바로 쓰고 뒤에서 새로 받아 둠 (다음에 열 때 반영)
   const c = cacheGet('/accounts');
-  if (c && Array.isArray(c.d) && c.d.length) { accounts = c.d; swr(['/accounts'], () => {}).catch(() => {}); }
-  else { const r = await apiRaw('/accounts'); accounts = r.data; cacheSet('/accounts', r.text, r.data); }
+  // 보관한 계좌(관리 화면 '보관')는 웹 목록에서도 뺌
+  const live = (d) => (Array.isArray(d) ? d.filter((a) => !a.archived) : []);
+  if (c && Array.isArray(c.d) && live(c.d).length) {
+    accounts = live(c.d);
+    // 뒤에서 새로 받아 이름 · 잔고만 고쳐 씀 (고른 계좌는 그대로)
+    swr(['/accounts'], ([d], fromCache) => {
+      if (fromCache || !Array.isArray(d)) return;
+      const by = Object.fromEntries(d.map((x) => [String(x.account_number), x]));
+      accounts.forEach((a) => { const x = by[String(a.account_number)]; if (x) { a.label = x.label; a.last = x.last; a.broker = x.broker; } });
+      const cur = $('acc').value; accOpts(); if (accounts.some((a) => String(a.account_number) === cur)) $('acc').value = cur;
+    }).catch(() => {});
+  }
+  else { const r = await apiRaw('/accounts'); accounts = live(r.data); cacheSet('/accounts', r.text, r.data); }
   const saved = store.get('acc', null);
   acc = accounts.find((a) => String(a.account_number) === String(saved) && !a.archived)
      || accounts.find((a) => a.is_default) || accounts.find((a) => !a.archived) || accounts[0] || null;
@@ -1206,16 +1218,19 @@ async function loadAccounts() {
   applyViewOnly();
   accDefBtn();
 }
-// 계좌 고르기 목록 - 보관한 계좌(관리 화면 '보관')는 맨 아래 '보관한 계좌' 묶음으로 (지난 거래 조회용)
+// 계좌 고르기 목록 - '★ 메인 · 87934617 · Infinox · $1,234' (보관한 계좌는 뺌)
 function accOpts() {
-  const opt = (a) => `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${esc(a.account_number)}</option>`;
-  const live = accounts.filter((a) => !a.archived), arch = accounts.filter((a) => a.archived);
-  $('acc').innerHTML = live.map(opt).join('') + (arch.length ? `<optgroup label="보관한 계좌">${arch.map(opt).join('')}</optgroup>` : '');
+  // '★ 메인 · 87934617 · $1,234' - 이름 · 마지막 잔고(평가금)를 같이 보여서 눌러 보지 않아도 구별되게
+  const usd = (v) => '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 0 : 2 });
+  const opt = (a) => `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${a.label ? esc(a.label) + ' · ' : ''}${esc(a.account_number)}`
+    + `${a.broker && a.broker.name ? ' · ' + esc(a.broker.name) : ''}${a.last && a.last.equity != null ? ' · ' + usd(a.last.equity) : ''}</option>`;
+  $('acc').innerHTML = accounts.filter((a) => !a.archived).map(opt).join('');
 }
 // 기본 계좌 바꾸기 - 계좌 번호 없이 오는 요청(EA 일부 · 텔레그램 구간매매 등)이 쓰는 계좌, 처음 열 때 고르는 계좌
 function accDefBtn() {
   $('accDef').hidden = !acc || !!acc.is_default || accounts.length < 2 || !!acc.archived;
   $('accMt5').hidden = !acc || !!acc.archived;
+  $('accName').hidden = !acc;
   if (acc) { const on = acc.lock_enabled !== false; $('accMt5').textContent = on ? '⏹ MT5' : '▶ MT5'; $('accMt5').title = on ? 'MT5 실행 끄기 (잠긴 동안은 못 끔)' : 'MT5 실행 켜기'; }
 }
 // MT5 실행(잠금) 켜기 · 끄기 - 끄면 그 계좌 잠금 · 자동 청산이 멈춰서, 잠긴 동안은 서버가 막음 (services/account.py)
@@ -1233,6 +1248,18 @@ $('accMt5').onclick = async () => {
     applyViewOnly(); accDefBtn();
     toast(on ? 'MT5 실행을 켰습니다. 1~2분 뒤 포지션 · 잠금이 보입니다.' : 'MT5 실행을 껐습니다.');
     if (on) setTimeout(refreshAll, 90000);
+  } catch (e) { toast(e.message, true); }
+};
+$('accName').onclick = async () => {
+  if (!acc) return;
+  const v = prompt(`${acc.account_number} 계좌 이름 (예: 메인, 골드용 · 20자까지 · 비우면 지움)`, acc.label || '');
+  if (v === null) return;
+  try {
+    const r = await api(`/accounts/${encodeURIComponent(acc.account_number)}/label`, { method: 'PATCH', body: JSON.stringify({ label: v }) });
+    acc.label = r.label;
+    cacheSet('/accounts', JSON.stringify(accounts), accounts);
+    accOpts(); $('acc').value = acc.account_number;
+    toast(r.label ? `이름: ${r.label}` : '이름을 지웠습니다.');
   } catch (e) { toast(e.message, true); }
 };
 $('accDef').onclick = async () => {

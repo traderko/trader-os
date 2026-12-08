@@ -90,3 +90,18 @@ async def set_mt5_running(db: AsyncSession, account: Account, on: bool) -> bool:
     except Exception as e:
         print(f"[account] {account.account_number} MT5 중지 실패: {e}")
     return True
+
+
+LABEL_MAX = 20
+
+
+def clean_label(text: str | None) -> str | None:
+    """계좌 이름 정리 - 앞뒤 공백 · 줄바꿈 빼고 20자까지. 비우면 None (이름 지우기)"""
+    t = " ".join((text or "").split())[:LABEL_MAX]
+    return t or None
+
+
+def acc_name(a) -> str:
+    """목록에 보일 계좌 이름 - '메인 · 87934617' (이름이 없으면 번호만)"""
+    lab = getattr(a, "label", None)
+    return f"{lab} · {a.account_number}" if lab else str(a.account_number)

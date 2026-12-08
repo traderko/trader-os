@@ -55,7 +55,7 @@ async def button(live, client, token, chat_id: str, data: str, message_id) -> st
         targets = [a for a in accs if aid is None or a.id == aid]
         if not targets:
             return "MT5 실행이 켜진 계좌가 없습니다"
-        kb = [[{"text": f"✅ {a.account_number} 재시작", "callback_data": f"mt5:go:{a.id}"}] for a in targets]
+        kb = [[{"text": f"✅ {(a.label + ' · ') if a.label else ''}{a.account_number} 재시작", "callback_data": f"mt5:go:{a.id}"}] for a in targets]
         kb.append([{"text": "취소", "callback_data": "mt5:no"}])
         await live._send(client, token, chat_id,
                          "🔁 <b>MT5 재시작</b>\nMT5 를 정상 종료한 뒤 다시 띄우고 tradeLock EA·워커를 다시 붙입니다 (30초~1분)."

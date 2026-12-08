@@ -190,6 +190,19 @@ async def loop() -> None:
 
 
 # ── 계산 ──
+def latest(aid: int) -> dict | None:
+    """마지막으로 본 잔고 · 평가금 {balance, equity, ts} - MT5 를 끈 계좌는 마지막 기록 (ts 로 언제 것인지)"""
+    b = _cur.get(aid)
+    if b:
+        return {"balance": b["bal"], "equity": b["eq"], "ts": b["ts"]}
+    try:
+        with _lock:
+            r = _db().execute("SELECT balance, equity, ts FROM equity WHERE account_id = ? ORDER BY ts DESC LIMIT 1", (aid,)).fetchone()
+    except Exception:
+        return None
+    return {"balance": r[0], "equity": r[1], "ts": r[2]} if r else None
+
+
 def _read(aid: int, start: int, end: int) -> tuple[list, list]:
     with _lock:
         c = _db()

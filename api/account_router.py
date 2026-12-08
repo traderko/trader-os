@@ -3,6 +3,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from mt5.mt5Client import Mt5Client
@@ -38,11 +39,36 @@ async def create_account(account: AccountCreate, db: AsyncSession = Depends(get_
 
     return {"message": "account created"}
 
+def _last_money(aid: int) -> dict | None:
+    try:
+        from services import equity_log
+        return equity_log.latest(aid)
+    except Exception:
+        return None
+
+
+class LabelIn(BaseModel):
+    label: str | None = None
+
+
+@router.patch("/{account_number}/label")
+async def set_account_label(account_number: int, body: LabelIn, db: AsyncSession = Depends(get_db)):
+    """계좌 이름 바꾸기 (비우면 지움)"""
+    from services.account import clean_label
+    try:
+        account = await get_account_or_default(db, account_number)
+    except ValueError:
+        raise HTTPException(404, f"account not found: {account_number}")
+    account.label = clean_label(body.label)
+    await db.commit()
+    return {"account_number": account.account_number, "label": account.label}
+
+
 @router.get("")
 async def get_accounts(
     db: AsyncSession = Depends(get_db)
 ):
-    # 보관한 계좌도 내보냄 (archived) - 웹에서 '보관한 계좌' 로 지난 거래를 볼 수 있게. 맨 뒤로
+    # 보관한 계좌도 archived 로 내보냄 (웹이 목록에서 뺌). 맨 뒤로
     query = select(Account).options(selectinload(Account.broker)).order_by(Account.archived, Account.id)
 
     result = await db.execute(query)
@@ -58,6 +84,8 @@ async def get_accounts(
             "is_default": a.is_default,
             "lock_enabled": a.lock_enabled,
             "archived": bool(a.archived),
+            "label": a.label,
+            "last": _last_money(a.id),           # 마지막 잔고 · 평가금 (계좌 고르기에 표시)
             "broker": {"id": a.broker.id, "name": a.broker.name, "server": a.broker.server} if a.broker else None,
         }
         for a in accounts

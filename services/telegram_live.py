@@ -413,7 +413,8 @@ class TelegramLive:
         show = live_show()
 
         async def one(a: Account) -> list[str]:
-            lines = [f"<b>{html.escape(a.account_number)}</b>  {_lock_line(locks.get(a.id))}"]
+            from services.account import acc_name
+            lines = [f"<b>{html.escape(acc_name(a))}</b>  {_lock_line(locks.get(a.id))}"]
             try:                               # EA 가 예전 버전이면 한 줄 (서버를 다시 켜면 새로 컴파일·설치)
                 if not show["ea"]:
                     raise LookupError("숨김")
@@ -651,7 +652,7 @@ class TelegramLive:
                     await self._send(client, token, chat_id, "🔓 잠긴 계좌가 없습니다.")
                     return
                 if len(cands) > 1:
-                    kb = [[{"text": f"🔓 {a.account_number}", "callback_data": f"unlock:{a.id}"}] for a, _ in cands]
+                    kb = [[{"text": f"🔓 {(a.label + ' · ') if a.label else ''}{a.account_number}", "callback_data": f"unlock:{a.id}"}] for a, _ in cands]
                     await self._send(client, token, chat_id, "어느 계좌의 잠금을 풀까요?", reply_markup={"inline_keyboard": kb})
                     return
                 acc, st = cands[0]
@@ -1582,7 +1583,7 @@ class TelegramLive:
                         await telegram_guides.cmd(self, client, token, cid)
                     elif mine and (text.startswith("/계좌") or text.startswith("/accounts")):
                         from services import telegram_accounts
-                        await telegram_accounts.cmd(self, client, token, cid)
+                        await telegram_accounts.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/잠금") or text.startswith("/lock")):
                         from services import self_lock
                         await self_lock.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
