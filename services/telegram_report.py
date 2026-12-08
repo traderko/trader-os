@@ -105,7 +105,7 @@ def _dur(sec: float) -> str:
 # ── 자료 ──
 async def _accounts(db) -> list[Account]:
     accs = (await db.execute(select(Account).where(Account.lock_enabled == True).order_by(Account.id))).scalars().all()
-    return accs or (await db.execute(select(Account).order_by(Account.id))).scalars().all()
+    return accs or (await db.execute(select(Account).where(Account.archived.is_(False)).order_by(Account.id))).scalars().all()
 
 
 async def _load(code: str, acc: int) -> tuple[list[Account], list[Trade], date, date]:

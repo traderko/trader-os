@@ -129,7 +129,7 @@ async def _account_ids() -> list[int]:
     from db.models.account import Account
     from db.session import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        return [a.id for a in (await db.execute(select(Account).order_by(Account.id))).scalars().all()]
+        return [a.id for a in (await db.execute(select(Account).where(Account.archived.is_(False)).order_by(Account.id))).scalars().all()]
 
 
 async def loop() -> None:

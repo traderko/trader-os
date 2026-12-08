@@ -42,7 +42,8 @@ async def create_account(account: AccountCreate, db: AsyncSession = Depends(get_
 async def get_accounts(
     db: AsyncSession = Depends(get_db)
 ):
-    query = select(Account).options(selectinload(Account.broker))
+    # 보관한 계좌도 내보냄 (archived) - 웹에서 '보관한 계좌' 로 지난 거래를 볼 수 있게. 맨 뒤로
+    query = select(Account).options(selectinload(Account.broker)).order_by(Account.archived, Account.id)
 
     result = await db.execute(query)
 
@@ -56,6 +57,7 @@ async def get_accounts(
             "broker_id": a.broker_id,
             "is_default": a.is_default,
             "lock_enabled": a.lock_enabled,
+            "archived": bool(a.archived),
             "broker": {"id": a.broker.id, "name": a.broker.name, "server": a.broker.server} if a.broker else None,
         }
         for a in accounts
@@ -506,6 +508,8 @@ async def set_account_mt5(account_number: int, on: bool, db: AsyncSession = Depe
         account = await get_account_or_default(db, account_number)
     except ValueError:
         raise HTTPException(404, f"account not found: {account_number}")
+    if on and account.archived:
+        raise HTTPException(409, "보관한 계좌입니다. 관리 화면 계좌 탭에서 '꺼내기'를 먼저 누르세요.")
     try:
         changed = await set_mt5_running(db, account, on)
     except Mt5ToggleError as e:
@@ -515,5 +519,11 @@ async def set_account_mt5(account_number: int, on: bool, db: AsyncSession = Depe
 
 @router.patch("/{account_number}/default")
 async def set_account_as_default(account_number: int, db: AsyncSession = Depends(get_db)):
+    try:
+        cur = await get_account_or_default(db, account_number)
+    except ValueError:
+        raise HTTPException(404, f"account not found: {account_number}")
+    if cur.archived:
+        raise HTTPException(409, "보관한 계좌는 기본 계좌로 할 수 없습니다. 관리 화면에서 '꺼내기'를 먼저 누르세요.")
     account = await set_default_account(db, account_number)
     return {"message": "default account set", "account_number": account.account_number}

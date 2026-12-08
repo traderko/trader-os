@@ -12,7 +12,7 @@
 #   DELETE /api/phrases/{id}    문구 삭제(비활성화)
 #   GET  /api/accounts          계좌 목록            POST /api/accounts        계좌 추가
 #   PATCH /api/accounts/{id}    잠금 켜기/끄기, 기본 계좌, 비밀번호 변경
-#   DELETE /api/accounts/{id}   계좌 삭제 (거래 기록이 없을 때만)
+#   DELETE /api/accounts/{id}   계좌 삭제 (거래 기록이 없을 때만 - 있으면 PATCH archived=true 로 보관)
 #   GET  /api/brokers           등록된 브로커 서버 목록
 #   GET  /api/accounts/{id}/unlock-phrase   잠금 해제에 쓸 문구 하나 (지금 잠금 사유에 맞는 종류에서 무작위)
 #   POST /api/accounts/{id}/unlock          문구를 입력해 잠금 해제 (EA·앱과 같은 규칙)
@@ -202,7 +202,8 @@ async def ping(request: Request):
 
 @router.get("/api/status")
 async def status(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(select(Account).options(selectinload(Account.broker)).order_by(Account.id))
+    result = await db.execute(select(Account).options(selectinload(Account.broker))
+                              .where(Account.archived.is_(False)).order_by(Account.id))
     accounts = result.scalars().all()
 
     procs = RUNTIME.get("worker_procs") or {}
@@ -750,6 +751,7 @@ class AccountIn(BaseModel):
 
 
 class AccountPatch(BaseModel):
+    archived: bool | None = None         # True = 보관 (MT5 끄고 목록에서 숨김, 거래 기록은 남김) · False = 꺼내기
     lock_enabled: bool | None = None
     is_default: bool | None = None
     password: str | None = None
@@ -763,6 +765,7 @@ def _account_out(acc: Account, info: dict | None = None) -> dict:
         "server": acc.broker.server if acc.broker else None,
         "is_default": acc.is_default,
         "lock_enabled": acc.lock_enabled,
+        "archived": bool(acc.archived),
         "has_password": bool(acc.password_encrypted),
         # 지금 암호화 키로 풀리는지 - 키가 바뀌었으면(예: .env FERNET_KEY 삭제) 비밀번호를 다시 넣어야 함
         "password_ok": CryptoService().can_decrypt(acc.password_encrypted),
@@ -889,6 +892,28 @@ async def edit_account(account_id: int, body: AccountPatch, db: AsyncSession = D
     acc = await _get_account(db, account_id)
     turned_on = turned_off = False
 
+    if body.archived is True and not acc.archived:
+        # 보관: MT5 끄고, 기본 계좌였으면 다른 계좌를 기본으로
+        acc.archived = True
+        if acc.lock_enabled:
+            acc.lock_enabled = False
+            turned_off = True
+        if acc.is_default:
+            acc.is_default = False
+            await db.flush()
+            other = (await db.execute(select(Account).where(Account.id != acc.id, Account.archived.is_(False))
+                                      .order_by(Account.lock_enabled.desc(), Account.id).limit(1))).scalar_one_or_none()
+            if other is not None:
+                other.is_default = True
+        await db.commit()
+        if turned_off:
+            _run_in_background(account_id, start=False)
+        return _account_out(await _get_account(db, account_id))
+    if body.archived is False and acc.archived:
+        acc.archived = False                 # 꺼내기 - MT5 는 꺼진 채로 (필요하면 'MT5 실행' 을 켬)
+    if acc.archived and (body.is_default or body.lock_enabled):
+        raise HTTPException(400, "보관한 계좌입니다. 먼저 '꺼내기'를 누르세요.")
+
     if body.password:
         acc.password_encrypted = CryptoService().encrypt(body.password)
     if body.is_default:
@@ -956,14 +981,14 @@ async def remove_account(account_id: int, db: AsyncSession = Depends(get_db)):
         select(func.count()).select_from(Trade).where(Trade.account_id == account_id)
     )).scalar()
     if trades:
-        raise HTTPException(400, f"거래 기록이 {trades}건 있어 삭제할 수 없습니다. 대신 잠금을 끄세요.")
+        raise HTTPException(400, f"거래 기록이 {trades}건 있어 삭제할 수 없습니다. 대신 '보관'을 누르세요 (목록에서 숨기고 거래 기록은 남김).")
 
     was_default = acc.is_default
     await db.execute(delete(TradeLock).where(TradeLock.account_id == account_id))
     await db.delete(acc)
     await db.flush()
     if was_default:   # 다른 계좌가 있으면 그중 첫 번째를 기본으로
-        other = (await db.execute(select(Account).order_by(Account.id).limit(1))).scalar_one_or_none()
+        other = (await db.execute(select(Account).where(Account.archived.is_(False)).order_by(Account.id).limit(1))).scalar_one_or_none()
         if other is not None:
             other.is_default = True
     await db.commit()

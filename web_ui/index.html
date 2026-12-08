@@ -1199,18 +1199,23 @@ async function loadAccounts() {
   if (c && Array.isArray(c.d) && c.d.length) { accounts = c.d; swr(['/accounts'], () => {}).catch(() => {}); }
   else { const r = await apiRaw('/accounts'); accounts = r.data; cacheSet('/accounts', r.text, r.data); }
   const saved = store.get('acc', null);
-  acc = accounts.find((a) => String(a.account_number) === String(saved))
-     || accounts.find((a) => a.is_default) || accounts[0] || null;
-  $('acc').innerHTML = accounts.map((a) =>
-    `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${esc(a.account_number)}</option>`).join('');
+  acc = accounts.find((a) => String(a.account_number) === String(saved) && !a.archived)
+     || accounts.find((a) => a.is_default) || accounts.find((a) => !a.archived) || accounts[0] || null;
+  accOpts();
   if (acc) $('acc').value = acc.account_number;
   applyViewOnly();
   accDefBtn();
 }
+// 계좌 고르기 목록 - 보관한 계좌(관리 화면 '보관')는 맨 아래 '보관한 계좌' 묶음으로 (지난 거래 조회용)
+function accOpts() {
+  const opt = (a) => `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${esc(a.account_number)}</option>`;
+  const live = accounts.filter((a) => !a.archived), arch = accounts.filter((a) => a.archived);
+  $('acc').innerHTML = live.map(opt).join('') + (arch.length ? `<optgroup label="보관한 계좌">${arch.map(opt).join('')}</optgroup>` : '');
+}
 // 기본 계좌 바꾸기 - 계좌 번호 없이 오는 요청(EA 일부 · 텔레그램 구간매매 등)이 쓰는 계좌, 처음 열 때 고르는 계좌
 function accDefBtn() {
-  $('accDef').hidden = !acc || !!acc.is_default || accounts.length < 2;
-  $('accMt5').hidden = !acc;
+  $('accDef').hidden = !acc || !!acc.is_default || accounts.length < 2 || !!acc.archived;
+  $('accMt5').hidden = !acc || !!acc.archived;
   if (acc) { const on = acc.lock_enabled !== false; $('accMt5').textContent = on ? '⏹ MT5' : '▶ MT5'; $('accMt5').title = on ? 'MT5 실행 끄기 (잠긴 동안은 못 끔)' : 'MT5 실행 켜기'; }
 }
 // MT5 실행(잠금) 켜기 · 끄기 - 끄면 그 계좌 잠금 · 자동 청산이 멈춰서, 잠긴 동안은 서버가 막음 (services/account.py)
@@ -1239,7 +1244,7 @@ $('accDef').onclick = async () => {
     accounts.forEach((a) => { a.is_default = String(a.account_number) === String(acc.account_number); });
     if (wasOff) { acc.lock_enabled = true; applyViewOnly(); }
     cacheSet('/accounts', JSON.stringify(accounts), accounts);
-    $('acc').innerHTML = accounts.map((a) => `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${esc(a.account_number)}</option>`).join('');
+    accOpts();
     $('acc').value = acc.account_number;
     accDefBtn();
     toast(`${acc.account_number} 을(를) 기본 계좌로 바꿨습니다.` + (wasOff ? ' MT5 실행도 켭니다 (1~2분).' : ''));

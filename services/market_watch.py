@@ -436,7 +436,7 @@ async def _accounts() -> list[tuple[int, str]]:
     from db.models.account import Account
     from db.session import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        return [(a.id, str(a.account_number)) for a in (await db.execute(select(Account).order_by(Account.id))).scalars().all()]
+        return [(a.id, str(a.account_number)) for a in (await db.execute(select(Account).where(Account.archived.is_(False)).order_by(Account.id))).scalars().all()]
 
 
 async def _check_account(aid: int, an: str, now: float) -> None:

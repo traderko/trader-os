@@ -13,7 +13,8 @@ async def _all() -> list:
     from db.models.account import Account
     from db.session import AsyncSessionLocal
     async with AsyncSessionLocal() as db:
-        return list((await db.execute(select(Account).order_by(Account.is_default.desc(), Account.id))).scalars().all())
+        return list((await db.execute(select(Account).where(Account.archived.is_(False))     # 보관한 계좌는 빼고
+                                      .order_by(Account.is_default.desc(), Account.id))).scalars().all())
 
 
 async def _set_default(account_id: int) -> str | None:
