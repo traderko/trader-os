@@ -171,7 +171,7 @@ DEFAULTS: dict = {
     # 손익 탭 일일 출금 규칙 - 오늘(거래일) 순수익의 withdraw_pct % 까지 출금 가능 (오늘 이미 뺀 출금은 차감, 06:00 리셋)
     "pnl": {"withdraw_pct": 50},
     # 원화 표시 - 손익 · 금액 옆에 원화(≈₩)를 같이 (services/fx.py · 웹 · 텔레그램)
-    "display": {"krw": False},
+    "display": {"krw": False, "krw_balance": False},     # krw = 손익 · 금액, krw_balance = 잔고 · 평가금
     # 관리 화면(:8100)을 다른 기기에서 열기 (services/admin_remote.py) - 기본 꺼짐, 켜기·비밀번호는 이 PC에서만
     "admin_remote": {
         "enabled": False,
@@ -461,7 +461,8 @@ def _validate(settings: dict) -> None:
         raise SettingsError("강조할 단어는 60개까지, 한 단어는 40자까지 넣을 수 있습니다.")
     ev["highlight"] = hl
 
-    settings["display"] = {"krw": bool((settings.get("display") or {}).get("krw", False))}
+    _d = settings.get("display") or {}
+    settings["display"] = {"krw": bool(_d.get("krw", False)), "krw_balance": bool(_d.get("krw_balance", False))}
     pn = settings["pnl"]
     try:
         pn["withdraw_pct"] = round(float(pn.get("withdraw_pct", 50)), 2)

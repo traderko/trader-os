@@ -43,9 +43,10 @@ def _money_line(a) -> str:
     m = equity_log.latest(a.id)
     if not m:
         return "잔고 기록 없음"
-    s = f"잔고 ${m['balance']:,.2f}"
+    from services import fx
+    s = f"잔고 ${m['balance']:,.2f}{fx.bal_suffix(m['balance'])}"
     if abs((m["equity"] or 0) - (m["balance"] or 0)) >= 0.01:
-        s += f" · 평가 ${m['equity']:,.2f}"
+        s += f" · 평가 ${m['equity']:,.2f}{fx.bal_suffix(m['equity'])}"
     if not a.lock_enabled:
         from services.loss_limit import KST
         s += f" ({datetime.fromtimestamp(m['ts'], KST):%m/%d} 기준)"

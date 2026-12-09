@@ -365,7 +365,8 @@ async def write_settings(body: dict):
             patch["pnl"] = {"withdraw_pct": pn["withdraw_pct"]}
 
     if "display" in body:
-        patch["display"] = {"krw": bool((body["display"] or {}).get("krw", False))}
+        dp = body["display"] or {}
+        patch["display"] = {k: bool(dp[k]) for k in ("krw", "krw_balance") if k in dp}
 
     if "events" in body:
         ev = body["events"] or {}

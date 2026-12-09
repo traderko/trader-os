@@ -446,7 +446,8 @@ class TelegramLive:
                     pc.append(f"잔고 {pl / bal * 100:+.1f}%")
                 if margin > 0 and pl:
                     pc.append(f"증거금 {pl / margin * 100:+.0f}%")
-                lines.append(f"평가금 {_f(eq)} · 손익 <b>{_s(pl)}</b>" + (f" ({' · '.join(pc)})" if pc else ""))
+                from services import fx         # 원화 표시: 손익은 /원화, 평가금은 /원화 잔고 로 따로 켬
+                lines.append(f"평가금 {_f(eq)}{fx.bal_suffix(eq)} · 손익 <b>{_s(pl)}</b>{fx.suffix(pl)}" + (f" ({' · '.join(pc)})" if pc else ""))
             if show["margin"]:
                 lines.append(_margin_line(util, info))
             wd = await self._withdraw_line(a) if show["withdraw"] else ""
@@ -1794,8 +1795,12 @@ class TelegramLive:
                         answer = "등록된 대화에서만 쓸 수 있습니다"
                     else:
                         from services import fx
-                        fx.set_on(data == "fx:1")
-                        answer = "원화 표시를 켰습니다" if data == "fx:1" else "원화 표시를 껐습니다"
+                        if data.startswith("fx:b"):
+                            fx.set_bal(data == "fx:b1")
+                            answer = "잔고 원화 표시를 켰습니다" if data == "fx:b1" else "잔고 원화 표시를 껐습니다"
+                        else:
+                            fx.set_on(data == "fx:1")
+                            answer = "원화 표시를 켰습니다" if data == "fx:1" else "원화 표시를 껐습니다"
                 elif data.startswith("ac:"):          # /계좌 기본 계좌 바꾸기 (services/telegram_accounts.py)
                     if cid != str(telegram_cfg()["chat_id"] or ""):
                         answer = "등록된 대화에서만 쓸 수 있습니다"

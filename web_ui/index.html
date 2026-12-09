@@ -1232,7 +1232,8 @@ function accOpts() {
   // '★ 메인 · 87934617 · $1,234' - 이름 · 마지막 잔고(평가금)를 같이 보여서 눌러 보지 않아도 구별되게
   const usd = (v) => '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 0 : 2 });
   const opt = (a) => `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${a.label ? esc(a.label) + ' · ' : ''}${esc(a.account_number)}`
-    + `${a.broker && a.broker.name ? ' · ' + esc(a.broker.name) : ''}${a.last && a.last.equity != null ? ' · ' + usd(a.last.equity) : ''}</option>`;
+    + `${a.broker && a.broker.name ? ' · ' + esc(a.broker.name) : ''}${a.last && a.last.equity != null ? ' · ' + usd(a.last.equity)
+       + (KRW.krw_balance && KRW.rate ? ` (≈₩${Math.round(a.last.equity * KRW.rate).toLocaleString('en-US')})` : '') : ''}</option>`;
   $('acc').innerHTML = accounts.filter((a) => !a.archived).map(opt).join('');
 }
 // 기본 계좌 바꾸기 - 계좌 번호 없이 오는 요청(EA 일부 · 텔레그램 구간매매 등)이 쓰는 계좌, 처음 열 때 고르는 계좌
@@ -1268,8 +1269,8 @@ function fxPaint() {
 async function fxLoad() {
   try {
     const r = await api('/fx');
-    const changed = r.krw !== KRW.krw || (r.krw && !KRW.rate && r.rate);
-    KRW = { krw: !!r.krw, rate: r.rate };
+    const changed = r.krw !== KRW.krw || !!r.krw_balance !== !!KRW.krw_balance || ((r.krw || r.krw_balance) && !KRW.rate && r.rate);
+    KRW = { krw: !!r.krw, krw_balance: !!r.krw_balance, rate: r.rate };
     try { localStorage.setItem('fx', JSON.stringify(KRW)); } catch (e) {}
     fxPaint();
     return changed;
@@ -1278,7 +1279,7 @@ async function fxLoad() {
 $('fxBtn').onclick = async () => {
   try {
     const r = await api('/fx', { method: 'PUT', body: JSON.stringify({ krw: !KRW.krw }) });
-    KRW = { krw: !!r.krw, rate: r.rate };
+    KRW = { krw: !!r.krw, krw_balance: !!r.krw_balance, rate: r.rate };
     try { localStorage.setItem('fx', JSON.stringify(KRW)); } catch (e) {}
     toast(KRW.krw ? (KRW.rate ? `원화 표시 켬 · 1달러 = ${Number(KRW.rate).toFixed(1)}원` : '원화 표시 켬 (환율 받는 중)') : '원화 표시 끔');
     setTimeout(() => location.reload(), 600);

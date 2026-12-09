@@ -581,6 +581,8 @@
         웹 계좌 옆 <b>₩</b> 버튼, 텔레그램 <b>/원화 켜기 · 끄기</b> 로도 바꿀 수 있습니다.</p>
       <div class="row"><label class="name">손익 옆에 원화도 보기</label>
         <label class="switch"><input type="checkbox" id="krwOn"> 켜기</label></div>
+      <div class="row"><label class="name">잔고 · 평가금 옆에도 원화<small>실시간 현황 평가금 · /계좌 잔고 · 웹 계좌 고르기 (텔레그램 /원화 잔고 켜기)</small></label>
+        <label class="switch"><input type="checkbox" id="krwBal"> 켜기</label></div>
       <div class="actions"><button class="btn primary" id="krwSave">저장</button></div>
     </div>
     <div class="panel">
@@ -1473,10 +1475,10 @@ $('grSave').onclick = async () => {
 };
 
 // ── 출금 규칙 ──
-function fillWithdraw() { $('wdPct').value = (settings.pnl || {}).withdraw_pct ?? 50; $('krwOn').checked = !!(settings.display || {}).krw; }
+function fillWithdraw() { $('wdPct').value = (settings.pnl || {}).withdraw_pct ?? 50; $('krwOn').checked = !!(settings.display || {}).krw; $('krwBal').checked = !!(settings.display || {}).krw_balance; }
 $('krwSave').onclick = async () => {
   try {
-    settings = await api('settings', { method: 'PUT', body: JSON.stringify({ display: { krw: $('krwOn').checked } }) });
+    settings = await api('settings', { method: 'PUT', body: JSON.stringify({ display: { krw: $('krwOn').checked, krw_balance: $('krwBal').checked } }) });
     fillWithdraw(); toast('저장했습니다.');
   } catch (e) { toast(e.message, true); }
 };
