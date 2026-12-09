@@ -532,7 +532,7 @@ async def _group_message(db: AsyncSession, account_id: int, account_number: str,
     wins, losses = sum(1 for x in nets if x > 0), sum(1 for x in nets if x < 0)
     icon, word = ("✅", "익절") if net > 0 else ("🔴", "손절") if net < 0 else ("⚪", "본전")
     mix = f" · 익절 {wins} 손절 {losses}" if wins and losses else ""
-    title = f"{gtag}{icon} {word} · {symbol} {side} {vol:g}lot ({n}건{mix})  {net:+,.2f}{await _close_pct(account_id, net, max((tr.balance_before or 0 for tr, _, _ in trades if tr is not None), default=0))}"
+    title = f"{gtag}{icon} {word} · {symbol} {side} {vol:g}lot ({n}건{mix})  {net:+,.2f}{await _close_pct(account_id, net, max((tr.balance_before or 0 for tr, _, _ in trades if tr is not None), default=0))}{fx.suffix(net)}"
     opened = [(tr, d, t) for tr, d, t in trades if tr and tr.price_open is not None]
     lines = []
     if opened:
@@ -612,7 +612,7 @@ async def _mult_lines(db: AsyncSession, account_id: int, items: list, mults: lis
             if m is not None:
                 sub.append(f"필요 증거금 {m:,.2f}" + (" ⚠ 지금 여유 증거금보다 큼" if free is not None and m > free + (m / k) else ""))
             if today is not None:
-                sub.append(f"오늘 누적 {today * k:+,.2f}")
+                sub.append(f"오늘 누적 {today * k:+,.2f}{fx.suffix(today * k)}")
             out.append("   " + " · ".join(sub))
     else:
         side = d0.position
@@ -766,7 +766,7 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
     fee = trade.commission if trade.commission is not None else data.commission   # 진입+청산 수수료 합
     net = (data.profit or 0) + (fee or 0)
     icon, word = ("✅", "익절") if net > 0 else ("🔴", "손절") if net < 0 else ("⚪", "본전")
-    title = f"{tag}{icon} {word} · {data.symbol} {side} {data.volume:g}lot  {net:+,.2f}{await _close_pct(account_id, net, getattr(trade, 'balance_before', None))}"
+    title = f"{tag}{icon} {word} · {data.symbol} {side} {data.volume:g}lot  {net:+,.2f}{await _close_pct(account_id, net, getattr(trade, 'balance_before', None))}{fx.suffix(net)}"
     lines = []
     if trade.price_open is not None:
         move = (data.price - trade.price_open) if side == "BUY" else (trade.price_open - data.price)
@@ -790,7 +790,7 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
         if rows:
             total = sum((r.profit or 0) + (r.commission or 0) for r in rows)
             wins = sum(1 for r in rows if (r.profit or 0) + (r.commission or 0) > 0)
-            lines.append(f"오늘 누적 {total:+,.2f} ({len(rows)}건 · 승 {wins})")
+            lines.append(f"오늘 누적 {total:+,.2f}{fx.suffix(total)} ({len(rows)}건 · 승 {wins})")
     except Exception:
         pass
 

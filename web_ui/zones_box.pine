@@ -14,9 +14,12 @@
 // 겹침 강조: 박스 · AM · BOB 중 다른 종류와 가격대가 겹치면 진하게(세 종류 모두 겹치면 더 진하게), 혼자면 흐리게.
 // 가까운 것만 보기: 지금 가격에서 'N × 박스 시간봉 ATR' 밖에 있는 건 숨김 (멀리 있는 박스 때문에 캔들이 납작해지지 않게).
 //   숨긴 것도 계속 계산하다가 가격이 가까워지면 다시 보임.
+// 주요 가격선: 전일 · 저번주 고저, 오늘 시가, 각 장 시가박스(장 시작 첫 1시간봉 고저)를 한 지표에서 그림.
+//   가까운 선끼리(기본 0.3 ATR 안) 하나로 합쳐 라벨에 '전일고 · 주고 · 매물대' 처럼 몰아 씀. 겹친 개수가 많을수록 굵게.
+//   선은 지금 봉 근처에만 짧게, 라벨은 오른쪽 끝. 멀리 있는 선은 '가까운 것만 보기' 범위로 숨김.
 // 알림: 지표의 알림 만들기 → 조건 'TraderOS 매물대 박스' → 'alert() 함수 호출만'
 //@version=6
-indicator("TraderOS 매물대 박스 · AM · BOB", shorttitle = "TOS 박스", overlay = true, max_boxes_count = 400, max_lines_count = 300)
+indicator("TraderOS 매물대 박스 · AM · BOB", shorttitle = "TOS 박스", overlay = true, max_boxes_count = 400, max_lines_count = 300, max_labels_count = 100)
 
 // ── 설정 ──
 grpB     = "박스"
@@ -69,6 +72,29 @@ tWeak    = input.int(84, "혼자인 곳 투명도", minval = 0, maxval = 100, gr
 alertOn  = input.bool(true, "박스 · 이평 도착 alert()", group = "알림")
 alertAM  = input.bool(true, "AM 도착 alert()", group = "알림")
 alertBob = input.bool(true, "BOB 새로 나옴 · 도착 alert()", group = "알림")
+
+grpL     = "주요 가격선 (전일 · 저번주 · 시가 · 시가박스)"
+lvOn     = input.bool(true, "주요 가격선 보기", group = grpL)
+lvYH     = input.bool(true, "전일 고가", inline = "lv1", group = grpL)
+lvYL     = input.bool(true, "전일 저가", inline = "lv1", group = grpL)
+lvYO     = input.bool(false, "전일 시가", inline = "lv1", group = grpL)
+lvWH     = input.bool(true, "저번주 고가", inline = "lv2", group = grpL)
+lvWL     = input.bool(true, "저번주 저가", inline = "lv2", group = grpL)
+lvWO     = input.bool(false, "이번주 시가", inline = "lv2", group = grpL)
+lvTO     = input.bool(true, "오늘 시가", inline = "lv3", group = grpL)
+obAsia   = input.bool(true, "아시아장 시가박스", inline = "lv4", group = grpL)
+obEuro   = input.bool(true, "유로장 시가박스", inline = "lv4", group = grpL)
+obUS     = input.bool(true, "미장 시가박스", inline = "lv4", group = grpL)
+sAsia    = input.session("1800-1900", "아시아장 첫 1시간 (뉴욕 시간)", inline = "s1", group = grpL, tooltip = "뉴욕 18:00 = 한국 07:00/08:00 (골드 · 나스닥 하루 시작)")
+sEuro    = input.session("0800-0900", "유로장 첫 1시간 (런던 시간)", inline = "s2", group = grpL)
+sUS      = input.session("0900-1000", "미장 첫 1시간 (뉴욕 시간)", inline = "s3", group = grpL)
+lvMerge  = input.float(0.3, "이만큼(ATR 배수) 가까우면 한 선으로 합치기", minval = 0, step = 0.05, group = grpL)
+lvZone   = input.bool(true, "매물대 박스 · AM · BOB 가장자리와 겹치면 같이 표시", group = grpL)
+lvBack   = input.int(30, "선 길이 (지금 봉에서 왼쪽으로 몇 봉)", minval = 1, group = grpL)
+colLvHL  = input.color(color.new(color.white, 25), "고가 · 저가 선 색", inline = "c1", group = grpL)
+colLvO   = input.color(color.new(color.gray, 20), "시가 선 색", inline = "c1", group = grpL)
+colLvHi  = input.color(color.new(color.yellow, 0), "여러 개 겹친 선 색", inline = "c1", group = grpL)
+colOB    = input.color(color.new(color.silver, 92), "시가박스 색", inline = "c2", group = grpL)
 
 // ── 끝난 박스 시간봉 하나 ──
 [hH, hL, hT, hV, hP, hAtr, hMa] = request.security(syminfo.tickerid, tfBox,
@@ -385,6 +411,114 @@ if barstate.islast
                 else
                     box.set_bgcolor(bi, c)
                     box.set_border_color(bi, color.new(c, 30))
+
+// ── 주요 가격선 (전일 · 저번주 고저 · 시가 · 각 장 시가박스) ──
+//   끝난 봉 값만 씀: 전일 · 저번주는 [1], 시가박스는 첫 1시간봉이 끝난 뒤에 나타남
+[dO, dO1, dH1, dL1] = request.security(syminfo.tickerid, "D", [open, open[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
+[wO, wH1, wL1] = request.security(syminfo.tickerid, "W", [open, high[1], low[1]], lookahead = barmerge.lookahead_on)
+// 장 시작 첫 1시간봉 (끝난 것) 고 · 저 · 시각
+f_ob(string sess, string tz) =>
+    inS = not na(time("60", sess, tz))
+    st = inS and not inS[1]
+    [ta.valuewhen(st, high, 0)[1], ta.valuewhen(st, low, 0)[1], ta.valuewhen(st, time, 0)[1]]
+[aH, aL, aT0] = request.security(syminfo.tickerid, "60", f_ob(sAsia, "America/New_York"), lookahead = barmerge.lookahead_on)
+[eH, eL, eT0] = request.security(syminfo.tickerid, "60", f_ob(sEuro, "Europe/London"), lookahead = barmerge.lookahead_on)
+[uH, uL, uT0] = request.security(syminfo.tickerid, "60", f_ob(sUS, "America/New_York"), lookahead = barmerge.lookahead_on)
+
+lvAtr = ta.atr(14)                       // 박스 시간봉 ATR 을 아직 못 받았을 때 대신
+var lvLines  = array.new<line>()
+var lvLabels = array.new<label>()
+var obBoxes  = array.new<box>()
+
+f_push(array<float> P, array<string> N, array<int> K, float p, string n, int k) =>
+    if not na(p)
+        array.push(P, p), array.push(N, n), array.push(K, k)
+
+if lvOn and barstate.islast
+    for x in lvLines
+        line.delete(x)
+    for x in lvLabels
+        label.delete(x)
+    for x in obBoxes
+        box.delete(x)
+    array.clear(lvLines), array.clear(lvLabels), array.clear(obBoxes)
+    atr = na(hAtr) ? lvAtr : hAtr
+    tol = lvMerge * atr
+    R = nearShow > 0 ? nearShow * atr : na
+    P = array.new<float>()
+    N = array.new<string>()
+    K = array.new<int>()                 // 0 = 고 · 저, 1 = 시가
+    if lvYH
+        f_push(P, N, K, dH1, "전일고", 0)
+    if lvYL
+        f_push(P, N, K, dL1, "전일저", 0)
+    if lvYO
+        f_push(P, N, K, dO1, "전일시가", 1)
+    if lvWH
+        f_push(P, N, K, wH1, "주고", 0)
+    if lvWL
+        f_push(P, N, K, wL1, "주저", 0)
+    if lvWO
+        f_push(P, N, K, wO, "주시가", 1)
+    if lvTO
+        f_push(P, N, K, dO, "오늘시가", 1)
+    // 오늘(24시간 안) 시작한 장의 시가박스 - 박스는 흐리게, 위 · 아래 변은 선 목록에 넣어 다른 선과 합침
+    for si = 0 to 2
+        on = si == 0 ? obAsia : si == 1 ? obEuro : obUS
+        h = si == 0 ? aH : si == 1 ? eH : uH
+        l = si == 0 ? aL : si == 1 ? eL : uL
+        t0 = si == 0 ? aT0 : si == 1 ? eT0 : uT0
+        nm = si == 0 ? "아시아" : si == 1 ? "유로" : "미장"
+        if on and not na(h) and not na(t0) and time - t0 < 86400000
+            array.push(obBoxes, box.new(t0, h, time, l, xloc = xloc.bar_time, border_color = color.new(colOB, 60), border_style = line.style_dotted,
+                 bgcolor = colOB, text = nm + " 시가박스", text_size = size.tiny, text_color = color.new(colLvO, 0),
+                 text_halign = text.align_left, text_valign = text.align_top))
+            f_push(P, N, K, h, nm + "박스위", 1)
+            f_push(P, N, K, l, nm + "박스아래", 1)
+    n = array.size(P)
+    if n > 0
+        idx = array.sort_indices(P)
+        int i = 0
+        while i < n
+            // 가격 순으로 붙어 있는 것끼리 묶음 (묶음 첫 가격에서 tol 안)
+            p0 = array.get(P, array.get(idx, i))
+            float sum = 0.0
+            string names = ""
+            int cnt = 0
+            bool allOpen = true
+            int j = i
+            while j < n and array.get(P, array.get(idx, j)) - p0 <= tol
+                k = array.get(idx, j)
+                sum += array.get(P, k)
+                names := names + (cnt > 0 ? " · " : "") + array.get(N, k)
+                if array.get(K, k) == 0
+                    allOpen := false
+                cnt += 1
+                j += 1
+            pm = sum / cnt
+            // 매물대 박스 · AM · BOB 가장자리와 겹치면 같이 표시
+            bool zh = false
+            if lvZone
+                if array.size(bx) > 0
+                    for q = 0 to array.size(bx) - 1
+                        if math.abs(array.get(bTp, q) - pm) <= tol or math.abs(array.get(bBt, q) - pm) <= tol
+                            zh := true
+                if array.size(amBx) > 0
+                    for q = 0 to array.size(amBx) - 1
+                        if array.get(amLive, q) and (math.abs(array.get(amTp, q) - pm) <= tol or math.abs(array.get(amBt, q) - pm) <= tol)
+                            zh := true
+                if array.size(obBx) > 0
+                    for q = 0 to array.size(obBx) - 1
+                        if array.get(obLive, q) and (math.abs(array.get(obTp, q) - pm) <= tol or math.abs(array.get(obBt, q) - pm) <= tol)
+                            zh := true
+            total = cnt + (zh ? 1 : 0)
+            if na(R) or math.abs(pm - close) <= R
+                c = total >= 2 ? colLvHi : allOpen ? colLvO : colLvHL
+                array.push(lvLines, line.new(bar_index - lvBack, pm, bar_index + 3, pm, color = c,
+                     style = allOpen and total < 2 ? line.style_dotted : line.style_solid, width = total >= 3 ? 3 : total == 2 ? 2 : 1))
+                array.push(lvLabels, label.new(bar_index + 3, pm, names + (zh ? " · 매물대" : "") + "  " + str.tostring(pm, format.mintick),
+                     style = label.style_label_left, color = color.new(color.black, 100), textcolor = c, size = size.small))
+            i := j
 
 // ── 이평 ──
 plot(showMA ? hMa : na, "이평 (박스 시간봉)", colMA, 2)
