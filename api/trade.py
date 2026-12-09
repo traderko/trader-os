@@ -635,7 +635,7 @@ async def _mult_lines(db: AsyncSession, account_id: int, items: list, mults: lis
             if w:
                 d = 1 if side == "BUY" else -1
                 v = sum((p["sl"] - p["price_open"]) * d * p["volume"] * (p.get("contract_size") or 1) for p in w) * k
-                line += f"\n   SL 닿으면 {v:+,.2f}" + (f" (잔고 {v / bal * 100:+.2f}%)" if bal else "")
+                line += f"\n   SL 닿으면 {v:+,.2f}{fx.sltp_suffix(v)}" + (f" (잔고 {v / bal * 100:+.2f}%)" if bal else "")
             out.append(line)
     return out
 
@@ -712,7 +712,16 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
         positions = await _symbol_positions(account_id, data.symbol)
         me = next((p for p in positions if p.get("ticket") == data.ticket), None)
         if me and (me.get("sl") or me.get("tp")):
-            lines.append(f"SL {_price(me.get('sl')) if me.get('sl') else '없음'} · TP {_price(me.get('tp')) if me.get('tp') else '없음'}")
+            # 예상 손익 (닿으면) - 계약 크기를 알 때만. 원화는 /원화 sltp 설정
+            cs = me.get("contract_size")
+            d = 1 if data.position == "BUY" else -1
+            def _at(px):
+                if not (px and cs and me.get("price_open")):
+                    return ""
+                v = (px - me["price_open"]) * d * (me.get("volume") or data.volume) * cs
+                return f" ({v:+,.2f}{fx.sltp_suffix(v)})"
+            lines.append(f"SL {_price(me.get('sl')) + _at(me.get('sl')) if me.get('sl') else '없음'}"
+                         f" · TP {_price(me.get('tp')) + _at(me.get('tp')) if me.get('tp') else '없음'}")
         elif me:
             lines.append("SL 없음")
         others = [p for p in positions if p.get("ticket") != data.ticket]

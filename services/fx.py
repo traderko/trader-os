@@ -27,12 +27,17 @@ def bal_on() -> bool:
     return bool((get_settings().get("display") or {}).get("krw_balance", False))
 
 
+def sltp_on() -> bool:
+    """예상 SL · TP 손익에도 원화 (display.krw_sltp · 기본 켜짐 - 손익 원화가 켜져 있을 때만)"""
+    return on() and bool((get_settings().get("display") or {}).get("krw_sltp", True))
+
+
 def rate() -> float | None:
     return _rate
 
 
 def info() -> dict:
-    return {"krw": on(), "krw_balance": bal_on(), "rate": _rate, "source": _src, "ts": int(_ts) or None}
+    return {"krw": on(), "krw_balance": bal_on(), "krw_sltp": sltp_on(), "rate": _rate, "source": _src, "ts": int(_ts) or None}
 
 
 def won(v: float, sign: bool = True) -> str:
@@ -49,6 +54,13 @@ def suffix(v: float, sign: bool = True) -> str:
     if not on() or _rate is None or v is None:
         return ""
     return f" (≈{won(v, sign)})"
+
+
+def sltp_suffix(v: float) -> str:
+    """예상 SL · TP (닿으면) 손익 원화 - /원화 켜기 + /원화 sltp 켜기 일 때만"""
+    if not sltp_on() or _rate is None or v is None:
+        return ""
+    return f" (≈{won(v)})"
 
 
 def bal_suffix(v: float) -> str:
@@ -95,12 +107,18 @@ def set_bal(v: bool) -> None:
     update_settings({"display": {"krw_balance": bool(v)}})
 
 
+def set_sltp(v: bool) -> None:
+    update_settings({"display": {"krw_sltp": bool(v)}})
+
+
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     """/원화 · /원화 켜기 · /원화 끄기 · /원화 잔고 켜기 · /원화 잔고 끄기"""
     a = arg.strip().split()
     tgt = set_on
     if a[:1] in (["잔고"], ["평가금"], ["balance"]):
         tgt, a = set_bal, a[1:]
+    elif a[:1] and a[0].lower() in ("sltp", "sl", "tp", "예상", "sl/tp", "sl·tp"):
+        tgt, a = set_sltp, a[1:]
     if a[:1] in (["켜기"], ["켜"], ["on"]):
         tgt(True)
     elif a[:1] in (["끄기"], ["꺼"], ["off"]):
@@ -108,10 +126,15 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     if _rate is None:
         await refresh()
     r = f"1달러 = {_rate:,.1f}원 ({'업비트 USDT' if _src == 'upbit-usdt' else '환율 API'} · 30분마다 갱신)" if _rate else "환율을 아직 못 받았습니다"
-    text = (f"💱 원화 표시 · 손익 <b>{'켜짐' if on() else '꺼짐'}</b> · 잔고 <b>{'켜짐' if bal_on() else '꺼짐'}</b>\n{r}\n"
+    sl_raw = bool((get_settings().get("display") or {}).get("krw_sltp", True))
+    text = (f"💱 원화 표시 · 손익 <b>{'켜짐' if on() else '꺼짐'}</b> · 예상 SL·TP <b>{'켜짐' if sl_raw else '꺼짐'}</b>"
+            f" · 잔고 <b>{'켜짐' if bal_on() else '꺼짐'}</b>\n{r}\n"
             + (f"예: 손익 +$12.40{suffix(12.40)}\n" if on() and _rate else "")
             + (f"예: 평가금 1,234.50{bal_suffix(1234.5)}\n" if bal_on() and _rate else "")
-            + "\n<i>/원화 켜기 · 끄기 - 손익 · 금액 옆에 원화\n/원화 잔고 켜기 · 끄기 - 잔고 · 평가금 옆에도 원화 (웹 · 텔레그램)</i>")
+            + (f"예: SL 닿으면 -$12.30{sltp_suffix(-12.3)}\n" if sltp_on() and _rate else "")
+            + "\n<i>/원화 켜기 · 끄기 - 손익 · 금액 옆에 원화\n/원화 sltp 켜기 · 끄기 - 예상 SL · TP(닿으면) 손익에도 (손익 원화가 켜져 있을 때)"
+              "\n/원화 잔고 켜기 · 끄기 - 잔고 · 평가금 옆에도 원화 (웹 · 텔레그램)</i>")
     kb = {"inline_keyboard": [[{"text": "손익 ₩ 끄기" if on() else "손익 ₩ 켜기", "callback_data": f"fx:{0 if on() else 1}"},
-                               {"text": "잔고 ₩ 끄기" if bal_on() else "잔고 ₩ 켜기", "callback_data": f"fx:b{0 if bal_on() else 1}"}]]}
+                               {"text": "잔고 ₩ 끄기" if bal_on() else "잔고 ₩ 켜기", "callback_data": f"fx:b{0 if bal_on() else 1}"}],
+                              [{"text": "예상 SL·TP ₩ 끄기" if sl_raw else "예상 SL·TP ₩ 켜기", "callback_data": f"fx:s{0 if sl_raw else 1}"}]]}
     await live._send(client, token, cid, text, reply_markup=kb)

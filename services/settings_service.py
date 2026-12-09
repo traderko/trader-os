@@ -171,7 +171,7 @@ DEFAULTS: dict = {
     # 손익 탭 일일 출금 규칙 - 오늘(거래일) 순수익의 withdraw_pct % 까지 출금 가능 (오늘 이미 뺀 출금은 차감, 06:00 리셋)
     "pnl": {"withdraw_pct": 50},
     # 원화 표시 - 손익 · 금액 옆에 원화(≈₩)를 같이 (services/fx.py · 웹 · 텔레그램)
-    "display": {"krw": False, "krw_balance": False},     # krw = 손익 · 금액, krw_balance = 잔고 · 평가금
+    "display": {"krw": False, "krw_balance": False, "krw_sltp": True},     # krw_sltp = 예상 SL · TP(닿으면) 손익     # krw = 손익 · 금액, krw_balance = 잔고 · 평가금
     # 관리 화면(:8100)을 다른 기기에서 열기 (services/admin_remote.py) - 기본 꺼짐, 켜기·비밀번호는 이 PC에서만
     "admin_remote": {
         "enabled": False,
@@ -462,7 +462,8 @@ def _validate(settings: dict) -> None:
     ev["highlight"] = hl
 
     _d = settings.get("display") or {}
-    settings["display"] = {"krw": bool(_d.get("krw", False)), "krw_balance": bool(_d.get("krw_balance", False))}
+    settings["display"] = {"krw": bool(_d.get("krw", False)), "krw_balance": bool(_d.get("krw_balance", False)),
+                           "krw_sltp": bool(_d.get("krw_sltp", True))}
     pn = settings["pnl"]
     try:
         pn["withdraw_pct"] = round(float(pn.get("withdraw_pct", 50)), 2)

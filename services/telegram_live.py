@@ -149,10 +149,17 @@ def _s(v: float) -> str:
     return ("+" if v > 0 else "") + _f(v)
 
 
-def _money(v: float) -> str:
-    """손익: +$12.40 / -$7.03 (이모지는 기기마다 색이 달라서 글자로)"""
+def _money(v: float, sltp: bool = False) -> str:
+    """손익: +$12.40 / -$7.03 (이모지는 기기마다 색이 달라서 글자로)
+    sltp=True = 예상 SL · TP(닿으면) 손익 - 원화는 /원화 sltp 설정을 따름"""
     from services import fx
-    return ("-" if v < 0 else "+" if v > 0 else "") + "$" + _f(abs(v)) + fx.suffix(v)
+    return ("-" if v < 0 else "+" if v > 0 else "") + "$" + _f(abs(v)) + (fx.sltp_suffix(v) if sltp else fx.suffix(v))
+
+
+def _sw(v: float) -> str:
+    """예상 SL · TP 손익 (부호 숫자 + 원화)"""
+    from services import fx
+    return _s(v) + fx.sltp_suffix(v)
 
 
 def _hm(sec: int) -> str:
@@ -315,7 +322,7 @@ def _sltp_total_lines(positions: list[dict], bal: float = 0) -> list[str]:
     for k, name in (("sl", "SL"), ("tp", "TP")):
         if cnt[k]:
             after = f" → 잔고 {_f(bal + tot[k])}" if bal > 0 else ""
-            parts.append(f"   {name} 모두 닿으면 <b>{_s(tot[k])}</b>{_pct(tot[k], bal)}{after}")
+            parts.append(f"   {name} 모두 닿으면 <b>{_sw(tot[k])}</b>{_pct(tot[k], bal)}{after}")
     out = ["", "<b>전체 SL·TP시</b>"] + parts
     notes = []
     if cnt["sl"] and miss["sl"]:
@@ -862,10 +869,10 @@ class TelegramLive:
                 nm = "SL" if f == "sl" else "TP"
                 if len(o) == 1 and all(p.get(f) for p in targets):
                     v = at(o[0]["value"])
-                    pnl_lines.append(f"지금 {nm} {self._fmt_price(o[0]['value'], dg)} → 닿으면 <b>{_money(v)}</b>{_pct(v, bal)}")
+                    pnl_lines.append(f"지금 {nm} {self._fmt_price(o[0]['value'], dg)} → 닿으면 <b>{_money(v, sltp=True)}</b>{_pct(v, bal)}")
                 elif o:                                     # 포지션마다 다름 - 값마다 '전부 그 값이면' 손익
                     pnl_lines.append(f"지금 {nm} 값이 {len(o)}가지" + (" (빠진 것 있음)" if any(not p.get(f) for p in targets) else "")
-                                     + " · 전부 그 값이면: " + " · ".join(f"{self._fmt_price(x['value'], dg)} → {_money(at(x['value']))}" for x in o[:3]))
+                                     + " · 전부 그 값이면: " + " · ".join(f"{self._fmt_price(x['value'], dg)} → {_money(at(x['value']), sltp=True)}" for x in o[:3]))
                 else:
                     pnl_lines.append(f"지금 {nm} 없음")
         except Exception as e:
@@ -964,7 +971,7 @@ class TelegramLive:
         lines = [self._describe(me, targets) + f" · 지금 {self._fmt_price(L['cur'], dg)} ({_money(L['now'])})",
                  f"{'손실' if value < 0 else '수익'} {_money(value)}{' (잔고 ' + format(amt[0], 'g') + '%)' if is_pct else ''}"
                  f" → <b>{self._fmt_price(L['price'], dg)}</b>" + (f" (지금가에서 {arrow}{dist:,.{dg}f})" if dist is not None else ""),
-                 f"여기서 청산되면 <b>{_money(L['at'])}</b>{_pct(L['at'], bal)} · 수수료 {_money(L['fee'])}·스왑 {_money(L['swap'])} 포함"]
+                 f"여기서 청산되면 <b>{_money(L['at'], sltp=True)}</b>{_pct(L['at'], bal)} · 수수료 {_money(L['fee'])}·스왑 {_money(L['swap'])} 포함"]
         key = f"{scope}:{aid}:{me['ticket']}:{L['price']:.{dg}f}"
         btns = []
         if field == "sl":
@@ -1015,26 +1022,26 @@ class TelegramLive:
             if len(o) == 1:
                 left = sum(1 for p in targets if not p.get(f))
                 lines.append(f"{name}: {self._fmt_price(o[0]['value'], d)} 하나" + (f" (빠진 {left}개는 이 값으로)" if left else "")
-                             + (f" → {_money(at(o[0]['value']))}{_pct(at(o[0]['value']), bal)}" if at else ""))
+                             + (f" → {_money(at(o[0]['value']), sltp=True)}{_pct(at(o[0]['value']), bal)}" if at else ""))
                 continue
             lines.append(f"{name}: 값이 {len(o)}가지")
             if at:
                 for x in o[:4]:
                     v = at(x["value"])
-                    lines.append(f"  · {name} {self._fmt_price(x['value'], d)} ({x['count']}개) → <b>{_money(v)}</b>{_pct(v, bal)}")
+                    lines.append(f"  · {name} {self._fmt_price(x['value'], d)} ({x['count']}개) → <b>{_money(v, sltp=True)}</b>{_pct(v, bal)}")
             row = []
             for i, x in enumerate(o[:4]):
                 recent = i == 0 and x["changed"] > 0
                 recent_any |= recent
                 row.append({"text": f"{name} {self._fmt_price(x['value'], d)} · {x['count']}개" + (" · 최근" if recent else "")
-                                    + (f" → {_money(at(x['value']))}" if at else ""),
+                                    + (f" → {_money(at(x['value']), sltp=True)}" if at else ""),
                             "callback_data": f"pos:pick:{f}:{aid}:{me['ticket']}:{x['value']!r}"})
             rows += [[b] for b in row]
         if recent_any:
             both = all(len(opts[f]) > 1 for f in ("sl", "tp"))
             first = next((opts[f][0]["value"] for f in ("sl", "tp") if len(opts[f]) > 1 and opts[f][0]["changed"] > 0), None)
             rows.insert(0, [{"text": "⚡ 최근 고친 값으로 맞추기" + (" (SL·TP 둘 다)" if both else "")
-                                     + (f" → {_money(at(first))}" if at and first and not both else ""),
+                                     + (f" → {_money(at(first), sltp=True)}" if at and first and not both else ""),
                              "callback_data": f"pos:pick:both:{aid}:{me['ticket']}"}])
         if not recent_any:
             lines.append("<i>어느 값을 최근에 고쳤는지 모릅니다 (서버가 켜진 뒤 바뀐 게 없음). 맞출 값을 직접 고르세요</i>")
@@ -1091,7 +1098,7 @@ class TelegramLive:
             swap = sum(p.get("swap") or 0 for p in base)
             t = sum(_proj(p, price) for p in base) + swap + fee
             now = sum(p.get("profit") or 0 for p in base) + swap + fee
-            msg += (f"\n닿으면{' (' + str(len(base)) + '개 전체)' if base is not targets else ''} <b>{_money(t)}</b>"
+            msg += (f"\n닿으면{' (' + str(len(base)) + '개 전체)' if base is not targets else ''} <b>{_money(t, sltp=True)}</b>"
                     f"{_pct(t, await _balance(aid))} · 지금 {_money(now)} 대비 {_s(t - now)} (수수료·스왑 포함)")
         if failed:
             reasons = {f.get("reason", "") for f in failed}
@@ -1162,7 +1169,7 @@ class TelegramLive:
                         sides.append(f"{name} {vol:g}lot 평단 {self._fmt_price(avg, d)}")
                 lines.append(f"<b>{html.escape(sym)}</b> · 계좌 {html.escape(str(a.account_number))} · 지금 {self._fmt_price(ps[0].get('price_current'), d)}\n"
                              f"{' / '.join(sides)}\n"
-                             f"{self._fmt_price(price, d)} 닿으면 <b>{_s(t)}</b>{_pct(t, bal)} · 지금 대비 {_s(t - now)}")
+                             f"{self._fmt_price(price, d)} 닿으면 <b>{_sw(t)}</b>{_pct(t, bal)} · 지금 대비 {_s(t - now)}")
         if not lines:
             await self._send(client, token, chat_id,
                              f"{self._fmt_price(price, None)} 근처 가격의 보유 포지션이 없습니다."
@@ -1258,13 +1265,13 @@ class TelegramLive:
             out.append(f"손실 {_f(risk)} 되는 SL: <b>{sl:,.2f}</b>")
         if sl is not None and lot:
             v = (sl - entry) * side * lot * pv
-            out.append(f"SL {sl:,.2f} 닿으면 <b>{_s(v)}</b>{_pct(v, bal)}")
+            out.append(f"SL {sl:,.2f} 닿으면 <b>{_sw(v)}</b>{_pct(v, bal)}")
         if tp is None and rr and sl is not None:
             tp = entry + side * rr * abs(entry - sl)
             out.append(f"손익비 1:{rr:g} TP: <b>{tp:,.2f}</b>")
         if tp is not None and lot:
             v = (tp - entry) * side * lot * pv
-            out.append(f"TP {tp:,.2f} 닿으면 <b>{_s(v)}</b>{_pct(v, bal)}")
+            out.append(f"TP {tp:,.2f} 닿으면 <b>{_sw(v)}</b>{_pct(v, bal)}")
         if sl is not None and tp is not None and sl != entry:
             out.append(f"손익비 <b>1 : {abs(tp - entry) / abs(entry - sl):.2f}</b>")
         if len(out) == 1:
@@ -1795,7 +1802,10 @@ class TelegramLive:
                         answer = "등록된 대화에서만 쓸 수 있습니다"
                     else:
                         from services import fx
-                        if data.startswith("fx:b"):
+                        if data.startswith("fx:s"):
+                            fx.set_sltp(data == "fx:s1")
+                            answer = "예상 SL·TP 원화를 켰습니다" if data == "fx:s1" else "예상 SL·TP 원화를 껐습니다"
+                        elif data.startswith("fx:b"):
                             fx.set_bal(data == "fx:b1")
                             answer = "잔고 원화 표시를 켰습니다" if data == "fx:b1" else "잔고 원화 표시를 껐습니다"
                         else:

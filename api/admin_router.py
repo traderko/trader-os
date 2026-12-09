@@ -366,7 +366,7 @@ async def write_settings(body: dict):
 
     if "display" in body:
         dp = body["display"] or {}
-        patch["display"] = {k: bool(dp[k]) for k in ("krw", "krw_balance") if k in dp}
+        patch["display"] = {k: bool(dp[k]) for k in ("krw", "krw_balance", "krw_sltp") if k in dp}
 
     if "events" in body:
         ev = body["events"] or {}

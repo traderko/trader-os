@@ -14,6 +14,7 @@ router = APIRouter(tags=["fx"])
 class FxIn(BaseModel):
     krw: bool | None = None
     krw_balance: bool | None = None
+    krw_sltp: bool | None = None
 
 
 @router.get("/fx")
@@ -32,6 +33,8 @@ async def put_fx(body: FxIn):
         fx.set_on(body.krw)
     if body.krw_balance is not None:
         fx.set_bal(body.krw_balance)
+    if body.krw_sltp is not None:
+        fx.set_sltp(body.krw_sltp)
     if (body.krw or body.krw_balance) and fx.rate() is None:
         await fx.refresh()
     return fx.info()

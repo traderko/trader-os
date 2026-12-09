@@ -1068,6 +1068,8 @@ const wonTxt = (v) => {
   return ` (≈${w < 0 ? '-' : w > 0 ? '+' : ''}₩${Math.abs(w).toLocaleString('en-US')})`;
 };
 const signed = (v, d = 2) => v == null ? '-' : (v > 0 ? '+' : '') + fmt(v, d) + (d === 2 ? wonTxt(v) : '');
+// 예상 SL · TP(닿으면) 손익 - 원화는 따로 켜고 끔 (/원화 sltp · 관리 화면)
+const signedP = (v) => v == null ? '-' : (v > 0 ? '+' : '') + fmt(v, 2) + (KRW.krw_sltp === false ? '' : wonTxt(v));
 const cls = (v) => v > 0 ? 'up' : v < 0 ? 'down' : '';
 // 구간매매로 넣은 주문 = MT5 매직넘버 71700000~71799999 (서버 services/grid.py 와 같은 규칙)
 const kindOfMagic = (m) => (m >= 71700000 && m < 71800000) ? (m >= 71750000 ? 'avg' : 'ktr') : null;
@@ -1269,8 +1271,8 @@ function fxPaint() {
 async function fxLoad() {
   try {
     const r = await api('/fx');
-    const changed = r.krw !== KRW.krw || !!r.krw_balance !== !!KRW.krw_balance || ((r.krw || r.krw_balance) && !KRW.rate && r.rate);
-    KRW = { krw: !!r.krw, krw_balance: !!r.krw_balance, rate: r.rate };
+    const changed = r.krw !== KRW.krw || !!r.krw_balance !== !!KRW.krw_balance || (r.krw_sltp !== false) !== (KRW.krw_sltp !== false) || ((r.krw || r.krw_balance) && !KRW.rate && r.rate);
+    KRW = { krw: !!r.krw, krw_balance: !!r.krw_balance, krw_sltp: r.krw_sltp !== false, rate: r.rate };
     try { localStorage.setItem('fx', JSON.stringify(KRW)); } catch (e) {}
     fxPaint();
     return changed;
@@ -1279,7 +1281,7 @@ async function fxLoad() {
 $('fxBtn').onclick = async () => {
   try {
     const r = await api('/fx', { method: 'PUT', body: JSON.stringify({ krw: !KRW.krw }) });
-    KRW = { krw: !!r.krw, krw_balance: !!r.krw_balance, rate: r.rate };
+    KRW = { krw: !!r.krw, krw_balance: !!r.krw_balance, krw_sltp: r.krw_sltp !== false, rate: r.rate };
     try { localStorage.setItem('fx', JSON.stringify(KRW)); } catch (e) {}
     toast(KRW.krw ? (KRW.rate ? `원화 표시 켬 · 1달러 = ${Number(KRW.rate).toFixed(1)}원` : '원화 표시 켬 (환율 받는 중)') : '원화 표시 끔');
     setTimeout(() => location.reload(), 600);
@@ -1599,7 +1601,7 @@ function renderPositions() {
     return `<div class="pos${sel ? ' sel' : ''}" data-t="${p.ticket}">
       <input type="checkbox" ${sel ? 'checked' : ''} tabindex="-1" aria-label="선택">
       <div class="t"><span class="side ${isBuy(p) ? 'buy' : 'sell'}">${isBuy(p) ? 'BUY' : 'SELL'}</span><span class="num">${fmt(p.volume)} lot</span></div>
-      <div class="pl"><strong class="num ${cls(pl)}">${signed(pl)}</strong>${slP != null ? `<small class="num ${cls(slP)}">SL시 ${signed(slP)}</small>` : ''}</div>
+      <div class="pl"><strong class="num ${cls(pl)}">${signed(pl)}</strong>${slP != null ? `<small class="num ${cls(slP)}">SL시 ${signedP(slP)}</small>` : ''}</div>
       <div class="sub num">${fmt(p.price_open)} → ${fmt(p.price_current)}${p.sl ? ` · SL ${fmt(p.sl)}` : ''}${p.tp ? ` · TP ${fmt(p.tp)}` : ''}</div>
     </div>`;
   };
@@ -1671,7 +1673,7 @@ function previewLevels() {
     // 방향 확인: BUY 의 SL 은 현재가 아래·TP 는 위, SELL 은 반대
     const wrong = base.filter((p) => { const below = price < p.price_current; return k === 'sl' ? (isBuy(p) ? !below : below) : (isBuy(p) ? below : !below); });
     el.hidden = false;
-    el.innerHTML = `${who} · ${k.toUpperCase()} ${fmt(price)} 닿으면 <b class="num ${cls(t)}">${signed(t)}</b>${pctOfBal(t)}`
+    el.innerHTML = `${who} · ${k.toUpperCase()} ${fmt(price)} 닿으면 <b class="num ${cls(t)}">${signedP(t)}</b>${pctOfBal(t)}`
       + ` · 지금 대비 <span class="num ${cls(t - now)}">${signed(t - now)}</span>`
       + (wrong.length ? `<br><span class="warn">⚠ ${wrong.length}건은 ${k === 'sl' ? '손절' : '익절'} 방향이 아닙니다 (현재가 기준) - MT5가 거부할 수 있음</span>` : '');
   }
@@ -1698,12 +1700,12 @@ function calcRender() {
   const useBtn = (id, v) => ` <button class="btn small ghost use" data-put="${id}" data-v="${pfmt(v)}">${id === 'slIn' ? 'SL칸에' : 'TP칸에'}</button>`;
   if (e != null && lot && sl != null) {
     const loss = (sl - e) * dir * lot * pv;
-    row('SL 닿으면', `<b class="${cls(loss)}">${signed(loss)}</b>${pctOfBal(loss)}`, `${fmt(Math.abs(sl - e))} 차이 × ${lot}랏`);
+    row('SL 닿으면', `<b class="${cls(loss)}">${signedP(loss)}</b>${pctOfBal(loss)}`, `${fmt(Math.abs(sl - e))} 차이 × ${lot}랏`);
     if (dir * (sl - e) > 0) row('⚠', '<span class="warn">SL이 진입가보다 이익 쪽에 있습니다</span>');
   }
   if (e != null && lot && tp != null) {
     const prof = (tp - e) * dir * lot * pv;
-    row('TP 닿으면', `<b class="${cls(prof)}">${signed(prof)}</b>${pctOfBal(prof)}`, `${fmt(Math.abs(tp - e))} 차이 × ${lot}랏`);
+    row('TP 닿으면', `<b class="${cls(prof)}">${signedP(prof)}</b>${pctOfBal(prof)}`, `${fmt(Math.abs(tp - e))} 차이 × ${lot}랏`);
   }
   if (e != null && sl != null && tp != null && sl !== e) row('손익비', `<b>1 : ${(Math.abs(tp - e) / Math.abs(e - sl)).toFixed(2)}</b>`);
   let slEff = sl;   // SL 을 안 넣고 손실 한도로 계산했으면 그 SL 로 손익비 TP 까지 이어서
@@ -1721,11 +1723,11 @@ function calcRender() {
   if (e != null && slEff != null && rr && slEff !== e) {
     const t = e + dir * rr * Math.abs(e - slEff);
     tpEff = tpEff ?? t;
-    row(`손익비 1 : ${rr} TP`, `<b>${pfmt(t)}</b>`, lot ? `닿으면 ${signed(rr * Math.abs(e - slEff) * lot * pv)}` : '', useBtn('tpIn', t));
+    row(`손익비 1 : ${rr} TP`, `<b>${pfmt(t)}</b>`, lot ? `닿으면 ${signedP(rr * Math.abs(e - slEff) * lot * pv)}` : '', useBtn('tpIn', t));
   }
   if (e != null && lot && slEff != null && slEff !== e && !rr && tp == null) {
     // 손익비를 안 넣었어도 SL 거리의 1·2·3배 TP 를 참고로
-    for (const k of [1, 2, 3]) row(`1 : ${k} TP`, pfmt(e + dir * k * Math.abs(e - slEff)), `닿으면 ${signed(k * Math.abs(e - slEff) * lot * pv)}`, useBtn('tpIn', e + dir * k * Math.abs(e - slEff)));
+    for (const k of [1, 2, 3]) row(`1 : ${k} TP`, pfmt(e + dir * k * Math.abs(e - slEff)), `닿으면 ${signedP(k * Math.abs(e - slEff) * lot * pv)}`, useBtn('tpIn', e + dir * k * Math.abs(e - slEff)));
   }
   $('cOut').innerHTML = rows.length ? rows.join('')
     + `<p class="hint2" style="margin:4px 0 0">1랏 1포인트 = ${fmt(pv)} · 수수료·스왑·스프레드 제외 예상치${riskBal ? ` · 잔고 ${fmt(riskBal)}` : ''}</p>`
@@ -1797,7 +1799,7 @@ async function applyLevel(kind) {
   const sel = positions.filter((p) => selected.has(p.ticket));
   const proj = sel.reduce((s, p) => s + projected(p, price), 0);
   const ok = await ask(kind === 'sl' ? '스탑로스 설정' : '테이크프로핏 설정',
-    `${tickets.length}건에 ${kind.toUpperCase()} ${fmt(price)} 을(를) 적용합니다. 닿으면 손익 ${signed(proj)}.`);
+    `${tickets.length}건에 ${kind.toUpperCase()} ${fmt(price)} 을(를) 적용합니다. 닿으면 손익 ${signedP(proj)}.`);
   if (!ok) return;
   const btn = $(kind === 'sl' ? 'slGo' : 'tpGo'); btn.disabled = true;
   try {
