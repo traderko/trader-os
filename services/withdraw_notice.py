@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from db.models.account import Account
 from db.session import AsyncSessionLocal
+from services import fx
 
 LOOP_SEC = 60
 CHECK_SEC = 120                 # 알림 뒤 출금 확인 간격
@@ -141,7 +142,7 @@ async def _message(acc: Account, r: dict, head: str = "💸 오늘 출금 가능
     b = await broker_of(acc.id)
     base = "재입금 뒤 순수익" if r.get("reset") else "오늘 순수익"
     lines = [f"{head} · <b>{html.escape(acc.account_number)}</b>" + (f" ({c['links'][b][0]})" if b else ""),
-             f"<b>{_f(r['withdrawable'])}</b>  ({base} {r['net_profit']:+,.2f}의 {r['pct']:g}%"
+             f"<b>{_f(r['withdrawable'])}</b>{fx.suffix(r['withdrawable'], sign=False)}  ({base} {r['net_profit']:+,.2f}의 {r['pct']:g}%"
              + (f" − 출금 {_f(r['withdrawal_total'])}" if r.get("withdrawal_total") else "") + ")"]
     if r.get("over"):
         lines.append(f"⚠️ 오늘 규칙보다 {_f(r['over'])} 더 출금했습니다")
@@ -292,7 +293,7 @@ async def deposits_once(live, client) -> None:
         name = html.escape(acc.account_number) if acc else str(aid)
         when = datetime.fromtimestamp(ts, KST)
         text = (f"📥 입금 확인 · <b>{name}</b>\n"
-                f"<b>+{_f(amount)}</b>  ({when:%m/%d %H:%M})\n"
+                f"<b>+{_f(amount)}</b>{fx.suffix(amount)}  ({when:%m/%d %H:%M})\n"
                 + DEPOSIT_LINE)
         await _send(live, client, text, {}, kind="deposit")
 

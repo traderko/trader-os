@@ -576,6 +576,14 @@
       <div class="actions"><button class="btn primary" id="wdSave">저장</button></div>
     </div>
     <div class="panel">
+      <h2>원화 표시</h2>
+      <p class="hint">켜면 웹 · 텔레그램의 손익 · 금액 옆에 원화를 같이 보여줍니다 (예: +12.40 (≈+₩17,300)). 환율은 30분마다 새로 받습니다.
+        웹 계좌 옆 <b>₩</b> 버튼, 텔레그램 <b>/원화 켜기 · 끄기</b> 로도 바꿀 수 있습니다.</p>
+      <div class="row"><label class="name">손익 옆에 원화도 보기</label>
+        <label class="switch"><input type="checkbox" id="krwOn"> 켜기</label></div>
+      <div class="actions"><button class="btn primary" id="krwSave">저장</button></div>
+    </div>
+    <div class="panel">
       <h2>OANDA 시세</h2>
       <p class="hint">웹 화면 <b>구간</b> 탭에서 KTR 값을 OANDA 봉으로 계산할 때만 씁니다 (주문은 MT5 로). 없으면 MT5 시세만 씁니다.
         OANDA 계정 → <b>Manage API Access</b> 에서 토큰을 발급받아 넣으세요. 토큰은 이 PC의 설정 파일에만 저장되고 화면에는 다시 보이지 않습니다.</p>
@@ -1465,7 +1473,13 @@ $('grSave').onclick = async () => {
 };
 
 // ── 출금 규칙 ──
-function fillWithdraw() { $('wdPct').value = (settings.pnl || {}).withdraw_pct ?? 50; }
+function fillWithdraw() { $('wdPct').value = (settings.pnl || {}).withdraw_pct ?? 50; $('krwOn').checked = !!(settings.display || {}).krw; }
+$('krwSave').onclick = async () => {
+  try {
+    settings = await api('settings', { method: 'PUT', body: JSON.stringify({ display: { krw: $('krwOn').checked } }) });
+    fillWithdraw(); toast('저장했습니다.');
+  } catch (e) { toast(e.message, true); }
+};
 $('wdSave').onclick = async () => {
   try {
     settings = await api('settings', { method: 'PUT', body: JSON.stringify({ pnl: { withdraw_pct: parseFloat($('wdPct').value) } }) });

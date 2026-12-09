@@ -592,6 +592,7 @@
   <button class="btn small" id="accDef" hidden title="이 계좌를 기본 계좌로 (★)">☆ 기본으로</button>
   <button class="btn small" id="accMt5" hidden></button>
   <button class="btn small" id="accName" hidden title="계좌 이름 붙이기 (예: 메인 · 골드용)">✏️ 이름</button>
+  <button class="btn small" id="fxBtn" title="손익 옆에 원화(≈₩)도 같이 보기 · 텔레그램에도 같이 적용">₩</button>
   <button class="btn small ghost" id="helpOpen" title="가이드 - 기능마다 쓰는 법과 알림 예시">📖</button>
   <div class="theme" id="theme" title="화면 테마">
     <button data-theme="auto">자동</button><button data-theme="light">☀</button><button data-theme="dark">☾</button>
@@ -1058,7 +1059,15 @@ const BASE = location.pathname.replace(/\/app(\/.*)?$/, '');
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (v, d = 2) => v == null || isNaN(v) ? '-' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
-const signed = (v, d = 2) => v == null ? '-' : (v > 0 ? '+' : '') + fmt(v, d);
+// 원화 표시 (서버 설정 display.krw · ₩ 버튼) - 켜면 손익 옆에 ' (≈+₩17,300)'. 환율은 서버가 30분마다 받음
+let KRW = { krw: false, rate: null };
+try { const c = JSON.parse(localStorage.getItem('fx') || 'null'); if (c) KRW = c; } catch (e) {}
+const wonTxt = (v) => {
+  if (!KRW.krw || !KRW.rate || v == null || isNaN(v)) return '';
+  const w = Math.round(v * KRW.rate);
+  return ` (≈${w < 0 ? '-' : w > 0 ? '+' : ''}₩${Math.abs(w).toLocaleString('en-US')})`;
+};
+const signed = (v, d = 2) => v == null ? '-' : (v > 0 ? '+' : '') + fmt(v, d) + (d === 2 ? wonTxt(v) : '');
 const cls = (v) => v > 0 ? 'up' : v < 0 ? 'down' : '';
 // 구간매매로 넣은 주문 = MT5 매직넘버 71700000~71799999 (서버 services/grid.py 와 같은 규칙)
 const kindOfMagic = (m) => (m >= 71700000 && m < 71800000) ? (m >= 71750000 ? 'avg' : 'ktr') : null;
@@ -1250,6 +1259,33 @@ $('accMt5').onclick = async () => {
     if (on) setTimeout(refreshAll, 90000);
   } catch (e) { toast(e.message, true); }
 };
+// ₩ 버튼 - 원화 표시 켜고 끄기 (서버 설정이라 텔레그램도 같이 바뀜)
+function fxPaint() {
+  const b = $('fxBtn'); if (!b) return;
+  b.textContent = KRW.krw ? '₩ 켜짐' : '₩';
+  b.title = (KRW.krw ? '원화 표시 끄기' : '손익 옆에 원화(≈₩)도 같이 보기') + (KRW.rate ? ` · 1달러 = ${Number(KRW.rate).toFixed(1)}원` : '') + ' · 텔레그램에도 같이 적용';
+}
+async function fxLoad() {
+  try {
+    const r = await api('/fx');
+    const changed = r.krw !== KRW.krw || (r.krw && !KRW.rate && r.rate);
+    KRW = { krw: !!r.krw, rate: r.rate };
+    try { localStorage.setItem('fx', JSON.stringify(KRW)); } catch (e) {}
+    fxPaint();
+    return changed;
+  } catch (e) { return false; }
+}
+$('fxBtn').onclick = async () => {
+  try {
+    const r = await api('/fx', { method: 'PUT', body: JSON.stringify({ krw: !KRW.krw }) });
+    KRW = { krw: !!r.krw, rate: r.rate };
+    try { localStorage.setItem('fx', JSON.stringify(KRW)); } catch (e) {}
+    toast(KRW.krw ? (KRW.rate ? `원화 표시 켬 · 1달러 = ${Number(KRW.rate).toFixed(1)}원` : '원화 표시 켬 (환율 받는 중)') : '원화 표시 끔');
+    setTimeout(() => location.reload(), 600);
+  } catch (e) { toast(e.message, true); }
+};
+fxPaint();
+fxLoad().then((changed) => { if (changed) location.reload(); });
 $('accName').onclick = async () => {
   if (!acc) return;
   const v = prompt(`${acc.account_number} 계좌 이름 (예: 메인, 골드용 · 20자까지 · 비우면 지움)`, acc.label || '');

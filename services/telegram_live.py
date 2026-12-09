@@ -151,7 +151,8 @@ def _s(v: float) -> str:
 
 def _money(v: float) -> str:
     """손익: +$12.40 / -$7.03 (이모지는 기기마다 색이 달라서 글자로)"""
-    return ("-" if v < 0 else "+" if v > 0 else "") + "$" + _f(abs(v))
+    from services import fx
+    return ("-" if v < 0 else "+" if v > 0 else "") + "$" + _f(abs(v)) + fx.suffix(v)
 
 
 def _hm(sec: int) -> str:
@@ -1536,6 +1537,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
                         from services import zones              # 매물대 표시 · 도착 알림
                         await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/원화") or text.startswith("/krw")):
+                        from services import fx                 # 원화 표시 켜고 끄기
+                        await fx.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/역방향") or text.startswith("/countertrend")):
                         from services import countertrend       # 역방향 진입 경고 켜고 끄기 · 기준
                         await countertrend.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1785,6 +1789,13 @@ class TelegramLive:
                                                                   (cb.get("message") or {}).get("message_id"))
                         except Exception as e:
                             answer = f"실패: {e}"[:190]
+                elif data.startswith("fx:"):          # /원화 켜기 · 끄기 버튼 (services/fx.py)
+                    if cid != str(telegram_cfg()["chat_id"] or ""):
+                        answer = "등록된 대화에서만 쓸 수 있습니다"
+                    else:
+                        from services import fx
+                        fx.set_on(data == "fx:1")
+                        answer = "원화 표시를 켰습니다" if data == "fx:1" else "원화 표시를 껐습니다"
                 elif data.startswith("ac:"):          # /계좌 기본 계좌 바꾸기 (services/telegram_accounts.py)
                     if cid != str(telegram_cfg()["chat_id"] or ""):
                         answer = "등록된 대화에서만 쓸 수 있습니다"
@@ -1937,6 +1948,7 @@ class TelegramLive:
                             {"command": "alerts", "description": "알림 중요도 - 🔴 긴급 · 🟠 중요 · ⚪ 보통 · 🔕 조용 (/중요도)"},
                             {"command": "zones", "description": "매물대 표시 · 도착 알림 (/매물대 골드)"},
                             {"command": "countertrend", "description": "역방향 진입 경고 켜기·끄기·기준 (/역방향)"},
+                            {"command": "krw", "description": "손익 원화 표시 켜기·끄기 (/원화)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},

@@ -24,6 +24,7 @@ from sqlalchemy import select
 from db.models.account import Account
 from db.models.trade import Trade
 from db.session import AsyncSessionLocal
+from services import fx
 
 KST = ZoneInfo("Asia/Seoul")
 NY = ZoneInfo("America/New_York")
@@ -222,7 +223,7 @@ async def pnl_view(code: str, acc: int) -> tuple[str, dict]:
     if not ts:
         L.append("청산된 거래가 없습니다.")
     else:
-        L.append(f"{_dot(B['net'])} 순손익 <b>{_s(B['net'])}</b>  (손익 {_s(B['profit'])} · 수수료 {_m(B['fee'])})")
+        L.append(f"{_dot(B['net'])} 순손익 <b>{_s(B['net'])}</b>{fx.suffix(B['net'])}  (손익 {_s(B['profit'])} · 수수료 {_m(B['fee'])})")
         L.append(f"거래 {B['n']}건 · 승 {B['wins']} 패 {B['losses']} · 승률 {B['wr']:.0f}% · {B['lots']:.2f}랏")
         pf = "∞" if B["pf"] is None and B["wins"] else ("-" if B["pf"] is None else f"{B['pf']:.2f}")
         L.append(f"PF {pf} · 평균 이익 {_m(B['aw']) if B['wins'] else '-'} · 평균 손실 {'-' + _m(B['al']) if B['losses'] else '-'}")
@@ -343,7 +344,7 @@ async def stats_view(code: str, acc: int) -> tuple[str, dict]:
     rr = "-" if B["rr"] is None else f"{B['rr']:.2f}"
     lots = B["lots"] or 0
     L += [
-        f"{_dot(B['net'])} 순손익 <b>{_s(B['net'])}</b> · {B['n']}건 · 승률 {B['wr']:.0f}%",
+        f"{_dot(B['net'])} 순손익 <b>{_s(B['net'])}</b>{fx.suffix(B['net'])} · {B['n']}건 · 승률 {B['wr']:.0f}%",
         f"PF {pf} · 손익비 {rr}",
         f"평균 이익 {_m(B['aw'])} · 평균 손실 -{_m(B['al'])}",
         f"기대값 {_s(B['exp'])}/건" + (f" · {_s(B['net'] / lots * 0.01)}/0.01랏" if lots else ""),

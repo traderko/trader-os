@@ -8,6 +8,7 @@ from db.models.broker import Broker
 from db.models.trade import Trade
 from db.models.trade_tag_map import TradeTagMap
 from db.session import get_db
+from services import fx
 from services.account import get_account_or_default
 from services.fcm_service import FCMService, get_fcm_service
 from mt5.mt5Client import Mt5Client
@@ -313,14 +314,14 @@ async def _forced_flush(aid: int, fcm: FCMService) -> None:
         g[0] += 1
         g[1] += x["volume"]
         g[2] += x["net"]
-    lines = [f"{sym} {side} {vol:g}lot" + (f" ({cnt}건)" if cnt > 1 else "") + f" · 손익 {net:+,.2f}"
+    lines = [f"{sym} {side} {vol:g}lot" + (f" ({cnt}건)" if cnt > 1 else "") + f" · 손익 {net:+,.2f}{fx.suffix(net)}"
              for (sym, side), (cnt, vol, net) in groups.items()]
     whys = []
     for x in items:
         if x["why"] and x["why"] not in whys:
             whys.append(x["why"])
     title = "🔒 잠금 중 진입 → 강제청산" + (f" {n}건" if n > 1 else "")
-    body = ("\n".join(lines) + (f"\n합계 손익 {total:+,.2f}" if len(groups) > 1 else "")
+    body = ("\n".join(lines) + (f"\n합계 손익 {total:+,.2f}{fx.suffix(total)}" if len(groups) > 1 else "")
             + (f"\n잠금 사유: {' · '.join(whys)}" if whys else "")
             + "\n거래 잠금 상태에서 들어간 포지션이라 tradeLock EA가 바로 청산했습니다."
             + ("\n잠금 중에는 진입할 때마다 바로 청산돼요. 잠금이 풀린 뒤 들어가세요." if n > 1 else ""))
@@ -556,7 +557,7 @@ async def _group_message(db: AsyncSession, account_id: int, account_number: str,
             s1, t1 = next(iter(sls)), next(iter(tps))
             parts.append(f"SL {_price(s1) if s1 else '없음'} · TP {_price(t1) if t1 else '없음'}")
         lines.append(" · ".join(parts))
-    lines.append(f"손익 {profit:+,.2f} · 수수료 {fee:+,.2f} · {when} · 계좌 {account_number}")
+    lines.append(f"손익 {profit:+,.2f}{fx.suffix(profit)} · 수수료 {fee:+,.2f} · {when} · 계좌 {account_number}")
     reason_heads = tuple(CLOSE_REASON_KR.values()) + ("SL ",)
     return title, "\n".join(lines + [l for l in keep if not l.startswith(("청산가", "평균") + reason_heads)
                                        and "→" not in l]), buttons
@@ -607,7 +608,7 @@ async def _mult_lines(db: AsyncSession, account_id: int, items: list, mults: lis
             m = await margin(side, lots, ao)
             pct = f" (잔고 {net * k / base * 100:+.2f}%)" if base else ""
             out.append(f"🧪 {k:g}배였다면 {lots:g}lot: {net * k:+,.2f}{pct}")
-            sub = [f"손익 {profit * k:+,.2f} · 수수료 {fee * k:+,.2f}"]
+            sub = [f"손익 {profit * k:+,.2f}{fx.suffix(profit * k)} · 수수료 {fee * k:+,.2f}"]
             if m is not None:
                 sub.append(f"필요 증거금 {m:,.2f}" + (" ⚠ 지금 여유 증거금보다 큼" if free is not None and m > free + (m / k) else ""))
             if today is not None:
@@ -767,7 +768,7 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
     cl = _close_line(trade)
     if cl:
         lines.append(cl)
-    lines.append(f"손익 {data.profit:+,.2f} · 수수료 {fee:+,.2f} · {when} · {acc_line}")
+    lines.append(f"손익 {data.profit:+,.2f}{fx.suffix(data.profit)} · 수수료 {fee:+,.2f} · {when} · {acc_line}")
 
     # 오늘(거래일 06:00부터) 누적
     try:

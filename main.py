@@ -466,6 +466,9 @@ async def lifespan(app: FastAPI):
     # 15) 매물대 도착 알림 (services/zones.py)
     from services import zones
     zones_task = asyncio.create_task(zones.loop())
+    # 16) 원화 표시용 환율 (services/fx.py - 30분마다)
+    from services import fx
+    fx_task = asyncio.create_task(fx.loop())
  
     yield
  
@@ -482,6 +485,7 @@ async def lifespan(app: FastAPI):
     syminfo_task.cancel()
     weather_task.cancel()
     zones_task.cancel()
+    fx_task.cancel()
     await admin_app.stop_admin_server(admin_server, admin_task)
     watchdog_task.cancel()
     lag_task.cancel()
@@ -597,6 +601,8 @@ app.include_router(_analysis_router.router)
 from api import market_router as _market_router      # 거래 시간 (SessionReporter EA → 휴장 · 조기 종료 알림)
 app.include_router(_market_router.router)
 app.include_router(rates.router)
+from api import fx_router as _fx_router           # 원화 표시 켜기 · 환율 (GET/PUT /fx)
+app.include_router(_fx_router.router)
 from api import hook_router as _hook_router      # 폰 알림 받기 (토스뱅크 잔액) - /hook/bank
 app.include_router(_hook_router.router)
 from api import guide_router as _guide_router    # 가이드 (docs/guide) - 웹 📖 도움말 · 텔레그램 /도움말
