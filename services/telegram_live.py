@@ -368,7 +368,9 @@ class TelegramLive:
                 r = await asyncio.wait_for(get_withdraw_rule(int(a.account_number), db), 10)
             if r.get("available", True):
                 base = "재입금 뒤 순수익" if r.get("reset") else "오늘 순수익"
-                text = (f"출금 가능 <b>{_f(r['withdrawable'])}</b> · {base} {_s(r['net_profit'])}의 {r['pct']:g}%"
+                from services import fx
+                text = (f"출금 가능 <b>{_f(r['withdrawable'])}</b>{fx.suffix(r['withdrawable'], sign=False)}"
+                        f" · {base} {_s(r['net_profit'])}{fx.suffix(r['net_profit'])}의 {r['pct']:g}%"
                         + (f" − 출금 {_f(r['withdrawal_total'])}" if r.get("withdrawal_total") else ""))
                 if r.get("over"):
                     text += f"\n⚠️ 오늘 규칙보다 <b>{_f(r['over'])}</b> 더 출금"

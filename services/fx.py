@@ -51,14 +51,14 @@ def won(v: float, sign: bool = True) -> str:
 
 def suffix(v: float, sign: bool = True) -> str:
     """원화 표시가 켜져 있으면 ' (≈+₩17,300)', 꺼져 있거나 환율이 없으면 ''"""
-    if not on() or _rate is None or v is None:
+    if not on() or _rate is None or v is None or round(v * _rate) == 0:     # 0원은 안 붙임
         return ""
     return f" (≈{won(v, sign)})"
 
 
 def sltp_suffix(v: float) -> str:
     """예상 SL · TP (닿으면) 손익 원화 - /원화 켜기 + /원화 sltp 켜기 일 때만"""
-    if not sltp_on() or _rate is None or v is None:
+    if not sltp_on() or _rate is None or v is None or round(v * _rate) == 0:
         return ""
     return f" (≈{won(v)})"
 
