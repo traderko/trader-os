@@ -3,13 +3,18 @@
 //   '최소 머문 봉 수' 넘게 머문 구간의 고가~저가를 박스로 그림.
 //   가격대가 반 넘게 겹치는 박스는 하나로 합침. 중심선 = 박스 안 거래량 가중 평균가.
 //   끝난 봉으로만 계산해서 다시 그려지지 않음 (박스 시간봉 [1] + lookahead_on).
+//   횡보 구간: 합쳐져서 ATR 의 2.5배보다 넓어진 박스는 매물대가 아니라 며칠~몇 주짜리 횡보 범위 → 칠하지 않고
+//   위 · 아래 끝 실선 + 가운데 점선으로만 그리고 '횡보 구간 11/27~12/10 · 2주 · 58봉' 으로 표시 (끝에서만 의미, 가운데는 방향 없음).
 //   새 봉이 나올 때마다 TV 가 알아서 다시 계산 - 붙여 넣은 뒤 업데이트할 필요 없음.
 // AM (앵커드 마크 · 꼬리 매물대): AM 시간봉(기본 1시간)의 변곡(왼쪽 · 오른쪽 N봉 중 가장 높은 · 낮은 봉)인데
 //   꼬리가 봉 길이의 40% 넘고 ATR 의 0.3배 넘으면, 그 꼬리(고가~몸통 위 · 몸통 아래~저가)를 오른쪽으로 늘린 박스로 그림.
 //   종가가 꼬리 끝을 넘어서면 뚫린 것으로 보고 끝냄. 변곡은 오른쪽 N봉이 끝나야 확정돼서 그만큼 늦게 나타남.
+//   뉴스꼬리: 꼬리가 ATR 의 2배 이상이면(지표 발표 등) 박스 대신 꼬리 끝 실선 + 몸통 쪽 흐린 점선으로만 그림 (꼬리 끝만 지지 · 저항).
 // BOB 매물대 (돌파캔들): BOB 시간봉(기본 1시간) 봉이 마감 종가로 BB(20,2 · 종가) 와 BB(4,4 · 시가) 를 동시에 넘으면
 //   그 봉의 고가~저가(설정으로 몸통 시가~종가)를 오른쪽으로 늘린 박스로 그림. 상승 BOB = 지지, 하락 BOB = 저항.
 //   종가가 반대쪽 끝을 넘어서면(상승 BOB 아래로 · 하락 BOB 위로) 뚫린 것으로 보고 끝냄. TraderOS /bob 과 같은 기준.
+//   뉴스봉: BOB 봉이 ATR 의 2배보다 크면(지표 발표 등) 박스를 칠하지 않고 고점 · 저점 실선 + 50% 흐린 점선으로만 그림.
+//   박스 전체는 하루 움직임을 다 덮어 의미가 약하고, 끝(고점 · 저점)만 지지 · 저항이라서. 겹침 강조 · 주요 가격선 합치기에서도 뺌.
 // 모양: 박스 = 실선, AM = 점선, BOB = 굵은 실선, 만드는 중인 박스 = 짧은 점선.
 // 겹침 강조: 박스 · AM · BOB 중 다른 종류와 가격대가 겹치면 진하게(세 종류 모두 겹치면 더 진하게), 혼자면 흐리게.
 // 가까운 것만 보기: 지금 가격에서 'N × 박스 시간봉 ATR' 밖에 있는 건 숨김 (멀리 있는 박스 때문에 캔들이 납작해지지 않게).
@@ -29,6 +34,9 @@ minN     = input.int(8, "최소 머문 봉 수", minval = 2, group = grpB, toolt
 days     = input.int(20, "기간 (거래일)", minval = 1, maxval = 250, group = grpB)
 mergePct = input.float(50, "겹치면 합치기 (%)", minval = 0, maxval = 100, group = grpB)
 nearK    = input.float(0.3, "도착 여유 (ATR 배수)", minval = 0, step = 0.05, group = grpB)
+rangeK   = input.float(2.5, "이보다 넓으면 횡보 구간 (ATR 배수)", minval = 0, step = 0.5, group = grpB,
+     tooltip = "이보다 넓어진 박스는 횡보 구간: 끝 실선 + 가운데 점선만 (0 = 끄기)")
+colRange = input.color(color.new(color.orange, 15), "횡보 구간 선 색", group = grpB)
 
 grpS     = "보기"
 showLive = input.bool(true, "만드는 중인 박스도 보기", group = grpS)
@@ -51,6 +59,8 @@ amWick   = input.float(40, "꼬리 최소 (봉 길이의 %)", minval = 0, maxval
 amAtr    = input.float(0.3, "꼬리 최소 (ATR 배수)", minval = 0, step = 0.05, group = grpA)
 amMax    = input.int(20, "최대 개수", minval = 1, maxval = 100, group = grpA)
 amBroken = input.bool(false, "뚫린 AM 도 흐리게 남기기", group = grpA)
+amNewsK  = input.float(2.0, "뉴스꼬리 기준 (꼬리 ≥ ATR 의 몇 배)", minval = 0, step = 0.5, group = grpA,
+     tooltip = "이보다 긴 꼬리는 박스 대신 꼬리 끝 실선 + 몸통 쪽 점선으로만 그림 (0 = 끄기)")
 colAmR   = input.color(color.new(color.red, 80), "저항 AM 색 (위꼬리)", group = grpA)
 colAmS   = input.color(color.new(color.teal, 80), "지지 AM 색 (아래꼬리)", group = grpA)
 grpO     = "BOB 매물대 (돌파캔들)"
@@ -61,6 +71,8 @@ bobFirst = input.bool(false, "방향이 바뀐 첫 BOB 만", group = grpO, toolt
 bobMid   = input.bool(true, "가운데(50%) 선", group = grpO)
 bobMax   = input.int(20, "최대 개수", minval = 1, maxval = 100, group = grpO)
 bobKeep  = input.bool(false, "뚫린 BOB 도 흐리게 남기기", group = grpO)
+bobNewsK = input.float(2.0, "뉴스봉 기준 (봉 크기 ≥ ATR 의 몇 배)", minval = 0, step = 0.5, group = grpO,
+     tooltip = "이보다 큰 BOB 는 박스 대신 고점 · 저점 실선 + 50% 점선으로만 그림 (0 = 끄기)")
 colBobU  = input.color(color.new(color.green, 80), "상승 BOB 색 (지지)", group = grpO)
 colBobD  = input.color(color.new(color.purple, 80), "하락 BOB 색 (저항)", group = grpO)
 grpX     = "겹침 강조 · 보기 범위"
@@ -80,7 +92,10 @@ lvYL     = input.bool(true, "전일 저가", inline = "lv1", group = grpL)
 lvYO     = input.bool(false, "전일 시가", inline = "lv1", group = grpL)
 lvWH     = input.bool(true, "저번주 고가", inline = "lv2", group = grpL)
 lvWL     = input.bool(true, "저번주 저가", inline = "lv2", group = grpL)
-lvWO     = input.bool(false, "이번주 시가", inline = "lv2", group = grpL)
+lvWO1    = input.bool(false, "저번주 시가", inline = "lv2", group = grpL)
+lvWO     = input.bool(false, "이번주 시가", inline = "lv2b", group = grpL)
+lvWH0    = input.bool(false, "이번주 고가", inline = "lv2b", group = grpL, tooltip = "이번 주 지금까지의 고가 - 새 고점이 나오면 따라 움직임")
+lvWL0    = input.bool(false, "이번주 저가", inline = "lv2b", group = grpL)
 lvTO     = input.bool(true, "오늘 시가", inline = "lv3", group = grpL)
 obAsia   = input.bool(true, "아시아장 시가박스", inline = "lv4", group = grpL)
 obEuro   = input.bool(true, "유로장 시가박스", inline = "lv4", group = grpL)
@@ -93,7 +108,7 @@ lvZone   = input.bool(true, "매물대 박스 · AM · BOB 가장자리와 겹�
 lvBack   = input.int(30, "선 길이 (지금 봉에서 왼쪽으로 몇 봉)", minval = 1, group = grpL)
 colLvHL  = input.color(color.new(color.white, 25), "고가 · 저가 선 색", inline = "c1", group = grpL)
 colLvO   = input.color(color.new(color.gray, 20), "시가 선 색", inline = "c1", group = grpL)
-colLvHi  = input.color(color.new(color.yellow, 0), "여러 개 겹친 선 색", inline = "c1", group = grpL)
+colLvHi  = input.color(color.new(#E6C229, 50), "여러 개 겹친 선 색", inline = "c1", group = grpL)
 colOB    = input.color(color.new(color.silver, 92), "시가박스 색", inline = "c2", group = grpL)
 
 // ── 끝난 박스 시간봉 하나 ──
@@ -223,18 +238,34 @@ else if not na(liveBox)
 
 // ── AM (꼬리 매물대) ──
 //   끝난 AM 시간봉 기준: 피벗은 오른쪽 amR 봉이 끝나야 확정 → 피벗 봉 = amR + 1 봉 전
-[aPH, aPL, aH, aL, aO, aC, aT, aAtr] = request.security(syminfo.tickerid, tfAM,
-     [ta.pivothigh(high, amL, amR)[1], ta.pivotlow(low, amL, amR)[1], high[amR + 1], low[amR + 1], open[amR + 1], close[amR + 1], time[amR + 1], ta.atr(14)[amR + 1]],
+[aPH, aPL, aH, aL, aO, aC, aT, aAtr, aAtrP] = request.security(syminfo.tickerid, tfAM,
+     [ta.pivothigh(high, amL, amR)[1], ta.pivotlow(low, amL, amR)[1], high[amR + 1], low[amR + 1], open[amR + 1], close[amR + 1], time[amR + 1], ta.atr(14)[amR + 1],
+      ta.atr(14)[amR + 2]],
      lookahead = barmerge.lookahead_on)
 var amBx   = array.new<box>()
 var amSide = array.new<int>()        // 1 = 저항(위꼬리) · -1 = 지지(아래꼬리)
 var amLive = array.new<bool>()
 var amTp   = array.new<float>()
 var amBt   = array.new<float>()
+var amNews = array.new<bool>()       // 뉴스꼬리 (선으로만)
+var amKl   = array.new<line>()       // 뉴스꼬리: 꼬리 끝 실선
+var amEl   = array.new<line>()       // 뉴스꼬리: 몸통 쪽 점선
 var int amLastT = na
 
-f_amTxt(int side, int t) =>
-    (side == 1 ? "AM 저항 " : "AM 지지 ") + str.format_time(t, "MM/dd HH:mm", "Asia/Seoul")
+f_amTxt(int side, int t, bool news) =>
+    (side == 1 ? "AM 저항 " : "AM 지지 ") + (news ? "뉴스꼬리 " : "") + str.format_time(t, "MM/dd HH:mm", "Asia/Seoul")
+
+// AM 하나 추가: top · bot = 꼬리 구간, side 1 = 위꼬리(끝 = top) · -1 = 아래꼬리(끝 = bot)
+f_amAdd(int side, float top, float bot, int t, bool news) =>
+    c = side == 1 ? colAmR : colAmS
+    array.push(amBx, box.new(t, top, time, bot, xloc = xloc.bar_time, border_color = color.new(c, news ? 100 : 30), border_style = line.style_dotted,
+         bgcolor = color.new(c, news ? 100 : color.t(c)), extend = extend.right, text = showTxt ? f_amTxt(side, t, news) : "", text_size = size.tiny,
+         text_color = color.new(c, 0), text_halign = text.align_left, text_valign = text.align_top))
+    tip = side == 1 ? top : bot
+    edge = side == 1 ? bot : top
+    array.push(amKl, news ? line.new(t, tip, time, tip, xloc = xloc.bar_time, color = color.new(c, 0), width = 1, extend = extend.right) : na)
+    array.push(amEl, news ? line.new(t, edge, time, edge, xloc = xloc.bar_time, color = color.new(c, 60), style = line.style_dotted, extend = extend.right) : na)
+    array.push(amSide, side), array.push(amLive, true), array.push(amTp, top), array.push(amBt, bot), array.push(amNews, news)
 
 if amOn and not na(aT) and aT != nz(amLastT)
     amLastT := aT
@@ -242,19 +273,16 @@ if amOn and not na(aT) and aT != nz(amLastT)
     if rng > 0 and not na(aAtr)
         bTop = math.max(aO, aC)
         bBot = math.min(aO, aC)
+        nk = amNewsK > 0 and not na(aAtrP) and aAtrP > 0 ? amNewsK * aAtrP : na
         if not na(aPH) and aH - bTop >= amWick / 100 * rng and aH - bTop >= amAtr * aAtr
-            array.push(amBx, box.new(aT, aH, time, bTop, xloc = xloc.bar_time, border_color = color.new(colAmR, 30), border_style = line.style_dotted, bgcolor = colAmR,
-                 extend = extend.right, text = showTxt ? f_amTxt(1, aT) : "", text_size = size.tiny, text_color = color.new(colAmR, 0),
-                 text_halign = text.align_left, text_valign = text.align_top))
-            array.push(amSide, 1), array.push(amLive, true), array.push(amTp, aH), array.push(amBt, bTop)
+            f_amAdd(1, aH, bTop, aT, not na(nk) and aH - bTop >= nk)
         if not na(aPL) and bBot - aL >= amWick / 100 * rng and bBot - aL >= amAtr * aAtr
-            array.push(amBx, box.new(aT, bBot, time, aL, xloc = xloc.bar_time, border_color = color.new(colAmS, 30), border_style = line.style_dotted, bgcolor = colAmS,
-                 extend = extend.right, text = showTxt ? f_amTxt(-1, aT) : "", text_size = size.tiny, text_color = color.new(colAmS, 0),
-                 text_halign = text.align_left, text_valign = text.align_top))
-            array.push(amSide, -1), array.push(amLive, true), array.push(amTp, bBot), array.push(amBt, aL)
+            f_amAdd(-1, bBot, aL, aT, not na(nk) and bBot - aL >= nk)
     while array.size(amBx) > amMax
         box.delete(array.shift(amBx))
-        array.shift(amSide), array.shift(amLive), array.shift(amTp), array.shift(amBt)
+        line.delete(array.shift(amKl))
+        line.delete(array.shift(amEl))
+        array.shift(amSide), array.shift(amLive), array.shift(amTp), array.shift(amBt), array.shift(amNews)
 
 // 종가가 꼬리 끝을 넘어서면 뚫린 것 - 늘리기를 멈춤 (또는 지움)
 if amOn and barstate.isconfirmed and array.size(amBx) > 0
@@ -263,15 +291,26 @@ if amOn and barstate.isconfirmed and array.size(amBx) > 0
             b = array.get(amBx, i)
             side = array.get(amSide, i)
             if (side == 1 and close > array.get(amTp, i)) or (side == -1 and close < array.get(amBt, i))
+                kl = array.get(amKl, i)
+                el = array.get(amEl, i)
                 if amBroken
+                    nws = array.get(amNews, i)
                     array.set(amLive, i, false)
                     box.set_extend(b, extend.none)
                     box.set_right(b, time)
-                    box.set_bgcolor(b, color.new(side == 1 ? colAmR : colAmS, 94))
-                    box.set_border_color(b, color.new(side == 1 ? colAmR : colAmS, 80))
+                    box.set_bgcolor(b, color.new(side == 1 ? colAmR : colAmS, nws ? 100 : 94))
+                    box.set_border_color(b, color.new(side == 1 ? colAmR : colAmS, nws ? 100 : 80))
+                    for ln in array.from(kl, el)
+                        if not na(ln)
+                            line.set_extend(ln, extend.none)
+                            line.set_x2(ln, time)
+                            line.set_color(ln, color.new(side == 1 ? colAmR : colAmS, 80))
                 else
                     box.delete(b)
+                    line.delete(kl)
+                    line.delete(el)
                     array.remove(amBx, i), array.remove(amSide, i), array.remove(amLive, i), array.remove(amTp, i), array.remove(amBt, i)
+                    array.remove(amNews, i), array.remove(amKl, i), array.remove(amEl, i)
 
 // ── BOB 매물대 (돌파캔들) ──
 //   BB(20, 2) 종가 · BB(4, 4) 시가 - 끝난 BOB 시간봉 하나 기준
@@ -282,14 +321,17 @@ f_bob() =>
     l4  = ta.sma(open, 4) - 4 * ta.stdev(open, 4)
     up  = close > u20 and close > u4
     dn  = close < l20 and close < l4
-    [up[1], dn[1], open[1], high[1], low[1], close[1], time[1]]
-[oUp, oDn, oO, oH, oL, oC, oT] = request.security(syminfo.tickerid, tfBob, f_bob(), lookahead = barmerge.lookahead_on)
+    [up[1], dn[1], open[1], high[1], low[1], close[1], time[1], ta.atr(14)[2]]      // ATR 은 그 봉 직전까지 (뉴스봉 자신은 빼고)
+[oUp, oDn, oO, oH, oL, oC, oT, oAtr] = request.security(syminfo.tickerid, tfBob, f_bob(), lookahead = barmerge.lookahead_on)
 var obBx   = array.new<box>()
 var obMd   = array.new<line>()
 var obSide = array.new<int>()        // 1 = 상승 BOB(지지) · -1 = 하락 BOB(저항)
 var obLive = array.new<bool>()
 var obTp   = array.new<float>()
 var obBt   = array.new<float>()
+var obNews = array.new<bool>()       // 뉴스봉 (선으로만)
+var obTl   = array.new<line>()       // 뉴스봉 고점 · 저점 선
+var obBl   = array.new<line>()
 var int obLastT = na
 var int obDir = 0
 
@@ -301,22 +343,30 @@ if bobOn and not na(oT) and oT != nz(obLastT)
         top = full ? oH : math.max(oO, oC)
         bot = full ? oL : math.min(oO, oC)
         col = side == 1 ? colBobU : colBobD
-        array.push(obBx, box.new(oT, top, time, bot, xloc = xloc.bar_time, border_color = color.new(col, 30), border_width = 2, bgcolor = col,
-             extend = extend.right, text = showTxt ? (side == 1 ? "BOB ▲ " : "BOB ▼ ") + str.format_time(oT, "MM/dd HH:mm", "Asia/Seoul") : "",
+        news = bobNewsK > 0 and not na(oAtr) and oAtr > 0 and oH - oL >= bobNewsK * oAtr
+        tag = (side == 1 ? "BOB ▲ " : "BOB ▼ ") + (news ? "뉴스봉 " : "") + str.format_time(oT, "MM/dd HH:mm", "Asia/Seoul")
+        // 뉴스봉은 박스를 투명하게 (글자만) + 고점 · 저점 실선 + 50% 흐린 점선
+        array.push(obBx, box.new(oT, top, time, bot, xloc = xloc.bar_time, border_color = color.new(col, news ? 100 : 30), border_width = 2,
+             bgcolor = color.new(col, news ? 100 : color.t(col)),
+             extend = extend.right, text = showTxt ? tag : "",
              text_size = size.tiny, text_color = color.new(col, 0), text_halign = text.align_left,
              text_valign = text.align_top))
-        array.push(obMd, bobMid ? line.new(oT, (top + bot) / 2, time, (top + bot) / 2, xloc = xloc.bar_time, color = color.new(col, 20),
+        array.push(obMd, bobMid or news ? line.new(oT, (top + bot) / 2, time, (top + bot) / 2, xloc = xloc.bar_time, color = color.new(col, news ? 60 : 20),
              style = line.style_dotted, extend = extend.right) : na)
-        array.push(obSide, side), array.push(obLive, true), array.push(obTp, top), array.push(obBt, bot)
+        array.push(obTl, news ? line.new(oT, top, time, top, xloc = xloc.bar_time, color = color.new(col, 10), width = 1, extend = extend.right) : na)
+        array.push(obBl, news ? line.new(oT, bot, time, bot, xloc = xloc.bar_time, color = color.new(col, 10), width = 1, extend = extend.right) : na)
+        array.push(obSide, side), array.push(obLive, true), array.push(obTp, top), array.push(obBt, bot), array.push(obNews, news)
         if alertBob
-            alert(syminfo.ticker + (side == 1 ? " 상승 BOB " : " 하락 BOB ") + "(" + tfBob + ") · " +
+            alert(syminfo.ticker + (side == 1 ? " 상승 BOB " : " 하락 BOB ") + (news ? "뉴스봉 " : "") + "(" + tfBob + ") · " +
                  str.tostring(bot, format.mintick) + "~" + str.tostring(top, format.mintick), alert.freq_once_per_bar)
     if side != 0
         obDir := side
     while array.size(obBx) > bobMax
         box.delete(array.shift(obBx))
         line.delete(array.shift(obMd))
-        array.shift(obSide), array.shift(obLive), array.shift(obTp), array.shift(obBt)
+        line.delete(array.shift(obTl))
+        line.delete(array.shift(obBl))
+        array.shift(obSide), array.shift(obLive), array.shift(obTp), array.shift(obBt), array.shift(obNews)
 
 // 종가가 반대쪽 끝을 넘어서면 뚫린 것
 if bobOn and barstate.isconfirmed and array.size(obBx) > 0
@@ -326,19 +376,39 @@ if bobOn and barstate.isconfirmed and array.size(obBx) > 0
             side = array.get(obSide, i)
             if (side == 1 and close < array.get(obBt, i)) or (side == -1 and close > array.get(obTp, i))
                 m = array.get(obMd, i)
+                tl = array.get(obTl, i)
+                bl = array.get(obBl, i)
                 if bobKeep
+                    nws = array.get(obNews, i)
                     array.set(obLive, i, false)
                     box.set_extend(b, extend.none)
                     box.set_right(b, time)
-                    box.set_bgcolor(b, color.new(side == 1 ? colBobU : colBobD, 94))
-                    box.set_border_color(b, color.new(side == 1 ? colBobU : colBobD, 80))
-                    if not na(m)
-                        line.set_extend(m, extend.none)
-                        line.set_x2(m, time)
+                    box.set_bgcolor(b, color.new(side == 1 ? colBobU : colBobD, nws ? 100 : 94))
+                    box.set_border_color(b, color.new(side == 1 ? colBobU : colBobD, nws ? 100 : 80))
+                    for ln in array.from(m, tl, bl)
+                        if not na(ln)
+                            line.set_extend(ln, extend.none)
+                            line.set_x2(ln, time)
+                            line.set_color(ln, color.new(side == 1 ? colBobU : colBobD, 80))
                 else
                     box.delete(b)
                     line.delete(m)
+                    line.delete(tl)
+                    line.delete(bl)
                     array.remove(obBx, i), array.remove(obMd, i), array.remove(obSide, i), array.remove(obLive, i), array.remove(obTp, i), array.remove(obBt, i)
+                    array.remove(obNews, i), array.remove(obTl, i), array.remove(obBl, i)
+
+// 뉴스봉 선 하나: 지금 가격에서 R 밖이면 지금 가격 높이로 접고 투명하게, 안이면 원래 높이 · 색으로
+f_nline(line ln, float y, color c, float R) =>
+    if not na(ln)
+        far = not na(R) and math.abs(y - close) > R
+        line.set_y1(ln, far ? close : y), line.set_y2(ln, far ? close : y)
+        line.set_color(ln, far ? color.new(c, 100) : c)
+
+// 박스 i 가 횡보 구간인지 (합쳐져서 rangeK × ATR 보다 넓음)
+f_isRange(int i) =>
+    rangeK > 0 and not na(hAtr) and array.get(bTp, i) - array.get(bBt, i) > rangeK * hAtr
+var rgLines = array.new<line>()      // 횡보 구간 위 · 아래 끝 선 (마지막 봉에서 다시 그림)
 
 // ── 보기 범위 · 겹침 강조 (마지막 봉에서 한 번에) ──
 //   멀리 있는 건 지금 가격 높이로 접고 투명하게 → 화면 · 가격 축에서 사라짐. 가까워지면 원래 위치 · 색으로 되돌림
@@ -352,17 +422,71 @@ if barstate.islast
     zBt = array.new<float>()
     zM = array.new<line>()
     zY = array.new<float>()          // 중심선 · 가운데 선 원래 높이
+    for x in rgLines
+        line.delete(x)
+    array.clear(rgLines)
     if array.size(bx) > 0
         for i = 0 to array.size(bx) - 1
-            array.push(zB, array.get(bx, i)), array.push(zT, 0), array.push(zC, colBox), array.push(zTp, array.get(bTp, i)), array.push(zBt, array.get(bBt, i)), array.push(zM, array.get(bMd, i))
-            array.push(zY, array.get(bV, i) > 0 ? array.get(bPV, i) / array.get(bV, i) : na)
+            if f_isRange(i)
+                // 횡보 구간: 박스는 글자만, 위 · 아래 끝 실선 + 가운데 점선 (멀면 숨김) · 겹침 강조에서 뺌
+                bi = array.get(bx, i)
+                top = array.get(bTp, i)
+                bot = array.get(bBt, i)
+                t0 = array.get(bT0, i)
+                t1 = array.get(bT1, i)
+                vw = array.get(bV, i) > 0 ? array.get(bPV, i) / array.get(bV, i) : (top + bot) / 2
+                far = not na(R) and (bot - close > R or close - top > R)
+                wk = (t1 - t0) / 86400000.0
+                span = wk >= 7 ? str.tostring(math.round(wk / 7, 1)) + "주" : str.tostring(math.round(wk)) + "일"
+                box.set_bgcolor(bi, color.new(colRange, 100)), box.set_border_color(bi, color.new(colRange, 100))
+                box.set_top(bi, far ? close : top), box.set_bottom(bi, far ? close : bot)
+                box.set_text(bi, showTxt ? "횡보 구간 " + f_txt(t0, t1, array.get(bN, i)) + " · " + span : "")
+                box.set_text_color(bi, color.new(colRange, far ? 100 : 0))
+                if not far
+                    xe = extendR ? extend.right : extend.none
+                    if math.abs(top - close) <= nz(R, 1e10)
+                        array.push(rgLines, line.new(t0, top, t1, top, xloc = xloc.bar_time, color = colRange, width = 2, extend = xe))
+                    if math.abs(bot - close) <= nz(R, 1e10)
+                        array.push(rgLines, line.new(t0, bot, t1, bot, xloc = xloc.bar_time, color = colRange, width = 2, extend = xe))
+                f_nline(array.get(bMd, i), vw, color.new(colRange, 40), R)
+                if not na(array.get(bMd, i))
+                    line.set_style(array.get(bMd, i), line.style_dashed)
+            else
+                array.push(zB, array.get(bx, i)), array.push(zT, 0), array.push(zC, colBox), array.push(zTp, array.get(bTp, i)), array.push(zBt, array.get(bBt, i)), array.push(zM, array.get(bMd, i))
+                array.push(zY, array.get(bV, i) > 0 ? array.get(bPV, i) / array.get(bV, i) : na)
     if array.size(amBx) > 0
         for i = 0 to array.size(amBx) - 1
-            if array.get(amLive, i)
+            if array.get(amNews, i) and array.get(amLive, i)
+                // 뉴스꼬리: 겹침 강조에서 빼고, 선마다 멀면 숨김
+                c = array.get(amSide, i) == 1 ? colAmR : colAmS
+                top = array.get(amTp, i)
+                bot = array.get(amBt, i)
+                tip = array.get(amSide, i) == 1 ? top : bot
+                edge = array.get(amSide, i) == 1 ? bot : top
+                bi = array.get(amBx, i)
+                far = not na(R) and math.abs(tip - close) > R
+                box.set_text_color(bi, color.new(c, far ? 100 : 0))
+                box.set_top(bi, far ? close : top), box.set_bottom(bi, far ? close : bot)
+                f_nline(array.get(amKl, i), tip, color.new(c, 0), R)
+                f_nline(array.get(amEl, i), edge, color.new(c, 60), R)
+            else if array.get(amLive, i)
                 array.push(zB, array.get(amBx, i)), array.push(zT, 1), array.push(zC, array.get(amSide, i) == 1 ? colAmR : colAmS), array.push(zTp, array.get(amTp, i)), array.push(zBt, array.get(amBt, i)), array.push(zM, na), array.push(zY, na)
     if array.size(obBx) > 0
         for i = 0 to array.size(obBx) - 1
-            if array.get(obLive, i)
+            if array.get(obNews, i) and array.get(obLive, i)
+                // 뉴스봉: 겹침 강조에서 빼고, 선마다 멀면 숨김 · 가까우면 원래 높이로
+                c = array.get(obSide, i) == 1 ? colBobU : colBobD
+                top = array.get(obTp, i)
+                bot = array.get(obBt, i)
+                mid = (top + bot) / 2
+                bi = array.get(obBx, i)
+                far = not na(R) and (bot - close > R or close - top > R)
+                box.set_text_color(bi, color.new(c, far ? 100 : 0))
+                box.set_top(bi, far ? close : top), box.set_bottom(bi, far ? close : bot)
+                f_nline(array.get(obTl, i), top, color.new(c, 10), R)
+                f_nline(array.get(obBl, i), bot, color.new(c, 10), R)
+                f_nline(array.get(obMd, i), mid, color.new(c, 60), R)
+            else if array.get(obLive, i)
                 array.push(zB, array.get(obBx, i)), array.push(zT, 2), array.push(zC, array.get(obSide, i) == 1 ? colBobU : colBobD), array.push(zTp, array.get(obTp, i)), array.push(zBt, array.get(obBt, i)), array.push(zM, array.get(obMd, i)), array.push(zY, (array.get(obTp, i) + array.get(obBt, i)) / 2)
     n = array.size(zB)
     if n > 0
@@ -415,13 +539,13 @@ if barstate.islast
 // ── 주요 가격선 (전일 · 저번주 고저 · 시가 · 각 장 시가박스) ──
 //   끝난 봉 값만 씀: 전일 · 저번주는 [1], 시가박스는 첫 1시간봉이 끝난 뒤에 나타남
 [dO, dO1, dH1, dL1] = request.security(syminfo.tickerid, "D", [open, open[1], high[1], low[1]], lookahead = barmerge.lookahead_on)
-[wO, wH1, wL1] = request.security(syminfo.tickerid, "W", [open, high[1], low[1]], lookahead = barmerge.lookahead_on)
+[wO, wO1, wH1, wL1, wH, wL] = request.security(syminfo.tickerid, "W", [open, open[1], high[1], low[1], high, low], lookahead = barmerge.lookahead_on)
 // 장 시작 첫 1시간봉 (끝난 것) 고 · 저 · 시각
 f_ob(string sess, string tz) =>
     inS = not na(time("60", sess, tz))
     st = inS and not inS[1]
     [ta.valuewhen(st, high, 0)[1], ta.valuewhen(st, low, 0)[1], ta.valuewhen(st, time, 0)[1]]
-[aH, aL, aT0] = request.security(syminfo.tickerid, "60", f_ob(sAsia, "America/New_York"), lookahead = barmerge.lookahead_on)
+[asH, asL, asT0] = request.security(syminfo.tickerid, "60", f_ob(sAsia, "America/New_York"), lookahead = barmerge.lookahead_on)
 [eH, eL, eT0] = request.security(syminfo.tickerid, "60", f_ob(sEuro, "Europe/London"), lookahead = barmerge.lookahead_on)
 [uH, uL, uT0] = request.security(syminfo.tickerid, "60", f_ob(sUS, "America/New_York"), lookahead = barmerge.lookahead_on)
 
@@ -458,16 +582,22 @@ if lvOn and barstate.islast
         f_push(P, N, K, wH1, "주고", 0)
     if lvWL
         f_push(P, N, K, wL1, "주저", 0)
+    if lvWO1
+        f_push(P, N, K, wO1, "저번주시가", 1)
     if lvWO
         f_push(P, N, K, wO, "주시가", 1)
+    if lvWH0
+        f_push(P, N, K, wH, "이번주고", 0)
+    if lvWL0
+        f_push(P, N, K, wL, "이번주저", 0)
     if lvTO
         f_push(P, N, K, dO, "오늘시가", 1)
     // 오늘(24시간 안) 시작한 장의 시가박스 - 박스는 흐리게, 위 · 아래 변은 선 목록에 넣어 다른 선과 합침
     for si = 0 to 2
         on = si == 0 ? obAsia : si == 1 ? obEuro : obUS
-        h = si == 0 ? aH : si == 1 ? eH : uH
-        l = si == 0 ? aL : si == 1 ? eL : uL
-        t0 = si == 0 ? aT0 : si == 1 ? eT0 : uT0
+        h = si == 0 ? asH : si == 1 ? eH : uH
+        l = si == 0 ? asL : si == 1 ? eL : uL
+        t0 = si == 0 ? asT0 : si == 1 ? eT0 : uT0
         nm = si == 0 ? "아시아" : si == 1 ? "유로" : "미장"
         if on and not na(h) and not na(t0) and time - t0 < 86400000
             array.push(obBoxes, box.new(t0, h, time, l, xloc = xloc.bar_time, border_color = color.new(colOB, 60), border_style = line.style_dotted,
@@ -498,26 +628,30 @@ if lvOn and barstate.islast
             pm = sum / cnt
             // 매물대 박스 · AM · BOB 가장자리와 겹치면 같이 표시
             bool zh = false
+            bool zr = false                  // 횡보 구간 끝과 겹침
             if lvZone
                 if array.size(bx) > 0
                     for q = 0 to array.size(bx) - 1
                         if math.abs(array.get(bTp, q) - pm) <= tol or math.abs(array.get(bBt, q) - pm) <= tol
-                            zh := true
+                            if f_isRange(q)
+                                zr := true
+                            else
+                                zh := true
                 if array.size(amBx) > 0
                     for q = 0 to array.size(amBx) - 1
-                        if array.get(amLive, q) and (math.abs(array.get(amTp, q) - pm) <= tol or math.abs(array.get(amBt, q) - pm) <= tol)
+                        if array.get(amLive, q) and not array.get(amNews, q) and (math.abs(array.get(amTp, q) - pm) <= tol or math.abs(array.get(amBt, q) - pm) <= tol)
                             zh := true
                 if array.size(obBx) > 0
                     for q = 0 to array.size(obBx) - 1
-                        if array.get(obLive, q) and (math.abs(array.get(obTp, q) - pm) <= tol or math.abs(array.get(obBt, q) - pm) <= tol)
+                        if array.get(obLive, q) and not array.get(obNews, q) and (math.abs(array.get(obTp, q) - pm) <= tol or math.abs(array.get(obBt, q) - pm) <= tol)
                             zh := true
-            total = cnt + (zh ? 1 : 0)
+            total = cnt + (zh ? 1 : 0) + (zr ? 1 : 0)
             if na(R) or math.abs(pm - close) <= R
                 c = total >= 2 ? colLvHi : allOpen ? colLvO : colLvHL
                 array.push(lvLines, line.new(bar_index - lvBack, pm, bar_index + 3, pm, color = c,
-                     style = allOpen and total < 2 ? line.style_dotted : line.style_solid, width = total >= 3 ? 3 : total == 2 ? 2 : 1))
-                array.push(lvLabels, label.new(bar_index + 3, pm, names + (zh ? " · 매물대" : "") + "  " + str.tostring(pm, format.mintick),
-                     style = label.style_label_left, color = color.new(color.black, 100), textcolor = c, size = size.small))
+                     style = allOpen and total < 2 ? line.style_dotted : line.style_solid, width = total >= 3 ? 2 : 1))
+                array.push(lvLabels, label.new(bar_index + 3, pm, names + (zh ? " · 매물대" : "") + (zr ? " · 횡보끝" : "") + "  " + str.tostring(pm, format.mintick),
+                     style = label.style_label_left, color = color.new(color.black, 100), textcolor = color.new(c, 15), size = size.small))
             i := j
 
 // ── 이평 ──
@@ -531,13 +665,30 @@ if alertOn and barstate.isconfirmed and not na(hAtr) and array.size(bx) > 0
         bot = array.get(bBt, i) - pad
         inNow = close >= bot and close <= top
         inPrev = close[1] >= bot and close[1] <= top
-        if inNow and not inPrev
+        if f_isRange(i)
+            // 횡보 구간: 안으로 들어올 때가 아니라 위 · 아래 끝 근처에 새로 오거나, 종가로 벗어날 때
+            for y in array.from(array.get(bTp, i), array.get(bBt, i))
+                if math.abs(close - y) <= pad and math.abs(close[1] - y) > pad
+                    alert(syminfo.ticker + " 횡보 구간 " + (y == array.get(bTp, i) ? "위 끝 " : "아래 끝 ") + str.tostring(y, format.mintick) +
+                         " 도착 · 지금 " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+            if close > array.get(bTp, i) and close[1] <= array.get(bTp, i)
+                alert(syminfo.ticker + " 횡보 구간 위로 벗어남 (종가) " + str.tostring(array.get(bTp, i), format.mintick), alert.freq_once_per_bar_close)
+            if close < array.get(bBt, i) and close[1] >= array.get(bBt, i)
+                alert(syminfo.ticker + " 횡보 구간 아래로 벗어남 (종가) " + str.tostring(array.get(bBt, i), format.mintick), alert.freq_once_per_bar_close)
+        else if inNow and not inPrev
             side = close[1] > top ? "지지" : "저항"
             alert(syminfo.ticker + " 박스 " + side + " 도착 " + str.tostring(array.get(bBt, i), format.mintick) + "~" +
                  str.tostring(array.get(bTp, i), format.mintick) + " · 지금 " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
 if alertAM and amOn and barstate.isconfirmed and array.size(amBx) > 0
     for i = 0 to array.size(amBx) - 1
-        if array.get(amLive, i)
+        if array.get(amLive, i) and array.get(amNews, i) and not na(hAtr)
+            // 뉴스꼬리: 꼬리 끝 선 근처(도착 여유)에 새로 오면
+            pad = nearK * hAtr
+            y = array.get(amSide, i) == 1 ? array.get(amTp, i) : array.get(amBt, i)
+            if math.abs(close - y) <= pad and math.abs(close[1] - y) > pad
+                alert(syminfo.ticker + (array.get(amSide, i) == 1 ? " AM 저항 뉴스꼬리 끝 " : " AM 지지 뉴스꼬리 끝 ") + str.tostring(y, format.mintick) +
+                     " 도착 · 지금 " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+        else if array.get(amLive, i)
             top = array.get(amTp, i)
             bot = array.get(amBt, i)
             if close >= bot and close <= top and not (close[1] >= bot and close[1] <= top)
@@ -546,7 +697,14 @@ if alertAM and amOn and barstate.isconfirmed and array.size(amBx) > 0
                      alert.freq_once_per_bar_close)
 if alertBob and bobOn and barstate.isconfirmed and array.size(obBx) > 0
     for i = 0 to array.size(obBx) - 1
-        if array.get(obLive, i)
+        if array.get(obLive, i) and array.get(obNews, i) and not na(hAtr)
+            // 뉴스봉: 박스 안 도착 대신 고점 · 저점 선 근처(도착 여유)에 새로 오면
+            pad = nearK * hAtr
+            for y in array.from(array.get(obTp, i), array.get(obBt, i))
+                if math.abs(close - y) <= pad and math.abs(close[1] - y) > pad
+                    alert(syminfo.ticker + " BOB 뉴스봉 " + (y == array.get(obTp, i) ? "고점 " : "저점 ") + str.tostring(y, format.mintick) +
+                         " 도착 · 지금 " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+        else if array.get(obLive, i)
             top = array.get(obTp, i)
             bot = array.get(obBt, i)
             if close >= bot and close <= top and not (close[1] >= bot and close[1] <= top)

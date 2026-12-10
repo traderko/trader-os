@@ -1513,6 +1513,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/묶기") or text.startswith("/batch")):
                         from services import telegram_batch     # 나눠 체결 알림 묶기 시간 · 최근 체결 기록
                         await telegram_batch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/자동손절") or text.startswith("/autosl")):
+                        from services import auto_sl              # 자동 손절 켜기 · 끄기 · 배수 · 최대 %
+                        await auto_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/손절없음") or text.startswith("/nosl")):
                         from services import nosl_guard         # 손절 없는 포지션 자동청산 켜기 · 끄기 · %
                         await nosl_guard.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1967,6 +1970,7 @@ class TelegramLive:
                             {"command": "countertrend", "description": "역방향 진입 경고 켜기·끄기·기준 (/역방향)"},
                             {"command": "krw", "description": "손익 원화 표시 켜기·끄기 (/원화)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
+                            {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 배수 1.5 · 최대 3)"},
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},
                             {"command": "accounts", "description": "계좌 목록 · 기본 계좌(★) 바꾸기 (/계좌)"},

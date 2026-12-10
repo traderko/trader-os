@@ -436,6 +436,98 @@ async def _nosl_guard_loop(mt5, account_row):
         await asyncio.sleep(LOSS_POLL_SEC)
 
 
+# ── 자동 손절 (services/auto_sl.py) ─────────────────────────────────
+def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) -> list[tuple]:
+    """SL 없는 포지션에 SL 걸기 (동기 - to_thread 로 부름). 알림 목록 [(제목, 내용)] 을 돌려줌"""
+    from services import auto_sl as AS
+    out = []
+    info = mt5.account_info()
+    pos = mt5.positions_get()
+    if info is None or pos is None:
+        return out
+    live = {str(p.ticket) for p in pos}
+    for k in [k for k in st if k not in live]:              # 닫힌 포지션 기록은 지움
+        st.pop(k, None)
+    atr_cache: dict[str, float | None] = {}
+    for p in pos:
+        k = str(p.ticket)
+        if p.sl:                                            # 이미 SL 있음 (직접 걸었거나 우리가 걸었음)
+            if k in st:
+                st[k]["done"] = True
+            continue
+        rec = st.setdefault(k, {"seen": now, "tries": 0, "next": 0, "done": False})
+        if rec.get("done") or now - rec["seen"] < c["delay_sec"] or now < rec.get("next", 0) or rec["tries"] >= AS.MAX_TRIES:
+            continue
+        sym = p.symbol
+        si = mt5.symbol_info(sym)
+        if si is None:
+            continue
+        if sym not in atr_cache:
+            atr_cache[sym] = AS.atr14(mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_H1, 1, 16))
+        atr = atr_cache[sym]
+        if not atr:
+            continue
+        is_buy = p.type == mt5.POSITION_TYPE_BUY
+        # 가격이 ATR 만큼 반대로 갈 때 손실 → 1 당 손실
+        o = float(p.price_open)
+        pr = mt5.order_calc_profit(mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL, sym, float(p.volume), o, o - atr if is_buy else o + atr)
+        lpu = abs(pr) / atr if pr else 0.0
+        gap = (getattr(si, "trade_stops_level", 0) or 0) * si.point + 2 * si.point
+        pl = AS.plan(is_buy, o, float(p.price_current), atr, lpu, float(info.balance), c, gap)
+        side = "BUY" if is_buy else "SELL"
+        head = f"{sym} {side} {p.volume:g}lot"
+        if pl["sl"] is None:
+            rec["done"] = True
+            out.append((f"🛡 자동 손절 못 걸었음 · {sym}",
+                        f"계좌 {number}: {head} 진입가 {o:.{si.digits}f} - 이미 자동 손절 거리({pl['dist']:.{si.digits}f})보다 더 손실 중이라 "
+                        "걸면 바로 청산됩니다. 직접 SL 을 거세요. (/손절없음 이 켜져 있으면 손실 한도에서 청산)"))
+            continue
+        sl = round(pl["sl"], si.digits)
+        res = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "symbol": sym, "position": p.ticket, "sl": sl, "tp": p.tp})
+        rec["tries"] += 1
+        if res is not None and res.retcode == mt5.TRADE_RETCODE_DONE:
+            rec["done"] = True
+            loss = lpu * pl["dist"]
+            pct = loss / info.balance * 100 if info.balance > 0 else 0
+            body = (f"계좌 {number}: {head} 진입 {o:.{si.digits}f} → SL {sl:.{si.digits}f} "
+                    f"(거리 {pl['dist']:.{si.digits}f} = ATR {atr:.{si.digits}f} 의 {pl['dist'] / atr:.1f}배 · 닿으면 약 -{loss:,.2f} · 잔고의 {pct:.1f}%)")
+            if pl["capped"]:
+                body += f"\n잔고 {c['max_pct']:g}% 한도 때문에 ATR × {c['atr_k']:g} 보다 좁혔어요."
+            if pl["small"]:
+                body += (f"\n⚠️ 랏이 너무 커요 - SL 이 ATR 의 {pl['dist'] / atr:.1f}배밖에 안 돼서 잡음에 털리기 쉬워요. "
+                         f"ATR × {c['atr_k']:g} 를 버티려면 {p.volume * pl['dist'] / (c['atr_k'] * atr):.2f}lot 이하가 맞아요.")
+            out.append((f"🛡 자동 손절 걸었음 · {sym}", body))
+        else:
+            rec["next"] = now + AS.RETRY_SEC
+            why = f"retcode {res.retcode}: {res.comment}" if res is not None else str(mt5.last_error())
+            if rec["tries"] >= AS.MAX_TRIES:
+                out.append((f"🛡 자동 손절 실패 · {sym}", f"계좌 {number}: {head} SL {sl} 를 {AS.MAX_TRIES}번 걸어 봤지만 실패 ({why}). 직접 SL 을 거세요."))
+    return out
+
+
+async def _auto_sl_loop(mt5, account_row):
+    """SL 없이 진입하면 진입 직후 ATR × 배수 (잔고 % 한도) 거리에 SL 을 걸어 줌"""
+    from services import auto_sl as AS
+    import time as _time
+
+    aid, number = account_row.id, account_row.account_number
+    while True:
+        try:
+            c = AS.cfg()
+            if c["enabled"]:
+                st = AS.read_state(aid)
+                before = json.dumps(st, sort_keys=True)
+                msgs = await asyncio.to_thread(_auto_sl_once_sync, mt5, aid, number, c, st, _time.time())
+                if json.dumps(st, sort_keys=True) != before:
+                    AS.write_state(aid, st)
+                for title, body in msgs:
+                    print(f"[auto-sl] {number} {title}")
+                    _fcm.send(title, body, '{"type":"auto_sl","account_number":"%s"}' % number)
+        except Exception as e:
+            print(f"[auto-sl] account={aid} 오류: {e}")
+        await asyncio.sleep(LOSS_POLL_SEC)
+
+
 # ── 증거금 사용률 잠금 (services/margin_lock.py) ──────────────────────
 async def _margin_lock_loop(mt5, account_row):
     """사용률이 한도를 넘으면 추가 진입 막기(수동 잠금 칸) · 대기 주문 취소, 내려가면 이 잠금만 풂"""
@@ -678,6 +770,7 @@ async def lifespan(app: FastAPI):
     loss_task = asyncio.create_task(_loss_limit_loop(mt5, account_row))
     margin_task = asyncio.create_task(_margin_lock_loop(mt5, account_row))
     nosl_task = asyncio.create_task(_nosl_guard_loop(mt5, account_row))
+    autosl_task = asyncio.create_task(_auto_sl_loop(mt5, account_row))
     whipsaw_task = asyncio.create_task(_whipsaw_loop(mt5, account_row))
     sltp_task = asyncio.create_task(_sltp_watch_loop(mt5))
 
@@ -687,6 +780,7 @@ async def lifespan(app: FastAPI):
     loss_task.cancel()
     margin_task.cancel()
     nosl_task.cancel()
+    autosl_task.cancel()
     whipsaw_task.cancel()
     sltp_task.cancel()
 

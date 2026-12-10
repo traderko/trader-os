@@ -40,6 +40,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("mt5_down", "MT5 응답 없음", "urgent", "서버 · MT5"),
     ("nosl_guard", "손절 없는 포지션 자동청산 카운트다운", "urgent", "체결"),
     ("nosl_result", "손절 없는 포지션 청산 · 버팀 · 취소", "high", "체결"),
+    ("auto_sl", "자동 손절 걸었음 · 못 걸었음", "high", "체결"),
     ("guide:margin_use", "증거금 경고 (10 · 20 · 30%)", "high", "증거금"),
     ("daily_loss_warn", "일일 손실 경고", "high", "손실 한도"),
     ("guide:float_loss", "평가손실 경고 (잔고의 5 · 10 · 20%)", "high", "손실 한도"),
