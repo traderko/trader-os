@@ -67,6 +67,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("withdraw", "출금 가능 · 출금 확인", "normal", "돈"),
     ("withdraw_big", "큰 수익 출금 알림", "high", "돈"),
     ("deposit", "계좌 입금", "normal", "돈"),
+    ("donate", "기부 몫 (출금한 돈의 %)", "normal", "돈"),
     ("wallet", "지갑 입금", "normal", "돈"),
     ("oneway", "원웨이 장", "normal", "시장"),
     ("zone", "매물대 · 120이평 도착", "quiet", "시장"),

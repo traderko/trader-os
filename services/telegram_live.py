@@ -1550,6 +1550,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
                         from services import zones              # 매물대 표시 · 도착 알림
                         await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/기부") or text.startswith("/donate")):
+                        from services import donate               # 기부 몫 (출금한 돈의 %)
+                        await donate.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/원화") or text.startswith("/krw")):
                         from services import fx                 # 원화 표시 켜고 끄기
                         await fx.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1969,6 +1972,7 @@ class TelegramLive:
                             {"command": "zones", "description": "매물대 표시 · 도착 알림 (/매물대 골드)"},
                             {"command": "countertrend", "description": "역방향 진입 경고 켜기·끄기·기준 (/역방향)"},
                             {"command": "krw", "description": "손익 원화 표시 켜기·끄기 (/원화)"},
+                            {"command": "donate", "description": "기부 몫 - 출금한 돈의 10% (/기부 · 했음 · 켜기)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 배수 1.5 · 최대 3)"},
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},

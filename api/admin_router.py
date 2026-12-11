@@ -361,8 +361,7 @@ async def write_settings(body: dict):
 
     if "pnl" in body:
         pn = body["pnl"] or {}
-        if "withdraw_pct" in pn:
-            patch["pnl"] = {"withdraw_pct": pn["withdraw_pct"]}
+        patch["pnl"] = {k: pn[k] for k in ("withdraw_pct", "donate_enabled", "donate_pct") if k in pn}
 
     if "display" in body:
         dp = body["display"] or {}

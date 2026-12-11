@@ -169,7 +169,7 @@ DEFAULTS: dict = {
         ],
     },
     # 손익 탭 일일 출금 규칙 - 오늘(거래일) 순수익의 withdraw_pct % 까지 출금 가능 (오늘 이미 뺀 출금은 차감, 06:00 리셋)
-    "pnl": {"withdraw_pct": 50},
+    "pnl": {"withdraw_pct": 50, "donate_enabled": False, "donate_pct": 10},     # donate = 출금한 돈의 % 를 기부 몫으로 (services/donate.py)
     # 원화 표시 - 손익 · 금액 옆에 원화(≈₩)를 같이 (services/fx.py · 웹 · 텔레그램)
     "display": {"krw": False, "krw_balance": False, "krw_sltp": True},     # krw_sltp = 예상 SL · TP(닿으면) 손익     # krw = 손익 · 금액, krw_balance = 잔고 · 평가금
     # 관리 화면(:8100)을 다른 기기에서 열기 (services/admin_remote.py) - 기본 꺼짐, 켜기·비밀번호는 이 PC에서만
@@ -471,6 +471,13 @@ def _validate(settings: dict) -> None:
         raise SettingsError("출금 규칙 %는 숫자여야 합니다.")
     if not (0 <= pn["withdraw_pct"] <= 100):
         raise SettingsError("출금 규칙 %는 0~100 이어야 합니다.")
+    pn["donate_enabled"] = bool(pn.get("donate_enabled", False))
+    try:
+        pn["donate_pct"] = round(float(pn.get("donate_pct", 10)), 2)
+    except (TypeError, ValueError):
+        raise SettingsError("기부 %는 숫자여야 합니다.")
+    if not (0 < pn["donate_pct"] <= 100):
+        raise SettingsError("기부 %는 0~100 이어야 합니다.")
 
 
 # 지침 규칙별 숫자 범위 (key → (최소, 최대))

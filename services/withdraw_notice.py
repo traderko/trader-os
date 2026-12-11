@@ -286,6 +286,14 @@ async def deposits_once(live, client) -> None:
     """새 입금 알림 - 잔고가 바뀌면 equity_log 가 입출금 내역을 보고 새 입금을 쌓아 둠 → 여기서 보냄"""
     from services import equity_log
     from services.loss_limit import KST
+    while equity_log.new_withdrawals:                 # 새 출금 → 기부 몫 (켜져 있을 때만)
+        aid, amount, ts = equity_log.new_withdrawals.pop(0)
+        from services import donate
+        async with AsyncSessionLocal() as db:
+            acc = await db.get(Account, aid)
+        it = donate.add(acc.account_number if acc else str(aid), amount, ts)
+        if it:
+            await _send(live, client, donate.message(it), {}, kind="donate")
     while equity_log.new_deposits:
         aid, amount, ts = equity_log.new_deposits.pop(0)
         async with AsyncSessionLocal() as db:
