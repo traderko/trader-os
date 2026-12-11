@@ -449,7 +449,22 @@ def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float
     for k in [k for k in st if k not in live]:              # 닫힌 포지션 기록은 지움
         st.pop(k, None)
     atr_cache: dict[str, float | None] = {}
-    for p in pos:
+
+    def _lpu(p) -> float:
+        """가격이 1 만큼 반대로 갈 때 이 포지션 손실 (계좌 통화)"""
+        b = p.type == mt5.POSITION_TYPE_BUY
+        o = float(p.price_open)
+        pr = mt5.order_calc_profit(mt5.ORDER_TYPE_BUY if b else mt5.ORDER_TYPE_SELL, p.symbol, float(p.volume), o, o - 1 if b else o + 1)
+        return abs(pr) if pr else 0.0
+
+    # 같은 종목 · 같은 방향 묶음의 지금 위험 (SL 있는 포지션만) - 새 SL 은 남은 한도 안에서
+    groups: dict[tuple, list] = {}
+    if c.get("group_pct"):
+        for p in pos:
+            if p.sl:
+                b = p.type == mt5.POSITION_TYPE_BUY
+                groups.setdefault((p.symbol, b), []).append((b, float(p.price_open), float(p.sl), _lpu(p)))
+    for p in sorted(pos, key=lambda x: x.time_msc if hasattr(x, "time_msc") else x.time):
         k = str(p.ticket)
         if p.sl:                                            # 이미 SL 있음 (직접 걸었거나 우리가 걸었음)
             if k in st:
@@ -473,7 +488,8 @@ def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float
         pr = mt5.order_calc_profit(mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL, sym, float(p.volume), o, o - atr if is_buy else o + atr)
         lpu = abs(pr) / atr if pr else 0.0
         gap = (getattr(si, "trade_stops_level", 0) or 0) * si.point + 2 * si.point
-        pl = AS.plan(is_buy, o, float(p.price_current), atr, lpu, float(info.balance), c, gap)
+        other = AS.group_risk(groups.get((sym, is_buy), []))
+        pl = AS.plan(is_buy, o, float(p.price_current), atr, lpu, float(info.balance), c, gap, other)
         side = "BUY" if is_buy else "SELL"
         head = f"{sym} {side} {p.volume:g}lot"
         if pl["sl"] is None:
@@ -493,6 +509,16 @@ def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float
                     f"(거리 {pl['dist']:.{si.digits}f} = ATR {atr:.{si.digits}f} 의 {pl['dist'] / atr:.1f}배 · 닿으면 약 -{loss:,.2f} · 잔고의 {pct:.1f}%)")
             if pl["capped"]:
                 body += f"\n잔고 {c['max_pct']:g}% 한도 때문에 ATR × {c['atr_k']:g} 보다 좁혔어요."
+            if c.get("group_pct"):
+                groups.setdefault((sym, is_buy), []).append((is_buy, o, sl, lpu))
+                tot = AS.group_risk(groups[(sym, is_buy)])
+                body += (f"\n{sym} {side} 묶음 합계 위험 -{tot:,.2f} (잔고의 {tot / info.balance * 100:.1f}% · 한도 {c['group_pct']:g}%)"
+                         if info.balance > 0 else "")
+                if pl.get("over"):
+                    body += ("\n🛑 합계 위험 한도를 넘었어요 - 이미 든 포지션들의 SL 만으로 한도가 거의 찼습니다. "
+                             "더 들어가지 마세요. (SL 은 바로 털리지 않게 ATR × 0.25 에 걸었어요)")
+                elif pl.get("grouped"):
+                    body += f"\n합계 {c['group_pct']:g}% 한도 때문에 이 포지션 SL 을 좁혔어요."
             if pl["small"]:
                 body += (f"\n⚠️ 랏이 너무 커요 - SL 이 ATR 의 {pl['dist'] / atr:.1f}배밖에 안 돼서 잡음에 털리기 쉬워요. "
                          f"ATR × {c['atr_k']:g} 를 버티려면 {p.volume * pl['dist'] / (c['atr_k'] * atr):.2f}lot 이하가 맞아요.")

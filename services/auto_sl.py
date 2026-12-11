@@ -8,6 +8,11 @@
   - 이미 그 SL 거리보다 더 손실 중이면 걸지 않고 알림만 (걸면 바로 청산되므로) - 마지막 방어선은 /손절없음
   - 손실 계산은 MT5 order_calc_profit (종목 · 계좌 통화 그대로)
   - 포지션마다 한 번만 (실패하면 1분 뒤 다시, 3번까지)
+  합계 위험 (같은 종목 · 같은 방향 묶음):
+  - 다다다로 여러 번 들어가도 '그 묶음 SL 이 모두 걸리면 잃는 돈' 이 잔고의 '합계 %'(기본 5%) 를 넘지 않게
+    새 포지션의 SL 을 좁힘 (이미 SL 있는 포지션들의 위험을 먼저 빼고 남은 만큼만)
+  - 남은 한도가 너무 적어 ATR × 0.25 보다 좁아지면 그 거리에 걸고 '⚠️ 합계 위험 초과 · 더 들어가지 마세요'
+  - 본절 위로 옮긴 SL(이익 확보)은 위험 0 으로 침 → 불타기는 앞 포지션 SL 을 올리면 계속 탈 수 있음
 
 기본: 꺼짐 (켜는 사람만). 설정 settings "auto_sl" {enabled, delay_sec, atr_k, max_pct, small_k}
 텔레그램: /자동손절 (/autosl) 켜기 · 끄기 · 배수 1.5 · 최대 3 · 대기 10
@@ -19,7 +24,8 @@ from __future__ import annotations
 import json
 import os
 
-DEFAULTS = {"enabled": False, "delay_sec": 10, "atr_k": 1.5, "max_pct": 3.0, "small_k": 0.5}
+DEFAULTS = {"enabled": False, "delay_sec": 10, "atr_k": 1.5, "max_pct": 3.0, "small_k": 0.5, "group_pct": 5.0}
+FLOOR_K = 0.25               # 합계 한도로 좁혀도 이보다 좁게는 안 걸음 (ATR 배수) - 너무 좁으면 바로 털림
 RETRY_SEC = 60
 MAX_TRIES = 3
 
@@ -29,7 +35,7 @@ def cfg() -> dict:
     raw = get_settings().get("auto_sl") or {}
     out = dict(DEFAULTS)
     out["enabled"] = bool(raw.get("enabled", DEFAULTS["enabled"]))
-    for k, lo, hi in (("atr_k", 0.3, 10.0), ("max_pct", 0.2, 50.0), ("small_k", 0.0, 5.0)):
+    for k, lo, hi in (("atr_k", 0.3, 10.0), ("max_pct", 0.2, 50.0), ("small_k", 0.0, 5.0), ("group_pct", 0.0, 100.0)):
         try:
             out[k] = min(hi, max(lo, float(raw.get(k, DEFAULTS[k]))))
         except (TypeError, ValueError):
@@ -82,27 +88,48 @@ def atr14(rates) -> float | None:
     return sum(trs) / len(trs) if trs else None
 
 
+def group_risk(items: list[tuple[bool, float, float, float]]) -> float:
+    """같은 종목 · 같은 방향 포지션들의 SL 이 모두 걸리면 잃는 돈 [(매수?, 진입가, SL, 1당 손실)] - 이익 확보 SL 은 0"""
+    tot = 0.0
+    for is_buy, o, sl, lpu in items:
+        if sl:
+            tot += max(0.0, (o - sl if is_buy else sl - o) * lpu)
+    return tot
+
+
 def plan(is_buy: bool, open_price: float, now_price: float, atr: float, loss_per_unit: float,
-         balance: float, c: dict, min_gap: float = 0.0) -> dict:
+         balance: float, c: dict, min_gap: float = 0.0, other_risk: float = 0.0) -> dict:
     """SL 가격 정하기 (순수 계산 - 테스트용)
     loss_per_unit = 가격이 1 만큼 반대로 갈 때 이 포지션 손실 (계좌 통화)
-    돌려줌: {"sl": 가격|None, "dist": 거리, "capped": 3% 로 좁혔나, "small": 랏이 너무 큰가, "why": 못 거는 이유}"""
+    other_risk = 같은 종목 · 같은 방향의 다른 포지션들이 SL 에 다 걸리면 잃는 돈
+    돌려줌: {"sl": 가격|None, "dist": 거리, "capped": 3% 로 좁혔나, "small": 랏이 너무 큰가,
+             "grouped": 합계 한도로 좁혔나, "over": 합계 한도 초과, "why": 못 거는 이유}"""
     dist = c["atr_k"] * atr
-    capped = False
+    capped = grouped = over = False
     if loss_per_unit > 0 and balance > 0:
         cap = c["max_pct"] / 100 * balance / loss_per_unit
         if cap < dist:
             dist, capped = cap, True
-    small = capped and dist < c["small_k"] * atr
+        gp = c.get("group_pct", 0) or 0
+        if gp > 0:
+            room = gp / 100 * balance - other_risk          # 합계 한도에서 남은 돈
+            gcap = max(room, 0.0) / loss_per_unit
+            if gcap < dist:
+                dist, grouped = gcap, True
+                if dist < FLOOR_K * atr:                    # 너무 좁으면 바로 털리니 최소 거리에 걸고 경고
+                    dist, over = FLOOR_K * atr, True
+    small = (capped or grouped) and not over and dist < c["small_k"] * atr
     sl = open_price - dist if is_buy else open_price + dist
     # 이미 SL 너머(또는 거의 닿음)면 걸 수 없음 - 걸면 바로 청산
     if (is_buy and now_price - sl <= min_gap) or (not is_buy and sl - now_price <= min_gap):
-        return {"sl": None, "dist": dist, "capped": capped, "small": small, "why": "already_past"}
-    return {"sl": sl, "dist": dist, "capped": capped, "small": small, "why": ""}
+        return {"sl": None, "dist": dist, "capped": capped, "small": small, "grouped": grouped, "over": over, "why": "already_past"}
+    return {"sl": sl, "dist": dist, "capped": capped, "small": small, "grouped": grouped, "over": over, "why": ""}
 
 
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:
-    w = (arg or "").replace("%", " ").replace("배", " ").replace("초", " ").split()
+    # '1.5배' · '3%' · '10초' 의 단위만 떼고 읽음 ('배수' 같은 단어는 그대로)
+    w = [x.rstrip("배%초") if x[:1].isdigit() else x for x in (arg or "").split()]
+    w = [x for x in w if x]
     if w:
         try:
             if w[0] in ("켜기", "on"):
@@ -113,6 +140,8 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
                 save_cfg({"atr_k": float(w[1])})
             elif w[0] in ("최대", "max") and len(w) > 1:
                 save_cfg({"max_pct": float(w[1])})
+            elif w[0] in ("합계", "group") and len(w) > 1:
+                save_cfg({"group_pct": float(w[1])})
             elif w[0] in ("대기", "wait") and len(w) > 1:
                 save_cfg({"delay_sec": int(float(w[1]))})
         except ValueError:
@@ -123,6 +152,8 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
             f"• 거리 = 1시간봉 ATR × <b>{c['atr_k']:g}</b>\n"
             f"• 그 거리에서 손실이 잔고의 <b>{c['max_pct']:g}%</b> 를 넘으면 {c['max_pct']:g}% 가 되는 거리로 좁힘\n"
             f"• 좁힌 거리가 ATR × {c['small_k']:g} 보다 짧으면 '랏이 너무 큼' 경고\n"
-            "• 직접 건 SL 은 건드리지 않음 · 이미 그 거리보다 더 손실 중이면 걸지 않고 알림만\n\n"
-            "<i>바꾸기: /자동손절 켜기 · 끄기 · /자동손절 배수 1.5 · /자동손절 최대 3 · /자동손절 대기 10</i>")
+            + (f"• 같은 종목 · 같은 방향 묶음의 <b>합계 위험</b>(SL 이 다 걸리면 잃는 돈)이 잔고의 <b>{c['group_pct']:g}%</b> 를 넘지 않게 새 포지션 SL 을 좁힘 (다다다 대비)\n"
+               if c.get("group_pct") else "• 합계 위험 한도: 꺼짐\n")
+            + "• 직접 건 SL 은 건드리지 않음 · 이미 그 거리보다 더 손실 중이면 걸지 않고 알림만\n\n"
+            "<i>바꾸기: /자동손절 켜기 · 끄기 · /자동손절 배수 0.6 · /자동손절 최대 3 · /자동손절 합계 5 (0 = 끄기) · /자동손절 대기 10</i>")
     await live._send(client, token, cid, text)
