@@ -492,6 +492,18 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                     title, body = "⚠️ " + title, w + "\n\n" + body
         except Exception as e:
             print(f"[trade] 역방향 판단 실패: {e}")
+        try:                                  # 진입 위치 - 매물대의 어디인지 · 매물대 너머 손절이면 ATR 몇 배 (services/zones.py)
+            from services import zones
+            from services.grid import kind_of
+            if kind_of(data.magic) is None:
+                vol = sum(d.volume for _, d, _ in items)
+                avg = sum(d.price * d.volume for _, d, _ in items) / vol if vol else data.price
+                cs = next((p.get("contract_size") for p in await _symbol_positions(account_id, data.symbol) if p.get("contract_size")), None)
+                note = await asyncio.wait_for(zones.entry_note(account_id, data.symbol, data.position, avg, vol or data.volume, cs), 8)
+                if note:
+                    body = body + "\n\n" + note
+        except Exception as e:
+            print(f"[trade] 진입 위치 판단 실패: {e}")
     if "type" not in payload:                 # 알림 중요도 (services/alert_level.py) - 진입 · 청산
         payload = {**payload, "type": "trade_close" if data.entry_type == "CLOSE" else "trade_open"}
     fcm.send(title, body, json.dumps(payload), buttons=buttons)

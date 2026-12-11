@@ -17,6 +17,10 @@
   - 매물대 혼자서는 반등 · 뚫림이 반반 (방향을 알려 주지 않음). 골드는 추세 쪽일 때만 조금 차이
   - 내 거래: 매물대 · 이평 근처 진입 6,188건 +49,402 / 그 밖 20,723건 -25,633
   - 지지 바로 위: 매도 2,596건 +35,836 (승률 64%) / 매수 514건 -2,793 (38%)
+진입 위치 알림 (기본 켜짐) - 진입 알림에 '이 자리가 매물대의 어디인지 · 매물대 너머 손절이면 ATR 몇 배 · 얼마' 를 붙임
+  - 매수: 매물대 아래 1/3 = 좋은 자리 · 중간 · 위쪽 1/3 = 불리 (매도는 반대) · 매물대 밖이면 가장 가까운 매물대까지
+  - 손절 거리가 자동 손절(ATR × 배수)보다 멀면 '자동 손절이 매물대 안쪽에 걸려 먼저 털릴 수 있음'
+  - /매물대 진입알림 끄기 · 켜기
 명령: /매물대 · /매물대 골드 · /매물대 골드 60일 · /매물대 기간 30 · /매물대 알림 끄기 · 켜기
 저장: data/zones.json {"alert", "groups", "days", "sent": {key: epoch}, "near": {group: [key...]}}
 """
@@ -46,7 +50,7 @@ AM_WICK, AM_ATR = 0.4, 0.3   # 꼬리 ≥ 봉 길이 40% · ≥ ATR 0.3배
 NEWS_K = 2.0                 # 뉴스봉 · 뉴스꼬리: 봉(꼬리)이 직전 ATR 의 2배 이상 → 끝 선만
 AM_MAX = BOB_MAX = 20
 LOOP_SEC = 60
-DEFAULTS = {"alert": True, "tp_alert": True, "groups": ["nasdaq", "gold"], "days": DAYS,
+DEFAULTS = {"alert": True, "tp_alert": True, "entry_note": True, "groups": ["nasdaq", "gold"], "days": DAYS,
             "source": "server", "tv_secret": ""}
 # 알림 출처 (/매물대 알림원):
 #   server = 서버가 MT5 봉으로 직접 계산 (트뷰 지표와 같은 규칙 · 데이터 출처 차이로 몇 달러 다를 수 있음)
@@ -393,6 +397,16 @@ async def cmd(live, client, token, cid: str, args: str) -> None:
                          "3) /매물대 알림원 트뷰 (또는 둘다)\n"
                          "<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 서버 · 트뷰 · 둘다</i>")
         return
+    if a.startswith("진입알림") or a.startswith("진입 알림"):
+        w = a.replace("진입 알림", "진입알림").split()[1:] or [""]
+        if w[0] in ("켜기", "켜", "on", "끄기", "꺼", "off"):
+            st["entry_note"] = w[0] in ("켜기", "켜", "on")
+            _save(st)
+        await live._send(client, token, cid, f"📏 진입 위치 알림: <b>{'켜짐' if st.get('entry_note', True) else '꺼짐'}</b>\n"
+                                             "진입하면 그 자리가 매물대의 어디인지(끝자락 · 중간), 매물대 너머 손절이면 1시간 ATR 몇 배 · 얼마인지 "
+                                             "진입 알림에 붙여 드려요. 매수는 매물대 아래쪽, 매도는 위쪽 1/3 이 좋은 자리예요.\n"
+                                             "<i>/매물대 진입알림 끄기 · /매물대 진입알림 켜기</i>")
+        return
     if a.startswith("익절알림") or a.startswith("익절 알림"):
         w = a.replace("익절 알림", "익절알림").split()[1:] or [""]
         if w[0] in ("켜기", "켜", "on", "끄기", "꺼", "off"):
@@ -620,6 +634,91 @@ async def check_once(now: datetime | None = None) -> None:
     if changed:
         st["sent"] = {k: v for k, v in sent.items() if time.time() - v < 86400}
         _save(st)
+
+
+# ── 진입 위치 (진입 알림에 붙임) ──
+STOP_PAD = 0.1               # 매물대 너머 손절 여유 (1시간 ATR 배수)
+
+
+def _entry_zones(r: dict) -> list[tuple[str, float, float]]:
+    """진입 위치를 잴 매물대 [(이름, lo, hi)] - 박스 · 횡보 구간 · AM · BOB (뉴스 선은 뺌)"""
+    out = []
+    for b in r.get("boxes") or []:
+        out.append(("횡보 구간" if b.get("range") else "박스", b["lo"], b["hi"]))
+    for z in r.get("am") or []:
+        if not z["news"]:
+            out.append(("AM " + ("저항" if z["side"] == 1 else "지지"), z["lo"], z["hi"]))
+    for z in r.get("bob") or []:
+        if not z["news"]:
+            out.append(("상승 BOB" if z["side"] == 1 else "하락 BOB", z["lo"], z["hi"]))
+    return [z for z in out if z[2] > z[1]]
+
+
+def entry_note_text(is_buy: bool, price: float, r: dict, g: str, money_per_unit: float = 0.0,
+                    balance: float = 0.0, auto_k: float | None = None) -> str | None:
+    """진입 위치 문구 (순수 계산 - 테스트용). money_per_unit = 가격 1 움직일 때 이 진입 손익"""
+    atr = r.get("atr")
+    zs = _entry_zones(r)
+    if not atr or not zs:
+        return None
+    inside = [z for z in zs if z[1] <= price <= z[2]]
+    if inside:      # 손절 쪽 경계가 가장 가까운 매물대 (매수는 아래 경계가 가장 높은 것)
+        name, lo, hi = max(inside, key=lambda z: z[1]) if is_buy else min(inside, key=lambda z: z[2])
+        f = (price - lo) / (hi - lo)
+        f = f if is_buy else 1 - f                       # 0 = 손절 쪽 끝 · 1 = 반대쪽 끝
+        where = ("끝자락 (좋은 자리)" if f <= 1 / 3 else "중간" if f <= 2 / 3 else
+                 ("위쪽 (매수엔 불리)" if is_buy else "아래쪽 (매도엔 불리)"))
+        head = f"📏 {name} {_p(lo, g)}~{_p(hi, g)} 안 · {where} · 폭 ATR × {(hi - lo) / atr:.1f}"
+    else:           # 매물대 밖 - 손절 쪽으로 가장 가까운 매물대
+        side = [z for z in zs if z[2] < price] if is_buy else [z for z in zs if z[1] > price]
+        if not side:
+            return f"📏 매물대 밖 · {'아래' if is_buy else '위'}로 가까운 매물대 없음 (손절 기준이 없는 자리)"
+        name, lo, hi = max(side, key=lambda z: z[2]) if is_buy else min(side, key=lambda z: z[1])
+        gap = (price - hi if is_buy else lo - price) / atr
+        head = f"📏 매물대 밖 · {'아래' if is_buy else '위'} {name} {_p(lo, g)}~{_p(hi, g)} 까지 ATR × {gap:.1f}"
+    stop = lo - STOP_PAD * atr if is_buy else hi + STOP_PAD * atr
+    k = abs(price - stop) / atr
+    line = f"\n매물대 너머 손절 {_p(stop, g)} = ATR × {k:.1f}"
+    if money_per_unit > 0:
+        loss = abs(price - stop) * money_per_unit
+        line += f" · -${loss:,.2f}" + (f" (잔고 {loss / balance * 100:.1f}%)" if balance > 0 else "")
+    tips = []
+    if k > 1.0:
+        tips.append("손절이 멀어요 - 랏을 줄이거나 끝자락까지 기다리세요")
+    if auto_k and k > auto_k:
+        tips.append(f"자동 손절(ATR × {auto_k:g})은 " + ("매물대 안쪽에 걸려, 매물대가 깨지기 전에" if inside else "매물대에 닿기 전에 걸려, 매물대를 시험하기 전에")
+                    + " 털릴 수 있어요")
+    return head + line + "".join("\n• " + t for t in tips)
+
+
+async def entry_note(account_id: int, symbol: str, side: str, price: float, volume: float,
+                     contract_size: float | None = None) -> str | None:
+    """진입 알림에 붙일 위치 문구 (없으면 None) - 매물대는 1시간마다 계산해 둔 것을 씀"""
+    st = _load()
+    if not st.get("entry_note", True):
+        return None
+    from services import symbols
+    gi = symbols.group_of(symbol)
+    g = gi and gi.get("key")
+    if g not in BIN:
+        return None
+    r = await compute(account_id, g)
+    mpu = float(contract_size or gi.get("point") or 0) * float(volume or 0)   # 1랏 · 가격 1 = 계약 크기 (모르면 묶음 기본값)
+    bal = 0.0
+    try:
+        from services import equity_log
+        e = equity_log.latest(account_id)
+        bal = float(e["balance"]) if e else 0.0
+    except Exception:
+        pass
+    auto_k = None
+    try:
+        from services import auto_sl
+        c = auto_sl.cfg()
+        auto_k = c["atr_k"] if c.get("enabled") else None
+    except Exception:
+        pass
+    return entry_note_text(side.upper() == "BUY", price, r, g, mpu, bal, auto_k)
 
 
 # ── 트레이딩뷰 웹훅 (/hook/tv?token=…) ──
