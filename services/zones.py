@@ -10,6 +10,9 @@
 도착 알림 (기본 켜짐 · 🔕 조용) - 박스와 120이평만
   - 가격이 박스(위아래 0.3 ATR 여유) 안으로 들어오면, 위에서 왔으면 지지 · 아래에서 왔으면 저항. 120이평은 0.3 ATR 안
   - 같은 자리는 2시간에 한 번
+익절 자리 알림 (기본 켜짐 · 🔔 중요) - 이익 중인 포지션이 있을 때 그 이익 방향의 매물대에 닿으면
+  - 매수 이익 중 + 저항 도착, 매도 이익 중 + 지지 도착 → '💰 익절 자리 도착' (계좌 · 개수 · 랏 · 지금 이익)
+  - 이익을 본절까지 다 돌려주는 일(익절 못 하고 본절 청산)을 막으려는 것. /매물대 익절알림 끄기 · 켜기
 근거 (2025-10 ~ 2026-11 나스닥 · 골드)
   - 매물대 혼자서는 반등 · 뚫림이 반반 (방향을 알려 주지 않음). 골드는 추세 쪽일 때만 조금 차이
   - 내 거래: 매물대 · 이평 근처 진입 6,188건 +49,402 / 그 밖 20,723건 -25,633
@@ -36,8 +39,20 @@ MA_N, ATR_N = 120, 14
 NEAR = 0.3                   # 1시간 ATR 의 몇 배 안이면 '근처' · '겹침'
 TOP_PCT, MAX_ZONES = 70, 6
 REALERT_SEC = 2 * 3600
+# 트레이딩뷰 지표(web_ui/zones_box.pine)와 같은 규칙 - 서버 알림이 같은 자리에서 오게
+RANGE_K = 2.5                # 박스가 1시간 ATR 의 이 배수보다 넓으면 횡보 구간 (끝에서만 알림)
+AM_L = AM_R = 3              # AM 변곡: 왼쪽 · 오른쪽 3봉
+AM_WICK, AM_ATR = 0.4, 0.3   # 꼬리 ≥ 봉 길이 40% · ≥ ATR 0.3배
+NEWS_K = 2.0                 # 뉴스봉 · 뉴스꼬리: 봉(꼬리)이 직전 ATR 의 2배 이상 → 끝 선만
+AM_MAX = BOB_MAX = 20
 LOOP_SEC = 60
-DEFAULTS = {"alert": True, "groups": ["nasdaq", "gold"], "days": DAYS}
+DEFAULTS = {"alert": True, "tp_alert": True, "groups": ["nasdaq", "gold"], "days": DAYS,
+            "source": "server", "tv_secret": ""}
+# 알림 출처 (/매물대 알림원):
+#   server = 서버가 MT5 봉으로 직접 계산 (트뷰 지표와 같은 규칙 · 데이터 출처 차이로 몇 달러 다를 수 있음)
+#   tv     = 트레이딩뷰 지표 alert() 를 웹훅으로 받아서 (트뷰 화면과 똑같은 자리 · 유료 플랜 필요) - 서버 계산 알림은 끔
+#   both   = 둘 다
+SOURCES = {"server": "서버 계산", "tv": "트레이딩뷰 웹훅", "both": "둘 다"}
 _cache: dict = {}            # (group, days) → (계산한 시각, 결과)
 
 
@@ -131,6 +146,106 @@ def _poc(candles: list[dict], t0: int, t1: int, lo: float, hi: float, binw: floa
     return pk[0]["mid"] if pk else None
 
 
+def _atr_at(h1: list[dict], i: int, n: int = ATR_N) -> float | None:
+    """i 번째 봉까지의 ATR(n) - 단순 평균"""
+    if i < n:
+        return None
+    trs = []
+    for j in range(i - n + 1, i + 1):
+        pc = h1[j - 1].get("c")
+        trs.append(h1[j]["h"] - h1[j]["l"] if pc is None else max(h1[j]["h"], pc) - min(h1[j]["l"], pc))
+    return sum(trs) / n
+
+
+def find_am(h1: list[dict]) -> list[dict]:
+    """AM (꼬리 매물대) - 변곡 봉의 긴 꼬리. 아직 안 뚫린 것만 [{side 1=저항 · -1=지지, hi, lo, t, news}]"""
+    out = []
+    n = len(h1)
+    for i in range(AM_L, n - AM_R):
+        c = h1[i]
+        o, cl = c.get("o"), c.get("c")
+        if o is None or cl is None:
+            continue
+        rng = c["h"] - c["l"]
+        atr, atrp = _atr_at(h1, i), _atr_at(h1, i - 1)
+        if rng <= 0 or not atr:
+            continue
+        btop, bbot = max(o, cl), min(o, cl)
+        left, right = h1[i - AM_L:i], h1[i + 1:i + 1 + AM_R]
+        if all(x["h"] < c["h"] for x in left) and all(x["h"] <= c["h"] for x in right):
+            w = c["h"] - btop
+            if w >= AM_WICK * rng and w >= AM_ATR * atr:
+                out.append({"side": 1, "hi": c["h"], "lo": btop, "t": c["t"], "i": i, "news": bool(atrp and w >= NEWS_K * atrp)})
+        if all(x["l"] > c["l"] for x in left) and all(x["l"] >= c["l"] for x in right):
+            w = bbot - c["l"]
+            if w >= AM_WICK * rng and w >= AM_ATR * atr:
+                out.append({"side": -1, "hi": bbot, "lo": c["l"], "t": c["t"], "i": i, "news": bool(atrp and w >= NEWS_K * atrp)})
+    live = []
+    for z in out:                                   # 종가가 꼬리 끝을 넘으면 뚫림 (변곡 확정 뒤부터)
+        later = [x.get("c") for x in h1[z["i"] + AM_R + 1:] if x.get("c") is not None]
+        if not any((cl > z["hi"]) if z["side"] == 1 else (cl < z["lo"]) for cl in later):
+            live.append(z)
+    return live[-AM_MAX:]
+
+
+def _sd(xs: list[float]) -> float:
+    m = sum(xs) / len(xs)
+    return (sum((x - m) ** 2 for x in xs) / len(xs)) ** 0.5
+
+
+def find_bob(h1: list[dict]) -> list[dict]:
+    """BOB (돌파캔들) - 종가가 BB(20,2 · 종가) 와 BB(4,4 · 시가) 를 같이 넘은 봉. 아직 안 뚫린 것만 [{side, hi, lo, t, news}]"""
+    out = []
+    for i in range(20, len(h1)):
+        cs = [x.get("c") for x in h1[i - 19:i + 1]]
+        os_ = [x.get("o") for x in h1[i - 3:i + 1]]
+        if None in cs or None in os_:
+            continue
+        m20, s20 = sum(cs) / 20, _sd(cs)
+        m4, s4 = sum(os_) / 4, _sd(os_)
+        c = h1[i]
+        up = c["c"] > m20 + 2 * s20 and c["c"] > m4 + 4 * s4
+        dn = c["c"] < m20 - 2 * s20 and c["c"] < m4 - 4 * s4
+        if not (up or dn):
+            continue
+        atrp = _atr_at(h1, i - 1)
+        out.append({"side": 1 if up else -1, "hi": c["h"], "lo": c["l"], "t": c["t"], "i": i,
+                    "news": bool(atrp and c["h"] - c["l"] >= NEWS_K * atrp)})
+    live = []
+    for z in out:                                   # 상승 BOB 는 아래로, 하락 BOB 는 위로 종가가 넘으면 뚫림
+        later = [x.get("c") for x in h1[z["i"] + 1:] if x.get("c") is not None]
+        if not any((cl < z["lo"]) if z["side"] == 1 else (cl > z["hi"]) for cl in later):
+            live.append(z)
+    return live[-BOB_MAX:]
+
+
+def key_levels(h1: list[dict]) -> list[tuple[str, float]]:
+    """전일 고 · 저, 저번주 고 · 저, 오늘 시가 - 1시간봉을 브로커 날짜 · 주로 묶어서 [(이름, 가격)]"""
+    from datetime import timezone as _tz
+    days: dict = {}
+    weeks: dict = {}
+    for c in h1:
+        d = datetime.fromtimestamp(c["t"], _tz.utc).date()      # MT5 봉 시각 = 브로커 시간
+        w = d.isocalendar()[:2]
+        for key, store in ((d, days), (w, weeks)):
+            v = store.get(key)
+            if v is None:
+                store[key] = [c.get("o"), c["h"], c["l"]]
+            else:
+                v[1], v[2] = max(v[1], c["h"]), min(v[2], c["l"])
+    out = []
+    dk, wk = sorted(days), sorted(weeks)
+    if len(dk) >= 2:
+        _, h, l = days[dk[-2]]
+        out += [("전일고", h), ("전일저", l)]
+    if dk and days[dk[-1]][0] is not None:
+        out.append(("오늘시가", days[dk[-1]][0]))
+    if len(wk) >= 2:
+        _, h, l = weeks[wk[-2]]
+        out += [("저번주고", h), ("저번주저", l)]
+    return out
+
+
 async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool = False, days: int | None = None) -> dict:
     now = now or datetime.now(KST)
     days = days or _load()["days"]
@@ -151,10 +266,15 @@ async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool
     for b in boxes:
         b["poc"] = _poc(fine, b["t0"], b["t1"], b["lo"], b["hi"], binw)
         b["ma"] = bool(ma and atr and (b["lo"] - NEAR * atr) <= ma <= (b["hi"] + NEAR * atr))
+    for b in boxes:
+        b["range"] = bool(box_atr and b["hi"] - b["lo"] > RANGE_K * box_atr)
+    am = find_am(done)
+    bob = find_bob(done)
+    levels = key_levels(h1)
     peaks = profile(fine[:-1], binw)[:SHOW_PEAKS]
     for z in peaks:
         z["ma"] = bool(ma and atr and abs(z["mid"] - ma) <= NEAR * atr)
-    r = {"group": group, "days": days, "boxes": boxes, "zones": peaks, "ma": ma,
+    r = {"group": group, "days": days, "boxes": boxes, "zones": peaks, "ma": ma, "am": am, "bob": bob, "levels": levels,
          "trend": None if ma is None or ma_old is None else ("up" if ma > ma_old else "down"), "atr": atr, "at": now.isoformat()}
     _cache[(group, days)] = (now, r)
     return r
@@ -253,6 +373,35 @@ async def cmd(live, client, token, cid: str, args: str) -> None:
             return
         await live._send(client, token, cid, f"📊 매물대 기본 기간: <b>최근 {st['days']}거래일</b> (알림도 이 기간으로)")
         return
+    if a.startswith("알림원") or a.startswith("웹훅"):
+        w = a.split()[1:] if a.startswith("알림원") else []
+        m = {"서버": "server", "server": "server", "트뷰": "tv", "트레이딩뷰": "tv", "tv": "tv", "웹훅": "tv", "둘다": "both", "both": "both"}
+        if w and w[0] in m:
+            st["source"] = m[w[0]]
+            _save(st)
+        url = f"https://starxtrading.com/trading-api/hook/tv?token={tv_secret()}"
+        src = st.get("source", "server")
+        await live._send(client, token, cid,
+                         f"📡 매물대 알림원: <b>{SOURCES.get(src, src)}</b>\n"
+                         "• 서버 계산 = 서버가 MT5 봉으로 트뷰 지표와 같은 규칙(박스 · 횡보 구간 · AM · BOB · 전일/저번주 고저 · 오늘 시가 · 120이평)으로 계산. 데이터 출처 차이로 몇 달러 다를 수 있음\n"
+                         "• 트레이딩뷰 웹훅 = 트뷰 지표 alert() 를 그대로 받음 - 트뷰 화면과 똑같은 자리 (유료 플랜)\n"
+                         "• 둘 다 = 둘 다 받음 (같은 자리면 두 번 올 수 있음)\n\n"
+                         "<b>트뷰 웹훅 설정</b>\n"
+                         "1) 지표 설정 → 알림 → '알림 내용을 웹훅용 JSON 으로' 켜기\n"
+                         "2) 알림 만들기 → 조건: TOS 박스 · 'alert() 함수 호출만' → 알림 탭 '웹훅 URL' 에 아래 주소\n"
+                         f"<code>{html.escape(url)}</code>\n"
+                         "3) /매물대 알림원 트뷰 (또는 둘다)\n"
+                         "<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 서버 · 트뷰 · 둘다</i>")
+        return
+    if a.startswith("익절알림") or a.startswith("익절 알림"):
+        w = a.replace("익절 알림", "익절알림").split()[1:] or [""]
+        if w[0] in ("켜기", "켜", "on", "끄기", "꺼", "off"):
+            st["tp_alert"] = w[0] in ("켜기", "켜", "on")
+            _save(st)
+        await live._send(client, token, cid, f"💰 익절 자리 알림: <b>{'켜짐' if st.get('tp_alert', True) else '꺼짐'}</b>\n"
+                                             "이익 중인 매수가 저항에, 이익 중인 매도가 지지에 닿으면 알려 드려요.\n"
+                                             "<i>/매물대 익절알림 끄기 · /매물대 익절알림 켜기</i>")
+        return
     if a.startswith("알림"):
         w = a[2:].strip()
         if w in ("끄기", "꺼", "off", "켜기", "켜", "on"):
@@ -290,6 +439,61 @@ async def cmd(live, client, token, cid: str, args: str) -> None:
 
 
 # ── 도착 알림 ──
+def _alert_levels(r: dict) -> list[tuple]:
+    """알림을 볼 자리 [(key, lo, hi, kind, 정보)] - 트레이딩뷰 지표와 같은 규칙
+    박스 = 안으로 들어올 때 · 횡보 구간(넓은 박스) = 위 · 아래 끝 · AM = 꼬리 구간(뉴스꼬리는 끝 선) ·
+    BOB = 봉 구간(뉴스봉은 고점 · 저점 선) · 주요 가격선(전일 · 저번주 고저 · 오늘 시가) · 120이평"""
+    out = []
+    for b in r["boxes"]:
+        k = f"b{b['lo']:.2f}-{b['hi']:.2f}"
+        if b.get("range"):
+            out += [(k + ":top", b["hi"], b["hi"], "range_top", b), (k + ":bot", b["lo"], b["lo"], "range_bot", b)]
+        else:
+            out.append((k, b["lo"], b["hi"], "box", b))
+    for z in r.get("am") or []:
+        k = f"am{z['t']}{z['side']}"
+        if z["news"]:
+            tip = z["hi"] if z["side"] == 1 else z["lo"]
+            out.append((k, tip, tip, "am_news", z))
+        else:
+            out.append((k, z["lo"], z["hi"], "am", z))
+    for z in r.get("bob") or []:
+        k = f"bob{z['t']}"
+        if z["news"]:
+            out += [(k + ":hi", z["hi"], z["hi"], "bob_news_hi", z), (k + ":lo", z["lo"], z["lo"], "bob_news_lo", z)]
+        else:
+            out.append((k, z["lo"], z["hi"], "bob", z))
+    for name, p in r.get("levels") or []:
+        out.append((f"lv:{name}:{p:.2f}", p, p, "level", name))
+    if r.get("ma"):
+        out.append(("ma", r["ma"], r["ma"], "ma", None))
+    return out
+
+
+def _hm(ts: int) -> str:
+    return datetime.fromtimestamp(ts, KST).strftime("%m/%d %H:%M")
+
+
+def _what(kind: str, b, lo: float, hi: float, g: str) -> str:
+    if kind == "box":
+        return (f"박스 {_p(lo, g)}~{_p(hi, g)} ({_date(b['t0'])} · {b['n']}시간"
+                + (f" · 중심 {_p(b['poc'], g)}" if b.get("poc") else "") + ")" + (" · 120이평 겹침" if b.get("ma") else ""))
+    if kind in ("range_top", "range_bot"):
+        span = _date(b["t0"]) + ("" if _date(b["t0"]) == _date(b["t1"] - 1) else f"~{_date(b['t1'] - 1)}")
+        return f"횡보 구간 {'위' if kind == 'range_top' else '아래'} 끝 {_p(lo, g)} (횡보 {_p(b['lo'], g)}~{_p(b['hi'], g)} · {span} · {b['n']}시간)"
+    if kind == "am":
+        return f"AM {'저항(위꼬리)' if b['side'] == 1 else '지지(아래꼬리)'} {_p(lo, g)}~{_p(hi, g)} ({_hm(b['t'])})"
+    if kind == "am_news":
+        return f"AM 뉴스꼬리 끝 {_p(lo, g)} ({_hm(b['t'])} · 꼬리 {_p(b['lo'], g)}~{_p(b['hi'], g)})"
+    if kind == "bob":
+        return f"{'상승' if b['side'] == 1 else '하락'} BOB {_p(lo, g)}~{_p(hi, g)} ({_hm(b['t'])})"
+    if kind in ("bob_news_hi", "bob_news_lo"):
+        return f"BOB 뉴스봉 {'고점' if kind == 'bob_news_hi' else '저점'} {_p(lo, g)} ({_hm(b['t'])})"
+    if kind == "level":
+        return f"{b} {_p(lo, g)}"
+    return f"1시간 120이평 {_p(lo, g)}"
+
+
 def _notify(title: str, body: str) -> None:
     try:
         from services.fcm_service import get_fcm_service
@@ -298,9 +502,54 @@ def _notify(title: str, body: str) -> None:
         print(f"[zones] 알림 실패: {e}")
 
 
+async def _profit_positions(group: str, side: str) -> list[str]:
+    """그 매물대에서 이익을 챙길 만한 포지션 요약 줄 (계좌마다) - 저항이면 이익 중인 매수, 지지면 이익 중인 매도"""
+    from services import symbols
+    from services.oneway import _account_ids
+    from services.worker_client import worker_get
+    want = 0 if side == "저항" else 1                    # 0 = 매수, 1 = 매도
+    out = []
+    for aid in await _account_ids():
+        try:
+            rows = await asyncio.wait_for(worker_get(aid, "/positions"), 6) or []
+        except Exception:
+            continue
+        n = lots = pnl = 0.0
+        for p in rows:
+            g = symbols.group_of(p.get("symbol", ""))
+            t = str(p.get("type")).lower()
+            sd = 0 if t in ("0", "buy") or t.startswith("b") else 1
+            if g and g.get("key") == group and sd == want:
+                n += 1
+                lots += p.get("volume") or 0
+                pnl += (p.get("profit") or 0) + (p.get("swap") or 0)
+        if n and pnl > 0:
+            try:
+                from services import fx
+                won = fx.suffix(pnl)
+            except Exception:
+                won = ""
+            acc = await _acc_name(aid)
+            out.append(f"{acc} · {'매수' if want == 0 else '매도'} {int(n)}개 {lots:g}랏 · 이익 +{pnl:,.2f}{won}")
+    return out
+
+
+async def _acc_name(aid: int) -> str:
+    from db.models.account import Account
+    from db.session import AsyncSessionLocal
+    try:
+        async with AsyncSessionLocal() as db:
+            a = await db.get(Account, aid)
+        return (f"{a.label} · {a.account_number}" if getattr(a, "label", None) else str(a.account_number)) if a else str(aid)
+    except Exception:
+        return str(aid)
+
+
 async def check_once(now: datetime | None = None) -> None:
     st = _load()
-    if not st["alert"]:
+    if not st["alert"] and not st.get("tp_alert", True):
+        return
+    if st.get("source", "server") == "tv":                 # 트뷰 웹훅만 쓰면 서버 계산 알림은 끔
         return
     now = now or datetime.now(KST)
     aid = await _first_aid()
@@ -319,10 +568,9 @@ async def check_once(now: datetime | None = None) -> None:
         atr = r["atr"]
         if not atr:
             continue
-        levels = [(f"b{b['lo']:.2f}-{b['hi']:.2f}", b["lo"], b["hi"], b) for b in r["boxes"]] \
-            + ([("ma", r["ma"], r["ma"], None)] if r["ma"] else [])
+        levels = _alert_levels(r)
         near_now = []
-        for key, lo, hi, b in levels:
+        for key, lo, hi, kind, b in levels:
             if not (lo - NEAR * atr <= price <= hi + NEAR * atr):
                 continue
             near_now.append(key)
@@ -332,9 +580,7 @@ async def check_once(now: datetime | None = None) -> None:
             if lo - NEAR * atr <= prev <= hi + NEAR * atr:       # 이미 안에 있던 중 (새로 들어온 게 아님)
                 continue
             side = "지지" if prev > hi else "저항"
-            what = (f"박스 {_p(lo, g)}~{_p(hi, g)} ({_date(b['t0'])} · {b['n']}시간"
-                    + (f" · 중심 {_p(b['poc'], g)}" if b.get("poc") else "") + ")" + (" · 120이평 겹침" if b["ma"] else "")) \
-                if b else f"1시간 120이평 {_p(lo, g)}"
+            what = _what(kind, b, lo, hi, g)
             flow = {"up": "상승", "down": "하락"}.get(r["trend"])
             if not flow:
                 hint = "흐름이 분명하지 않아요."
@@ -344,9 +590,28 @@ async def check_once(now: datetime | None = None) -> None:
             else:                                               # 하락 속 지지 · 상승 속 저항 = 흐름과 반대 자리
                 hint = (f"{flow} 흐름 속 {side}{'예요' if side == '지지' else '이에요'}. 여기서 {'사는' if side == '지지' else '파는'} 건 역방향이에요. "
                         f"{'아래로 뚫리는지' if side == '지지' else '위로 뚫리는지'} 보세요.")
-            _notify(f"📍 {_label(g)} {side} 도착",
-                    f"{what} · 지금 {_p(price, g)}\n1시간 120이평 {'↗ 상승' if r['trend'] == 'up' else '↘ 하락' if r['trend'] == 'down' else '-'} · "
-                    f"1시간 ATR {atr:,.1f}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.")
+            if st["alert"]:
+                _notify(f"📍 {_label(g)} {side} 도착",
+                        f"{what} · 지금 {_p(price, g)}\n1시간 120이평 {'↗ 상승' if r['trend'] == 'up' else '↘ 하락' if r['trend'] == 'down' else '-'} · "
+                        f"1시간 ATR {atr:,.1f}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.")
+            if st.get("tp_alert", True):
+                # 이익 중인 포지션이 그 이익 방향의 매물대에 닿음 → 익절 자리 (본절까지 다 돌려주지 않게)
+                try:
+                    pos_lines = await asyncio.wait_for(_profit_positions(g, side), 20)
+                except Exception:
+                    pos_lines = []
+                if pos_lines:
+                    edge = _p(lo if side == "저항" else hi, g)
+                    try:
+                        from services.fcm_service import get_fcm_service
+                        get_fcm_service().send(
+                            f"💰 {_label(g)} 익절 자리 도착 ({side})",
+                            f"{what} · 지금 {_p(price, g)}\n" + "\n".join(pos_lines) +
+                            f"\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {'아래' if side == '저항' else '위'} 근처)으로 옮겨 "
+                            "이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
+                            '{"type":"zone_tp"}')
+                    except Exception as e:
+                        print(f"[zones] 익절 알림 실패: {e}")
             sent[k] = time.time()
             changed = True
         if near_now != near_prev.get(g, []):
@@ -355,6 +620,68 @@ async def check_once(now: datetime | None = None) -> None:
     if changed:
         st["sent"] = {k: v for k, v in sent.items() if time.time() - v < 86400}
         _save(st)
+
+
+# ── 트레이딩뷰 웹훅 (/hook/tv?token=…) ──
+_tv_recent: dict[str, float] = {}
+TV_DUP_SEC = 90
+
+
+def tv_secret(create: bool = True) -> str:
+    st = _load()
+    if not st.get("tv_secret") and create:
+        import secrets
+        st["tv_secret"] = secrets.token_urlsafe(18)
+        _save(st)
+    return st.get("tv_secret") or ""
+
+
+async def tv_hook(raw: str) -> dict:
+    """트레이딩뷰 지표(zones_box.pine, '웹훅용 JSON' 켬)의 alert() 를 받아 텔레그램으로 · 익절 자리 알림도"""
+    st = _load()
+    if st.get("source", "server") not in ("tv", "both"):
+        return {"ok": False, "why": "알림원이 '서버 계산' 이라 무시 (/매물대 알림원 트뷰)"}
+    try:
+        d = json.loads(raw)
+        if not isinstance(d, dict):
+            raise ValueError
+    except ValueError:
+        d = {"text": raw.strip()[:500]}                      # JSON 이 아니면 글자 그대로 전달
+    txt = str(d.get("text") or "").strip()
+    if not txt:
+        return {"ok": False, "why": "내용 없음"}
+    now = time.time()
+    for k in [k for k, v in _tv_recent.items() if now - v > TV_DUP_SEC]:
+        _tv_recent.pop(k, None)
+    if txt in _tv_recent:                                   # 트뷰가 같은 알림을 다시 보내는 경우
+        return {"ok": True, "dup": True}
+    _tv_recent[txt] = now
+    from services import symbols
+    g = symbols.group_of(str(d.get("sym") or "")) if d.get("sym") else None
+    group = g.get("key") if g else None
+    side = d.get("side") if d.get("side") in ("지지", "저항") else ""
+    title = f"📍 [트뷰] {_label(group) if group else str(d.get('sym') or '')} " + (f"{side} 도착" if side else "알림")
+    if st["alert"]:
+        _notify(title, txt)
+    if side and group and st.get("tp_alert", True):
+        try:
+            pos_lines = await asyncio.wait_for(_profit_positions(group, side), 20)
+        except Exception:
+            pos_lines = []
+        if pos_lines:
+            try:
+                lo, hi = float(d.get("lo") or 0), float(d.get("hi") or 0)
+            except (TypeError, ValueError):
+                lo = hi = 0.0
+            edge = _p(lo if side == "저항" else hi, group) if (lo or hi) else "그 자리"
+            from services.fcm_service import get_fcm_service
+            get_fcm_service().send(
+                f"💰 [트뷰] {_label(group)} 익절 자리 도착 ({side})",
+                txt + "\n" + "\n".join(pos_lines) +
+                f"\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {'아래' if side == '저항' else '위'} 근처)으로 옮겨 "
+                "이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
+                '{"type":"zone_tp"}')
+    return {"ok": True}
 
 
 async def loop() -> None:

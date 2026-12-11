@@ -2,6 +2,7 @@
 #
 # 폰 알림 받기 - 안드로이드 MacroDroid 가 토스 앱 알림을 그대로 보내면 토스뱅크 잔고(은행 '직접 입력' 칸)를 갱신
 #   POST /hook/bank?token=…&name=토스뱅크   본문: 알림 제목 + 내용 (그냥 글자)
+#   POST /hook/tv?token=…                    트레이딩뷰 웹훅 - 매물대 지표 alert() (services/zones.py tv_hook) · token = /매물대 웹훅 에 보이는 값
 #   token: 관리 화면 '지갑' 탭에 보이는 값 (settings "banks.hook_token") - 틀리면 403
 #   /hook/ 은 '비밀번호 로그인(public)' 방식에서도 쿠키 없이 들어오게 열어 둠 (대신 token 으로 막음)
 #
@@ -91,3 +92,14 @@ async def hook_bank(request: Request, token: str = "", name: str = "토스뱅크
     except Exception:
         pass
     return {"ok": True, "name": name, "amount": amount, "why": why, "change": None if kind == "set" else v}
+
+
+@router.post("/hook/tv")
+async def tv_webhook(request: Request, token: str = ""):
+    """트레이딩뷰 웹훅 - 매물대 지표(zones_box.pine) alert() 를 텔레그램으로 (익절 자리 알림도)"""
+    from services import zones
+    secret = zones.tv_secret(create=False)
+    if not secret or not hmac.compare_digest(token.encode(), secret.encode()):
+        raise HTTPException(403, "token 이 맞지 않습니다")
+    raw = (await request.body()).decode("utf-8", "replace")[:4000]
+    return await zones.tv_hook(raw)
