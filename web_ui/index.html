@@ -4881,11 +4881,16 @@ function lvYLoad() {
   const cand = lv.cand, ch = lv.chart, m = ch.priceScale('right').options().scaleMargins || { top: 0.2, bottom: 0.1 };
   const V = y.hi - y.lo, hi = c + y.hi - V * m.top, lo = c + y.lo + V * m.bottom;   // 위 · 아래 여백만큼 빼야 보이는 범위가 그대로
   lv.yLoading = true;
+  // 볼린저 · 이평 선은 잠깐 자동 맞춤에서 빼야 함 (볼린저 4,4 가 캔들보다 훨씬 넓어서 범위가 다시 커짐)
+  const lines = Object.values(lv.lines);
+  ch.priceScale('right').applyOptions({ autoScale: true });
+  lines.forEach((l) => l.applyOptions({ autoscaleInfoProvider: () => null }));
   cand.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: lo, maxValue: hi } }) });
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (ch !== lv.chart) return;
     ch.priceScale('right').applyOptions({ autoScale: false });            // 그 범위에 고정 (트레이딩뷰처럼)
     cand.applyOptions({ autoscaleInfoProvider: (orig) => orig() });
+    lines.forEach((l) => l.applyOptions({ autoscaleInfoProvider: (orig) => orig() }));
     lv.yLoading = false;
   }));
 }
