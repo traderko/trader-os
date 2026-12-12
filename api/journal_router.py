@@ -6,6 +6,9 @@
 #                                                   redraw=1: 저장된 그림을 지우고 다시 그림 (웹 '다시 그리기')
 #                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
 #   GET /journal/chart/{key}?tf=5m                  조작 가능한 차트(웹 Lightweight Charts)용 봉 · 거래 · 가격선 (1m · 5m · 1h)
+#   GET /journal/post?start=2026-12-07&end=2026-12-11   카페 글 틀 (services/cafe_post.py) - 제목 · 날짜별 사진 자리 · 일일 수익률
+#   GET /journal/note/{key}                         사진 밑 설명 - 아직이면 그리기 시작하고 {"pending": true} (202)
+#   GET /journal/post/analysis?start=…&end=…        <AI 분석> - 묶음 규칙 점검을 모아서 (그림을 다 그린 뒤)
 #   그린 그림은 data/journal/ 에 저장 - 다음부터 바로
 
 from datetime import date
@@ -15,7 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
-from services import journal
+from services import cafe_post, journal
 from services.account import get_account_or_default
 
 router = APIRouter(prefix="/journal", tags=["journal"])
@@ -48,3 +51,40 @@ async def chart(key: str, tf: str = "5m"):
         return await journal.chart_data(key, tf)
     except ValueError as e:
         raise HTTPException(404, str(e))
+
+
+def _range(start: str, end: str) -> tuple[date, date]:
+    try:
+        return date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise HTTPException(400, "날짜는 2026-12-07 처럼")
+
+
+@router.get("/post")
+async def post(start: str, end: str, account_number: int | None = None, db: AsyncSession = Depends(get_db)):
+    a, b = _range(start, end)
+    acc = await get_account_or_default(db, account_number) if account_number else None
+    try:
+        return await cafe_post.post(a, b, acc.id if acc else None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/post/analysis")
+async def post_analysis(start: str, end: str, account_number: int | None = None, db: AsyncSession = Depends(get_db)):
+    a, b = _range(start, end)
+    acc = await get_account_or_default(db, account_number) if account_number else None
+    try:
+        return await cafe_post.analysis(a, b, acc.id if acc else None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/note/{key}")
+async def note(key: str):
+    st = cafe_post.note(key)
+    if st.get("error"):
+        raise HTTPException(404, st["error"])
+    if st.get("pending"):
+        return JSONResponse({"pending": True}, status_code=202)
+    return st

@@ -55,9 +55,10 @@ BG, FG, GRID = "#131722", "#D1D4DC", "#2A2E39"
 UP, DN = "#26A69A", "#EF5350"
 C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#7E8FD8", "#F0A030", "#C8B040", "#29B6F6", "#7CFC00"
 C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
+C_OB_SESS = {"아시아": "#FFD54F", "유로": "#29B6F6", "미장": "#CE93D8"}   # 장마다 시가박스 색 (노랑 · 하늘 · 보라)
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 4                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 5                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -358,8 +359,9 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
         if ot < ob_from or ot > ts[-1] + tf_sec or ot + 86400 < ts[0] or h < y0 or l > y1:
             continue
         a, b = max(-0.5, xi(ot)), min(n - 0.5, xi(ot + 86400))
-        ax.add_patch(Rectangle((a, l), b - a, h - l, fill=True, fc=C_OB, alpha=0.10, ec=C_OB, ls=(0, (4, 3)), lw=1.4, zorder=1))
-        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=C_OB, fontsize=11, va="top" if h >= y1 else "bottom", zorder=7,
+        co = C_OB_SESS.get(nm, C_OB)
+        ax.add_patch(Rectangle((a, l), b - a, h - l, fill=True, fc=co, alpha=0.10, ec=co, ls=(0, (4, 3)), lw=1.4, zorder=1))
+        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=co, fontsize=11, va="top" if h >= y1 else "bottom", zorder=7,
                 clip_on=True)
     # AM · BOB · 매물대 · 횡보 (테두리 + 오른쪽 이름표 - 겹치면 앞의 것 우선)
     if z:
@@ -561,8 +563,8 @@ async def _acc_name(aid: int) -> str:
         return str(aid)
 
 
-async def build_session(aid: int, group: str, sess: list[dict]) -> tuple[bytes, str]:
-    """묶음 하나 → (그림 PNG, 메시지)"""
+async def build_session(aid: int, group: str, sess: list[dict], out: dict | None = None) -> tuple[bytes, str]:
+    """묶음 하나 → (그림 PNG, 메시지) · out 을 주면 규칙 점검 요약을 채움 (카페 글 - services/cafe_post.py)"""
     from services import grid, zones, symbols
     t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
     d0 = datetime.fromtimestamp(t0, KST)
@@ -594,6 +596,11 @@ async def build_session(aid: int, group: str, sess: list[dict]) -> tuple[bytes, 
     msg = (f"📒 매매일지 · {name} · {lab} {d0:%m/%d %H:%M}~{datetime.fromtimestamp(t1, KST):%H:%M}\n"
            + "\n".join("· " + s for s in rv["lines"])
            + (f"\n👍 {rv['good']}" if rv.get("good") else "") + (f"\n✋ {rv['bad']}" if rv.get("bad") else ""))
+    if out is not None:
+        out.update({k: rv.get(k) for k in ("lines", "good", "bad", "unit", "bal", "pnl", "dd", "flips", "revenge", "spots", "maxx")})
+        out.update({"group": group, "t0": t0, "t1": t1, "n": len(sess),
+                    "rows": [{"side": r["side"], "vol": r["vol"], "pnl": round(r["pnl"], 2), "x": round(r.get("x") or 0, 2),
+                              "over": bool(r.get("over"))} for r in rs]})
     return png, msg
 
 
@@ -655,13 +662,21 @@ async def _find(key: str) -> tuple[int, str, list[dict]]:
 
 async def _make(key: str) -> None:
     a, g, s = await _find(key)
-    png, msg = await build_session(a, g, s)
+    info: dict = {}
+    png, msg = await build_session(a, g, s, info)
     path = _png_path(key)
     with open(path + ".tmp", "wb") as fp:
         fp.write(png)
     os.replace(path + ".tmp", path)
     with open(os.path.join(_png_dir(), key + ".txt"), "w", encoding="utf-8") as fp:
         fp.write(msg)
+    with open(info_path(key), "w", encoding="utf-8") as fp:
+        json.dump(info, fp, ensure_ascii=False)
+
+
+def info_path(key: str) -> str:
+    """묶음 규칙 점검 요약 (JSON) - 카페 글 설명 · 분석에 씀"""
+    return os.path.join(_png_dir(), key + ".json")
 
 
 # ── 조작 가능한 차트 (웹 - Lightweight Charts) 용 데이터 ──
@@ -712,7 +727,28 @@ async def chart_data(key: str, tf: str) -> dict:
         o = c.get("o") if c.get("o") is not None else (prev if prev is not None else c["c"])
         candles.append({"time": int(c["t"]), "open": o, "high": c["h"], "low": c["l"], "close": c["c"]})
         prev = c["c"]
-    res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1,
+    boxes = []
+    try:
+        z = await asyncio.wait_for(zones.compute(aid, g, datetime.fromtimestamp(t0, KST), cache=False), 90)
+    except Exception as e:
+        print(f"[journal] 차트 매물대 실패 (빼고 보냄): {e}")
+        z = None
+    if z:
+        for b in z.get("boxes") or []:
+            boxes.append({"t0": int(b["t0"]), "lo": b["lo"], "hi": b["hi"], "kind": "range" if b.get("range") else "box",
+                          "label": "횡보" if b.get("range") else "매물대"})
+        for k, zs in (("am", z.get("am") or []), ("bob", z.get("bob") or [])):
+            for q in zs:
+                up = q["side"] == 1
+                kind = ("am_r" if up else "am_s") if k == "am" else ("bob_u" if up else "bob_d")
+                nm = ("AM 저항" if up else "AM 지지") if k == "am" else ("BOB ▲" if up else "BOB ▼")
+                boxes.append({"t0": int(q["t"]), "lo": q["lo"], "hi": q["hi"], "kind": kind, "news": bool(q.get("news")),
+                              "label": nm + (" 뉴스" if q.get("news") else "") + " " + datetime.fromtimestamp(q["t"], KST).strftime("%m/%d %H시")})
+    c1h_all = await grid._candles(aid, g, "mt5", "1h", datetime.fromtimestamp(t0 - before - 86400, KST), datetime.fromtimestamp(end, KST))
+    for nm, ot, h, l in opening_boxes(c1h_all, (t0 - 86400) if tf == "1h" else (t0 - before), end):   # 1시간봉은 그날 것만
+        boxes.append({"t0": int(ot), "t1": int(ot + 86400), "lo": l, "hi": h, "kind": "ob", "color": C_OB_SESS.get(nm, C_OB),
+                      "label": f"{nm} 시가박스"})
+    res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1, "boxes": boxes,
            "t0": int(t0), "t1": int(t1), "candles": candles, "trades": out_rows,
            "levels": [{"name": n, "price": p} for n, p in lv],
            "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid)}
@@ -730,7 +766,7 @@ def png_status(key: str, redraw: bool = False) -> dict:
     path = _png_path(key)
     if redraw and not (_jobs.get(key) and not _jobs[key].done()):
         _jobs.pop(key, None)
-        for p in (path, os.path.join(_png_dir(), key + ".txt")):
+        for p in (path, os.path.join(_png_dir(), key + ".txt"), info_path(key)):
             try:
                 os.remove(p)
             except FileNotFoundError:

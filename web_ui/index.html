@@ -172,6 +172,15 @@
   .jrnav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
   .jrnav input { font-size: 16px; padding: 6px 8px; }
   .jrcard { margin: 0 0 18px; }
+  /* 카페 글 (일지 탭 ✍) */
+  .cpact { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; }
+  .cpact .btn { font-size: 16px; }
+  .cpp { position: relative; border: 1px solid var(--line, #2A2E39); border-radius: 10px; padding: 10px 12px 10px 44px; margin: 0 0 8px; }
+  .cpp.next { border-color: var(--accent, #2962FF); box-shadow: 0 0 0 2px var(--accent-weak, rgba(41,98,255,.25)); }
+  .cpp.done { opacity: .6; }
+  .cpp .no { position: absolute; left: 10px; top: 10px; font-weight: 700; font-size: 15px; color: var(--muted); }
+  .cpp pre { white-space: pre-wrap; word-break: break-word; margin: 0 0 6px; font: inherit; font-size: 16px; line-height: 1.55; }
+  .cpp img { max-width: 100%; max-height: 420px; border-radius: 8px; display: block; background: #131722; min-height: 80px; margin: 0 0 6px; }
   .jrcard h3 { font-size: 16px; margin: 0 0 6px; }
   .jrcard img { width: 100%; border-radius: 8px; display: block; background: #131722; min-height: 120px; cursor: zoom-in; }
   /* 조작 가능한 차트 (일지 그림을 누르면) */
@@ -184,6 +193,16 @@
   #jvChart { flex: 1; min-height: 0; position: relative; }
   #jvInfo { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #2A2E39; font-size: 14px; line-height: 1.55; max-height: 30vh; overflow: auto; }
   #jvInfo .u { color: #26C281; } #jvInfo .d { color: #F23645; } #jvInfo .m { color: #8A8F9C; }
+  #jvInfo { max-height: 36vh; }
+  .jvseg { display: flex; gap: 6px; margin-bottom: 6px; }
+  .jvseg button { font: inherit; font-size: 13px; padding: 3px 10px; border-radius: 6px; border: 1px solid #2A2E39; background: #1E222D; color: #D1D4DC; cursor: pointer; }
+  .jvseg button.on { background: #2962FF; border-color: #2962FF; color: #fff; }
+  .jvtb { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .jvtb th, .jvtb td { padding: 4px 6px; border-bottom: 1px solid #2A2E39; text-align: right; white-space: nowrap; }
+  .jvtb th { color: #8A8F9C; font-weight: 500; }
+  .jvtb td:first-child, .jvtb th:first-child, .jvtb td:nth-child(2), .jvtb th:nth-child(2) { text-align: left; }
+  .jvtb tr[data-n] { cursor: pointer; } .jvtb tr[data-n]:hover, .jvtb tr.sel { background: #1E2433; }
+  .jvtbw { overflow-x: auto; }
   .updated { font-size: 11.5px; color: var(--muted); text-align: right; margin: -4px 2px 8px; }
 
   /* 대화상자 */
@@ -877,6 +896,25 @@
     <button class="btn small ghost" id="jrNext">▶</button>
     <button class="btn small ghost" id="jrToday">오늘</button>
     <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림">🔄 전부 다시 그리기</button>
+    <button class="btn small" id="jrPost" title="기간을 정해 네이버 카페에 올릴 글 (날짜별 사진 · 설명 · 일일 수익률 · 분석)">✍ 카페 글</button>
+  </div>
+  <div id="cp" hidden>
+    <div class="jrnav">
+      <b style="font-size:17px">✍ 카페 글</b>
+      <input type="date" id="cpFrom"> ~ <input type="date" id="cpTo">
+      <button class="btn small ghost" id="cpPrevW">지난 주</button>
+      <button class="btn small ghost" id="cpWeek">이번 주</button>
+      <button class="btn small" id="cpMake">만들기</button>
+      <button class="btn small ghost" id="cpClose">✕ 닫기</button>
+    </div>
+    <div class="cpact">
+      <button class="btn" id="cpNext" title="누를 때마다 다음 조각(글 → 사진 → 글 …)을 복사 - 카페 글쓰기에서 Ctrl+V">📋 다음 조각 복사</button>
+      <button class="btn small ghost" id="cpAll" title="사진까지 한 번에 - 카페 편집기가 사진을 못 받으면 '다음 조각 복사'로">📋 전체 한 번에 (사진 포함)</button>
+      <button class="btn small ghost" id="cpText">📝 글자만 복사</button>
+      <button class="btn small ghost" id="cpSave">⬇ 사진 전부 저장</button>
+    </div>
+    <p class="hint2" id="cpMsg">기간을 고르고 '만들기'</p>
+    <div id="cpBody"></div>
   </div>
   <p class="hint2">거래 묶음마다 5분 · 1시간 차트 + 거래 표 + 규칙 점검 (한국 07:00 기준 하루 · 처음 여는 그림은 10~30초). 텔레그램 <code>/일지</code> 와 같은 그림</p>
   <div id="jrBody"><div class="empty">불러오는 중…</div></div>
@@ -4421,6 +4459,7 @@ async function loadJournal() {
   let d; try { d = await api('/journal?' + q); } catch (e) { $('jrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   if (tok !== jrToken) return;
   jrDay = d.day; jrToday = d.today; $('jrDay').value = d.day; $('jrNext').disabled = d.day >= d.today;
+  if (ss.get('cpOpen', false) && !cp.started) cpShow();
   if (!d.sessions.length) { $('jrBody').innerHTML = '<div class="empty">이 날 청산한 거래가 없어요</div>'; return; }
   const t = (x) => new Date(x * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
   $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · <span style="color:${s.pnl >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${s.pnl >= 0 ? '+' : ''}${s.pnl.toFixed(2)}$</span></h3>`
@@ -4472,16 +4511,81 @@ function jvBb(cs, n, mult, k) {
   return [up, dn];
 }
 const jvFmtT = (t) => new Date(t * 1000).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
-function jvSummary() {
-  const d = jv.data; if (!d) return;
-  $('jvInfo').innerHTML = d.lines.map((x) => '· ' + esc(x)).join('<br>')
-    + (d.good ? `<br><span class="u">잘한 것: ${esc(d.good)}</span>` : '') + (d.bad ? `<br><span class="d">고칠 것: ${esc(d.bad)}</span>` : '')
-    + '<br><span class="m">봉을 누르면 그 봉의 거래 · 두 손가락(휠)로 확대 · 끌어서 이동</span>';
+// 박스 (매물대 · 횡보 · AM · BOB · 시가박스) - Lightweight Charts 시리즈 프리미티브로 캔들 뒤에 그림
+const JV_BOX = { box: ['#7E8FD8', 0.20, 'solid'], range: ['#F0A030', 0.05, 'dash'], am_r: ['#FF5252', 0.20, 'solid'], am_s: ['#26C281', 0.20, 'solid'],
+                 bob_u: ['#00E676', 0.20, 'solid'], bob_d: ['#FF4081', 0.20, 'solid'], ob: ['#29B6F6', 0.10, 'dash'] };
+function jvRgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+class JvBoxes {
+  constructor(boxes, times) { this.boxes = boxes; this.times = times; this._v = [{ zOrder: () => 'bottom', renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
+  attached(p) { this.chart = p.chart; this.series = p.series; }
+  detached() {}
+  updateAllViews() {}
+  paneViews() { return this._v; }
+  snap(t) { const ts = this.times; let lo = 0, hi = ts.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ts[m] < t) lo = m + 1; else hi = m; } return lo < ts.length ? ts[lo] : null; }
+  draw(target) {
+    if (!this.chart || !this.series) return;
+    const ts = this.chart.timeScale();
+    target.useBitmapCoordinateSpace((sc) => {
+      const c = sc.context, pr = sc.horizontalPixelRatio, vr = sc.verticalPixelRatio, W = sc.bitmapSize.width;
+      const used = [];
+      c.font = `${Math.round(12 * pr)}px sans-serif`; c.textBaseline = 'middle';
+      for (const b of this.boxes) {
+        const [col0, alpha, dash] = JV_BOX[b.kind] || JV_BOX.box, col = b.color || col0;
+        const st = this.snap(b.t0), en = b.t1 ? this.snap(b.t1) : null;
+        let x1 = st == null ? null : ts.timeToCoordinate(st); if (x1 == null) x1 = st == null ? W / pr : 0;
+        let x2 = en == null ? W / pr : ts.timeToCoordinate(en); if (x2 == null) x2 = W / pr;
+        const y1 = this.series.priceToCoordinate(b.hi), y2 = this.series.priceToCoordinate(b.lo);
+        if (y1 == null || y2 == null || x2 <= x1) continue;
+        const X = Math.max(0, x1 * pr), Y = Math.min(y1, y2) * vr, w = Math.min(W, x2 * pr) - X, h = Math.max(1, Math.abs(y2 - y1) * vr);
+        c.fillStyle = jvRgba(col, b.news ? alpha / 3 : alpha); c.fillRect(X, Y, w, h);
+        c.strokeStyle = jvRgba(col, 0.9); c.lineWidth = Math.max(1, pr); c.setLineDash(dash === 'dash' || b.news ? [5 * pr, 4 * pr] : []);
+        c.strokeRect(X, Y, w, h); c.setLineDash([]);
+        const yl = b.kind === 'ob' ? Y + 8 * vr : Y + h / 2;          // 이름표: 시가박스는 왼쪽 위 · 나머지는 오른쪽 가운데
+        if (used.some((u) => Math.abs(u - yl) < 14 * vr)) continue; used.push(yl);
+        const tw = c.measureText(b.label).width, tx = b.kind === 'ob' ? X + 4 * pr : Math.min(W, x2 * pr) - tw - 8 * pr;
+        c.fillStyle = 'rgba(19,23,34,.75)'; c.fillRect(tx - 3 * pr, yl - 8 * vr, tw + 6 * pr, 16 * vr);
+        c.fillStyle = col; c.fillText(b.label, tx, yl);
+      }
+    });
+  }
 }
+// 아래 칸: [거래내역] 표 (줄을 누르면 차트가 그 거래로 이동) · [규칙 점검]
+let jvPane = store.get('jvPane', 'trades');
+function jvSeg() {
+  return `<div class="jvseg"><button data-p="trades" class="${jvPane === 'trades' ? 'on' : ''}">거래내역 ${jv.data ? jv.data.trades.length : ''}</button>`
+    + `<button data-p="rules" class="${jvPane === 'rules' ? 'on' : ''}">규칙 점검</button></div>`;
+}
+function jvSummary(sel) {
+  const d = jv.data; if (!d) return;
+  if (jvPane === 'rules') {
+    $('jvInfo').innerHTML = jvSeg() + d.lines.map((x) => '· ' + esc(x)).join('<br>')
+      + (d.good ? `<br><span class="u">잘한 것: ${esc(d.good)}</span>` : '') + (d.bad ? `<br><span class="d">고칠 것: ${esc(d.bad)}</span>` : '')
+      + '<br><span class="m">봉을 누르면 그 봉의 거래 · 두 손가락(휠)로 확대 · 끌어서 이동</span>';
+    return;
+  }
+  const f = (v) => v.toFixed(d.digits), hm = (t) => new Date(t * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
+  const sel_ = new Set(sel || []);
+  $('jvInfo').innerHTML = jvSeg() + '<div class="jvtbw"><table class="jvtb"><tr><th>#</th><th>진입 → 청산</th><th>방향 · 랏</th><th>진입가</th><th>청산가</th><th>손익 $</th><th>pt</th><th>최대 이익</th><th>최대 손실</th><th>1% 대비</th></tr>'
+    + d.trades.map((r) => `<tr data-n="${r.n}" class="${sel_.has(r.n) ? 'sel' : ''}"><td>#${r.n}</td><td>${hm(r.open)} → ${hm(r.close)}</td>`
+      + `<td class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</td><td>${f(r.po)}</td><td>${f(r.pc)}</td>`
+      + `<td class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}</td><td class="${r.pt >= 0 ? 'u' : 'd'}">${r.pt >= 0 ? '+' : ''}${r.pt}</td>`
+      + `<td class="u">+${r.fav}</td><td class="d">-${r.adv}</td><td class="${r.over ? 'd' : ''}">${r.x ? r.x + '배' : '-'}</td></tr>`).join('')
+    + `</table></div><span class="m">줄을 누르면 차트가 그 거래로 이동 · 합계 ${d.trades.reduce((a, r) => a + r.pnl, 0) >= 0 ? '+' : ''}${d.trades.reduce((a, r) => a + r.pnl, 0).toFixed(2)}$</span>`;
+  if (sel_.size) { const tr = $('jvInfo').querySelector('tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
+}
+$('jvInfo').addEventListener('click', (e) => {
+  const b = e.target.closest('.jvseg button'); if (b) { jvPane = b.dataset.p; store.set('jvPane', jvPane); return jvSummary(); }
+  const tr = e.target.closest('tr[data-n]'); if (!tr || !jv.data || !jv.chart) return;
+  const r = jv.data.trades.find((x) => x.n === Number(tr.dataset.n)); if (!r) return;
+  const sec = { '1m': 60, '5m': 300, '1h': 3600 }[jv.data.tf], bt = (t) => Math.floor(t / sec) * sec + KST_SEC, span = Math.max(sec * 20, bt(r.close) - bt(r.open));
+  try { jv.chart.timeScale().setVisibleRange({ from: bt(r.open) - span, to: bt(r.close) + span }); } catch {}
+  jvSummary([r.n]);
+});
 function jvTradeInfo(ts) {
   const d = jv.data, sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf];
   const hit = d.trades.filter((r) => Math.floor(r.open / sec) * sec + KST_SEC === ts || Math.floor(r.close / sec) * sec + KST_SEC === ts);
   if (!hit.length) return jvSummary();
+  if (jvPane === 'trades') return jvSummary(hit.map((r) => r.n));      // 표에서 그 거래 줄을 표시
   const f = (v) => v.toFixed(d.digits);
   $('jvInfo').innerHTML = hit.map((r) => `<b>#${r.n}</b> <span class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</span> · `
     + `${jvFmtT(r.open)} ${f(r.po)} → ${jvFmtT(r.close)} ${f(r.pc)} · <span class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}$ (${r.pt >= 0 ? '+' : ''}${r.pt}pt)</span>`
@@ -4515,6 +4619,11 @@ async function jvLoad() {
   const cand = ch.addCandlestickSeries({ upColor: '#00FF00', downColor: '#F23645', wickUpColor: '#00FF00', wickDownColor: '#F23645', borderVisible: false,
     priceFormat: { type: 'price', precision: d.digits, minMove: 1 / 10 ** d.digits } });
   cand.setData(cs);
+  if (d.boxes && d.boxes.length && cand.attachPrimitive) {
+    const order = { am_r: 0, am_s: 0, bob_u: 1, bob_d: 1, box: 2, range: 3, ob: 4 };     // 이름표가 겹치면 앞의 것 우선
+    const bx = d.boxes.map((b) => ({ ...b, t0: b.t0 + KST_SEC, t1: b.t1 ? b.t1 + KST_SEC : null })).sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
+    cand.attachPrimitive(new JvBoxes(bx, cs.map((c) => c.time)));
+  }
   d.levels.forEach((l) => cand.createPriceLine({ price: l.price, color: '#C8B040', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: l.name }));
   const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf], bt = (t) => Math.floor(t / sec) * sec + KST_SEC;
   const mk = [];
@@ -4566,6 +4675,132 @@ $('jrAll').onclick = async () => {
     await jrImg(img, c.querySelector('.jrre').dataset.key, tok, true);
   }
   btn.disabled = false; btn.textContent = '🔄 전부 다시 그리기';
+};
+// ── 카페 글 (api/journal_router.py /journal/post · services/cafe_post.py) ──
+//   글 → 사진 → 글 … 조각으로 나눠, '다음 조각 복사'를 누를 때마다 하나씩 클립보드에 (카페 글쓰기에서 Ctrl+V)
+let cp = { tok: 0, pieces: [], i: 0, notes: {}, ana: null, started: false, q: null };
+const cpYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function cpWeekOf(ymd, back) {
+  const d = new Date((ymd || cpYmd(new Date())) + 'T00:00:00');
+  const mon = new Date(d); mon.setDate(d.getDate() - ((d.getDay() + 6) % 7) - (back ? 7 : 0));
+  const fri = new Date(mon); fri.setDate(mon.getDate() + 4);
+  $('cpFrom').value = cpYmd(mon); $('cpTo').value = cpYmd(fri);
+}
+function cpShow() {
+  cp.started = true; ss.set('cpOpen', true);
+  $('cp').hidden = false; $('jrBody').hidden = true;
+  const f = ss.get('cpFrom', null), t = ss.get('cpTo', null);
+  if (f && t) { $('cpFrom').value = f; $('cpTo').value = t; } else cpWeekOf(jrDay || jrToday);
+  cpMake();
+}
+function cpHide() { cp.tok++; ss.set('cpOpen', null); $('cp').hidden = true; $('jrBody').hidden = false; }
+function cpText(p) {
+  return p.parts.map((b) => b.t === 'text' ? b.s : b.t === 'note' ? (cp.notes[b.key] ?? '(설명 준비 중…)') : (cp.ana ?? '(분석 준비 중 - 사진을 다 그린 뒤)')).join('\n\n');
+}
+function cpReady(p) { return p.k === 'img' ? !!p.blob : p.parts.every((b) => b.t === 'text' || (b.t === 'note' ? cp.notes[b.key] != null : cp.ana != null)); }
+function cpPaint() {
+  cp.pieces.forEach((p, n) => {
+    const el = $('cpBody').children[n]; if (!el) return;
+    el.classList.toggle('next', n === cp.i); el.classList.toggle('done', n < cp.i);
+    if (p.k === 'text') el.querySelector('pre').textContent = cpText(p);
+  });
+  const left = cp.pieces.length - cp.i;
+  $('cpNext').textContent = left > 0 ? `📋 다음 조각 복사 (${cp.i + 1}/${cp.pieces.length} · ${cp.pieces[cp.i].k === 'img' ? '사진' : '글'})` : '✅ 끝 - 처음부터 다시 하려면 1번 조각 📋';
+}
+async function cpCopy(n) {
+  const p = cp.pieces[n]; if (!p) return;
+  if (!cpReady(p)) return toast(p.k === 'img' ? '이 사진은 아직 그리는 중이에요' : '이 글은 아직 준비 중이에요 (사진 설명 · 분석)');
+  try {
+    if (p.k === 'img') await navigator.clipboard.write([new ClipboardItem({ 'image/png': p.blob })]);
+    else await navigator.clipboard.writeText(cpText(p));
+  } catch (err) { return toast('복사가 안 돼요 (' + err.message + ')', true); }
+  cp.i = n + 1; cpPaint();
+  toast(`${n + 1}번 ${p.k === 'img' ? '사진' : '글'} 복사 - 카페 글쓰기에서 Ctrl+V`);
+  const nx = $('cpBody').children[cp.i]; if (nx) nx.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+async function cpWait(url, tok) {
+  for (let i = 0; i < 100 && tok === cp.tok; i++) {
+    const r = await fetch(BASE + url, { cache: 'no-store' });
+    if (r.status === 200) return r;
+    if (r.status !== 202) throw new Error((await r.json().catch(() => ({}))).detail || ('HTTP ' + r.status));
+    await new Promise((ok) => setTimeout(ok, 3000));
+  }
+  return null;
+}
+async function cpMake() {
+  const tok = ++cp.tok, f = $('cpFrom').value, t = $('cpTo').value;
+  if (!f || !t) return;
+  ss.set('cpFrom', f); ss.set('cpTo', t);
+  const q = new URLSearchParams({ start: f, end: t }); if (acc) q.set('account_number', acc.account_number);
+  cp.q = q; cp.pieces = []; cp.i = 0; cp.notes = {}; cp.ana = null;
+  $('cpBody').innerHTML = ''; $('cpMsg').textContent = '글 틀을 만드는 중…'; $('cpNext').textContent = '📋 다음 조각 복사';
+  let d; try { d = await api('/journal/post?' + q); } catch (e) { if (tok === cp.tok) $('cpMsg').textContent = e.message; return; }
+  if (tok !== cp.tok) return;
+  let cur = null;
+  for (const b of d.blocks) {
+    if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: b.name, blob: null }); cur = null; }
+    else { if (!cur) { cur = { k: 'text', parts: [] }; cp.pieces.push(cur); } cur.parts.push(b); }
+  }
+  $('cpBody').innerHTML = cp.pieces.map((p, n) => `<div class="cpp" data-n="${n}"><span class="no">${n + 1}</span>`
+    + (p.k === 'img' ? `<img alt=""><p class="hint2">그리는 중…</p>` : '<pre></pre>')
+    + `<button class="btn small ghost cpc">📋 ${p.k === 'img' ? '사진' : '글'} 복사</button></div>`).join('');
+  cpPaint();
+  const imgs = cp.pieces.filter((p) => p.k === 'img');
+  let n = 0;
+  for (const p of imgs) {
+    if (tok !== cp.tok) return;
+    $('cpMsg').textContent = `사진 ${++n}/${imgs.length} 준비 중… (처음 그리는 그림은 하나에 10~30초 · 이미 된 조각부터 복사해도 돼요)`;
+    const el = $('cpBody').children[cp.pieces.indexOf(p)];
+    try {
+      const rn = await cpWait('/journal/note/' + p.key, tok); if (!rn) return;
+      cp.notes[p.key] = (await rn.json()).text;
+      const ri = await cpWait('/journal/png/' + p.key, tok); if (!ri) return;
+      p.blob = await ri.blob();
+      el.querySelector('img').src = URL.createObjectURL(p.blob); el.querySelector('.hint2').hidden = true;
+    } catch (e) { cp.notes[p.key] = cp.notes[p.key] ?? '(설명 없음)'; el.querySelector('.hint2').textContent = '그림 실패: ' + e.message; }
+    cpPaint();
+  }
+  $('cpMsg').textContent = '분석 만드는 중…';
+  try { cp.ana = (await api('/journal/post/analysis?' + q)).text; } catch (e) { cp.ana = '(분석 실패: ' + e.message + ')'; }
+  if (tok !== cp.tok) return;
+  cpPaint();
+  $('cpMsg').textContent = `다 됐어요 - 조각 ${cp.pieces.length}개 (사진 ${imgs.length}장). '다음 조각 복사' → 카페에서 Ctrl+V 를 반복하세요`;
+}
+function cpBlobUrl(b) { return new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); }); }
+$('jrPost').onclick = () => cp.started && !$('cp').hidden ? cpHide() : cpShow();
+$('cpClose').onclick = cpHide;
+$('cpMake').onclick = cpMake;
+$('cpWeek').onclick = () => { cpWeekOf(jrToday); cpMake(); };
+$('cpPrevW').onclick = () => { cpWeekOf($('cpFrom').value || jrToday, true); cpMake(); };
+$('cpNext').onclick = () => cp.i < cp.pieces.length ? cpCopy(cp.i) : toast('끝까지 복사했어요');
+$('cpBody').addEventListener('click', (e) => {
+  const el = e.target.closest('.cpp'); if (!el) return;
+  if (e.target.closest('.cpc')) return cpCopy(+el.dataset.n);
+  if (e.target.tagName === 'IMG' && e.target.src) window.open(e.target.src, '_blank');
+});
+$('cpText').onclick = async () => {
+  if (!cp.pieces.length) return;
+  let k = 0; const txt = cp.pieces.map((p) => p.k === 'img' ? `[사진 ${++k}]` : cpText(p)).join('\n\n');
+  try { await navigator.clipboard.writeText(txt); toast('글자만 복사했어요 (사진 자리는 [사진 n])'); } catch (err) { toast('복사가 안 돼요 (' + err.message + ')', true); }
+};
+$('cpAll').onclick = async () => {
+  if (!cp.pieces.length || !cp.pieces.every(cpReady)) return toast('아직 준비 중인 조각이 있어요');
+  let html = '', txt = [];
+  for (const p of cp.pieces) {
+    if (p.k === 'img') { html += `<p><img src="${await cpBlobUrl(p.blob)}"></p>`; txt.push('[사진]'); continue; }
+    const t = cpText(p); txt.push(t);
+    html += t.split('\n').map((l) => `<p>${l ? esc(l) : '<br>'}</p>`).join('');
+  }
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([txt.join('\n\n')], { type: 'text/plain' }) })]);
+    toast('전체를 복사했어요 - 카페에서 Ctrl+V (사진이 안 들어가면 \'다음 조각 복사\'로)');
+  } catch (err) { toast('복사가 안 돼요 (' + err.message + ')', true); }
+};
+$('cpSave').onclick = async () => {
+  const ps = cp.pieces.filter((p) => p.k === 'img' && p.blob);
+  if (!ps.length) return toast('저장할 사진이 아직 없어요');
+  for (const p of ps) { const a = document.createElement('a'); a.href = URL.createObjectURL(p.blob); a.download = p.name; a.click(); await new Promise((ok) => setTimeout(ok, 400)); }
+  toast(`사진 ${ps.length}장 저장 (번호 순서대로 이름)`);
 };
 $('jrPrev').onclick = () => jrShift(-1);
 $('jrNext').onclick = () => jrShift(1);
