@@ -182,10 +182,12 @@
   .lvrisk b { font-size: 1.1em; }
   .lvwrap { position: relative; }
   .lvwrap.withsub .lvchart { height: 46vh; min-height: 260px; }
+  .lvwrap.withsub2 .lvchart { height: 40vh; min-height: 240px; }
+  .lvwrap.withsub2 ~ .lvsubw .lvsub { height: 21vh; min-height: 140px; }
   .lvsubw { position: relative; margin-top: 4px; }
   .lvsubw[hidden] { display: none; }
   .lvsub { height: 28vh; min-height: 170px; border-radius: 10px; overflow: hidden; background: #131722; }
-  .lvtbl { position: absolute; top: 6px; right: 84px; z-index: 1; pointer-events: none; display: grid; grid-template-columns: auto auto; gap: 0 14px;
+  .lvtbl { position: absolute; top: 6px; right: 84px; z-index: 1; pointer-events: none; display: grid; grid-template-columns: auto; gap: 0;
            text-align: center; color: #fff; font-size: 1.05em; font-variant-numeric: tabular-nums; }
   .lvtbl b { font-weight: 600; }
   .lvload { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px;
@@ -782,13 +784,14 @@
   <div class="lvtop">
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
-    <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기"><button data-v="sub">RSI · DI</button></div>
+    <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
   <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div></div>
-  <div class="lvsubw" id="lvSubW" hidden><div class="lvsub" id="lvSub"></div><div class="lvtbl" id="lvTbl"></div></div>
+  <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div><div class="lvtbl" id="lvTbl_rsi"></div></div>
+  <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div><div class="lvtbl" id="lvTbl_di"></div></div>
   <div class="lvbar">
     <button class="btn lvbuy" id="lvBuy">▲ 매수</button>
     <button class="btn lvsell" id="lvSell">▼ 매도</button>
@@ -4819,30 +4822,33 @@ function lvSegs() {
   document.querySelectorAll('#lvTf button').forEach((b) => b.classList.toggle('on', b.dataset.v === lv.tf));
   document.getElementById('tab-lv').style.setProperty('--lvfs', (lv.fs + 1) + 'px');
 }
-// ── 아래 RSI · DI 차트 (사용자 트레이딩뷰 'Perfect RSI + DI(Scaling) Setup V1' 그대로) ──
-//   RSI 14 (70 · 50 · 30, 30~70 보라 배경, 70 위 빨강 · 30 아래 초록 그라데이션)
-//   DI = 100 × (종가 − SMA14) / SMA14, 그림은 × 20 (±1 → ±20 실선, ±0.5 → ±10 점선, 0 중심) · 0 이상 초록 / 아래 빨강
-//   DI 볼린저 (스케일된 DI 로 20, 2) · 오른쪽 위 표: RSI · DI(스케일 전)
-//   위 캔들 차트와 따로 떨어진 차트 - 좌우 스크롤 · 줌 · 십자선을 같이 움직임
+// ── 아래 RSI · DI 차트 (사용자 트레이딩뷰 'Perfect RSI + DI(Scaling) Setup V1' 계산 · 색 그대로) ──
+//   RSI 차트: RSI 14 (70 · 50 · 30, 30~70 보라 배경, 70 위 빨강 · 30 아래 초록 그라데이션)
+//   DI 차트:  DI = 100 × (종가 − SMA14) / SMA14, 그림은 × 20 (±1 → ±20 실선, ±0.5 → ±10 점선, 0 중심) · 0 이상 초록 / 아래 빨강 · DI 볼린저 20, 2
+//   각각 따로 떨어진 차트 (버튼도 따로) - 위 캔들 차트와 좌우 스크롤 · 줌 · 십자선을 같이 움직임
 const LVS = { rsiLen: 14, diLen: 14, mult: 20, ob: 70, os: 30, mid: 50, diOb: 1, diOs: -1, diBull: 0.5, diBear: -0.5, bbLen: 20, bbMult: 2,
               rsi: '#7E57C2', plus: '#00E676', minus: '#F23645', gray: '#787B86', gray50: 'rgba(120,123,134,.5)', bg: 'rgba(156,39,176,.10)' };
-function lvSubOn() { return !!store.get('lvSub', false); }
-class LvOscBg {     // 배경 · 과매수 / 과매도 그라데이션 · 기준선 (선들 뒤에)
-  constructor() { this.d = null; this._v = [{ zOrder: () => 'bottom', renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
+function lvSubsOn() {
+  const v = store.get('lvSubs', null);
+  if (v && typeof v === 'object') return v;
+  const old = !!store.get('lvSub', false);           // 예전 'RSI · DI' 한 버튼
+  return { rsi: old, di: old };
+}
+class LvOscBg {     // 배경 · 과매수 / 과매도 그라데이션 · 기준선 (선들 뒤에) - kind: 'rsi' | 'di'
+  constructor(kind) { this.kind = kind; this.pts = null; this._v = [{ zOrder: () => 'bottom', renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
   attached(p) { this.chart = p.chart; this.series = p.series; this.req = p.requestUpdate; }
   paneViews() { return this._v; }
   updateAllViews() {}
-  set(d) { this.d = d; if (this.req) this.req(); }
+  set(pts) { this.pts = pts; if (this.req) this.req(); }
   draw(target) {
-    if (!this.d || !this.series) return;
-    const ts = this.chart.timeScale(), S = this.series, d = this.d;
+    if (!this.pts || !this.series) return;
+    const ts = this.chart.timeScale(), S = this.series, pts = this.pts, m = LVS.mult;
     target.useBitmapCoordinateSpace((sc) => {
       const c = sc.context, pr = sc.horizontalPixelRatio, vr = sc.verticalPixelRatio, W = sc.bitmapSize.width;
       const Y = (v) => { const y = S.priceToCoordinate(v); return y == null ? null : y * vr; };
       const band = (a, b) => { const y1 = Y(a), y2 = Y(b); if (y1 == null || y2 == null) return; c.fillStyle = LVS.bg; c.fillRect(0, Math.min(y1, y2), W, Math.abs(y2 - y1)); };
-      band(LVS.ob, LVS.os); band(LVS.diOb * LVS.mult, LVS.diOs * LVS.mult);
       // 기준선 넘어간 부분만 칠함 (fill(plot1, plot2, top_value, bottom_value, top_color, bottom_color))
-      const area = (pts, base, above, topV, botV, topC, botC) => {
+      const area = (base, above, topV, botV, topC, botC) => {
         const yb = Y(base), yt = Y(topV), yo = Y(botV); if (yb == null || yt == null || yo == null) return;
         const g = c.createLinearGradient(0, yt, 0, yo); g.addColorStop(0, topC); g.addColorStop(1, botC);
         c.fillStyle = g; c.beginPath(); let x0 = null, xl = null;
@@ -4854,76 +4860,102 @@ class LvOscBg {     // 배경 · 과매수 / 과매도 그라데이션 · 기준
         }
         if (x0 != null) { c.lineTo(xl * pr, yb); c.closePath(); c.fill(); }
       };
-      const m = LVS.mult;
-      area(d.rsi, LVS.ob, true, 100, LVS.ob, 'rgba(100,0,0,.10)', LVS.minus);
-      area(d.rsi, LVS.os, false, LVS.os, 0, LVS.plus, 'rgba(0,100,0,.10)');
-      area(d.di, LVS.diOb * m, true, 2 * m, LVS.diOb * m, 'rgba(100,0,0,.10)', LVS.minus);
-      area(d.di, LVS.diOs * m, false, LVS.diOs * m, -2 * m, LVS.plus, 'rgba(0,100,0,.10)');
       // hline (트레이딩뷰 기본은 점선)
       const hl = (v, col, dash) => { const y = Y(v); if (y == null) return; c.strokeStyle = col; c.lineWidth = Math.max(1, pr); c.setLineDash(dash ? [4 * pr, 4 * pr] : []); c.beginPath(); c.moveTo(0, Math.round(y) + 0.5); c.lineTo(W, Math.round(y) + 0.5); c.stroke(); };
-      hl(LVS.ob, LVS.gray, true); hl(LVS.mid, LVS.gray50, true); hl(LVS.os, LVS.gray, true);
-      hl(LVS.diOb * m, LVS.gray, false); hl(LVS.diBull * m, LVS.gray, true); hl(0, LVS.gray50, true); hl(LVS.diBear * m, LVS.gray, true); hl(LVS.diOs * m, LVS.gray, false);
+      if (this.kind === 'rsi') {
+        band(LVS.ob, LVS.os);
+        area(LVS.ob, true, 100, LVS.ob, 'rgba(100,0,0,.10)', LVS.minus);
+        area(LVS.os, false, LVS.os, 0, LVS.plus, 'rgba(0,100,0,.10)');
+        hl(LVS.ob, LVS.gray, true); hl(LVS.mid, LVS.gray50, true); hl(LVS.os, LVS.gray, true);
+      } else {
+        band(LVS.diOb * m, LVS.diOs * m);
+        area(LVS.diOb * m, true, 2 * m, LVS.diOb * m, 'rgba(100,0,0,.10)', LVS.minus);
+        area(LVS.diOs * m, false, LVS.diOs * m, -2 * m, LVS.plus, 'rgba(0,100,0,.10)');
+        hl(LVS.diOb * m, LVS.gray, false); hl(LVS.diBull * m, LVS.gray, true); hl(0, LVS.gray50, true); hl(LVS.diBear * m, LVS.gray, true); hl(LVS.diOs * m, LVS.gray, false);
+      }
       c.setLineDash([]);
     });
   }
 }
+function lvSubKill() {
+  for (const k of Object.keys(lv.subs || {})) { const x = lv.subs[k]; if (x.ro) x.ro.disconnect(); x.chart.remove(); }
+  lv.subs = {};
+}
 function lvSubBuild() {
-  if (lv.sub) { lv.sub.remove(); lv.sub = null; }
-  if (lv.subRo) lv.subRo.disconnect();
-  const on = lvSubOn() && !!lv.chart;
-  $('lvSubW').hidden = !on; document.querySelector('.lvwrap').classList.toggle('withsub', on);
-  document.querySelectorAll('#lvInd button').forEach((b) => b.classList.toggle('on', lvSubOn()));
-  if (!on) return;
-  const el = $('lvSub'), LW = window.LightweightCharts, a = lv.chart;
-  const b = LW.createChart(el, {
-    width: el.clientWidth, height: el.clientHeight,
-    layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: lv.fs },
-    grid: { vertLines: { color: '#1F2430' }, horzLines: { visible: false } },
-    rightPriceScale: { borderColor: '#2A2E39', minimumWidth: 76, scaleMargins: { top: 0.06, bottom: 0.06 } },
-    timeScale: { borderColor: '#2A2E39', timeVisible: LV_SEC[lv.tf] < 86400, secondsVisible: false, rightOffset: 8 },
-    crosshair: { mode: LW.CrosshairMode.Normal }, handleScale: { axisPressedMouseMove: { time: true, price: false } },
-    localization: { priceFormatter: (p) => p.toFixed(2) },
-  });
-  a.applyOptions({ rightPriceScale: { minimumWidth: 76 } });          // 두 차트 가격 축 폭을 맞춰야 봉 위치가 같음
-  const line = (o) => b.addLineSeries({ priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o });
-  lv.subS = { ws: line({ visible: false }), bbU: line({ color: '#FFFFFF', lineWidth: 1 }), bbL: line({ color: '#FFFFFF', lineWidth: 1 }),
-              bbM: line({ color: 'rgba(255,255,255,.25)', lineWidth: 1 }), rsi: line({ color: LVS.rsi, lineWidth: 1, lastValueVisible: true }),
-              di: line({ lineWidth: 2 }) };
-  lv.subBg = new LvOscBg(); lv.subS.rsi.attachPrimitive(lv.subBg);      // 숨긴 시리즈에 붙이면 안 그려짐
-  lv.sub = b;
-  // 좌우 스크롤 · 줌 · 십자선 같이
-  let busy = false;
-  const sync = (src, dst) => src.timeScale().subscribeVisibleLogicalRangeChange((r) => {
-    if (busy || !r || lv.sub !== b) return; busy = true; try { dst.timeScale().setVisibleLogicalRange(r); } finally { busy = false; } });
-  sync(a, b); sync(b, a);
-  let cbusy = false;
-  a.subscribeCrosshairMove((p) => {
-    if (cbusy || lv.sub !== b) return; cbusy = true;
-    try { const v = p && p.time != null ? lv.subVal && lv.subVal.get(p.time) : null; if (v != null) b.setCrosshairPosition(v, p.time, lv.subS.rsi); else b.clearCrosshairPosition(); } finally { cbusy = false; }
-  });
-  b.subscribeCrosshairMove((p) => {
-    if (cbusy || lv.sub !== b) return; cbusy = true;
-    try { const c = p && p.time != null ? lv.cs.find((x) => x.time === p.time) : null; if (c) a.setCrosshairPosition(c.close, p.time, lv.cand); else a.clearCrosshairPosition(); } finally { cbusy = false; }
-  });
-  lv.subRo = new ResizeObserver(() => b.applyOptions({ width: el.clientWidth, height: el.clientHeight })); lv.subRo.observe(el);
+  lvSubKill();
+  const on = lvSubsOn(), keys = lv.chart ? ['rsi', 'di'].filter((k) => on[k]) : [];
+  document.querySelectorAll('#lvInd button').forEach((b) => b.classList.toggle('on', !!on[b.dataset.v]));
+  const w = document.querySelector('.lvwrap');
+  w.classList.toggle('withsub', keys.length === 1); w.classList.toggle('withsub2', keys.length === 2);
+  ['rsi', 'di'].forEach((k) => { $('lvSubW_' + k).hidden = !keys.includes(k); });
+  if (!keys.length) return;
+  const LW = window.LightweightCharts, a = lv.chart;
+  a.applyOptions({ rightPriceScale: { minimumWidth: 76 } });          // 차트끼리 가격 축 폭을 맞춰야 봉 위치가 같음
+  for (const k of keys) {
+    const el = $('lvSub_' + k);
+    const b = LW.createChart(el, {
+      width: el.clientWidth, height: el.clientHeight,
+      layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: lv.fs },
+      grid: { vertLines: { color: '#1F2430' }, horzLines: { visible: false } },
+      rightPriceScale: { borderColor: '#2A2E39', minimumWidth: 76, scaleMargins: { top: 0.08, bottom: 0.08 } },
+      timeScale: { borderColor: '#2A2E39', timeVisible: LV_SEC[lv.tf] < 86400, secondsVisible: false, rightOffset: 8 },
+      crosshair: { mode: LW.CrosshairMode.Normal },
+      localization: { priceFormatter: (p) => p.toFixed(2) },
+    });
+    const line = (o) => b.addLineSeries({ priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o });
+    const S = { ws: line({ visible: false }) };          // 봉 자리를 위 차트와 똑같이 (지표가 늦게 시작해도 칸이 안 밀리게)
+    if (k === 'rsi') S.main = line({ color: LVS.rsi, lineWidth: 1, lastValueVisible: true });
+    else { S.bbU = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbL = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbM = line({ color: 'rgba(255,255,255,.25)', lineWidth: 1 }); S.main = line({ lineWidth: 2 }); }
+    const bg = new LvOscBg(k); S.main.attachPrimitive(bg);    // 숨긴 시리즈에 붙이면 안 그려짐
+    const ro = new ResizeObserver(() => b.applyOptions({ width: el.clientWidth, height: el.clientHeight })); ro.observe(el);
+    lv.subs[k] = { chart: b, S, bg, ro, val: new Map() };
+  }
+  // 좌우 스크롤 · 줌 · 십자선: 어느 차트에서 움직여도 나머지가 따라감
+  const all = () => [a, ...Object.values(lv.subs).map((x) => x.chart)];
+  let busy = false, cbusy = false;
+  const gen = lv.subGen = (lv.subGen || 0) + 1;
+  for (const ch of all()) {
+    ch.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+      if (busy || !r || gen !== lv.subGen) return; busy = true;
+      try { for (const o of all()) if (o !== ch) o.timeScale().setVisibleLogicalRange(r); } finally { busy = false; }
+    });
+    ch.subscribeCrosshairMove((p) => {
+      if (cbusy || gen !== lv.subGen) return; cbusy = true;
+      try {
+        const t = p && p.time != null ? p.time : null;
+        for (const o of all()) {
+          if (o === ch) continue;
+          if (o === a) { const c = t != null ? lv.cs.find((x) => x.time === t) : null; if (c) a.setCrosshairPosition(c.close, t, lv.cand); else a.clearCrosshairPosition(); continue; }
+          const x = Object.values(lv.subs).find((y) => y.chart === o), v = t != null && x ? x.val.get(t) : null;
+          if (v != null) o.setCrosshairPosition(v, t, x.S.main); else o.clearCrosshairPosition();
+        }
+      } finally { cbusy = false; }
+    });
+  }
   lvSubData();
-  const r = a.timeScale().getVisibleLogicalRange(); if (r) b.timeScale().setVisibleLogicalRange(r);
+  const r = a.timeScale().getVisibleLogicalRange(); if (r) for (const x of Object.values(lv.subs)) x.chart.timeScale().setVisibleLogicalRange(r);
 }
 function lvSubData() {
-  if (!lv.sub || !lv.subS) return;
-  const cs = lv.cs, S = lv.subS, m = LVS.mult;
-  const rsi = tvRsi(cs, LVS.rsiLen);
-  const sma = jvSma(cs, LVS.diLen, 'close'), at = new Map(cs.map((c) => [c.time, c.close]));
-  const diRaw = sma.map((x) => ({ time: x.time, value: 100 * (at.get(x.time) - x.value) / x.value }));
-  const di = diRaw.map((x) => ({ time: x.time, value: x.value * m, color: x.value * m >= 0 ? LVS.plus : LVS.minus }));
-  const diC = di.map((x) => ({ time: x.time, close: x.value }));
-  const [bbU, bbL] = jvBb(diC, LVS.bbLen, LVS.bbMult, 'close'), bbM = jvSma(diC, LVS.bbLen, 'close');
-  S.ws.setData(cs.map((c) => ({ time: c.time })));           // 봉 자리를 위 차트와 똑같이 (지표가 늦게 시작해도 칸이 안 밀리게)
-  S.rsi.setData(rsi); S.di.setData(di); S.bbU.setData(bbU); S.bbL.setData(bbL); S.bbM.setData(bbM);
-  lv.subBg.set({ rsi, di });
-  lv.subVal = new Map(rsi.map((x) => [x.time, x.value]));
-  const f = (v) => v == null ? '-' : v.toFixed(2);
-  $('lvTbl').innerHTML = `<b>RSI</b><b>DI</b><span>${f(rsi.length ? rsi[rsi.length - 1].value : null)}</span><span>${f(diRaw.length ? diRaw[diRaw.length - 1].value : null)}</span>`;
+  const subs = lv.subs || {}; if (!Object.keys(subs).length) return;
+  const cs = lv.cs, f = (v) => v == null ? '-' : v.toFixed(2), last = (a) => a.length ? a[a.length - 1].value : null;
+  const ws = cs.map((c) => ({ time: c.time }));
+  if (subs.rsi) {
+    const { S, bg } = subs.rsi, rsi = tvRsi(cs, LVS.rsiLen);
+    S.ws.setData(ws); S.main.setData(rsi); bg.set(rsi);
+    subs.rsi.val = new Map(rsi.map((x) => [x.time, x.value]));
+    $('lvTbl_rsi').innerHTML = `<b>RSI</b><span>${f(last(rsi))}</span>`;
+  }
+  if (subs.di) {
+    const { S, bg } = subs.di, m = LVS.mult;
+    const sma = jvSma(cs, LVS.diLen, 'close'), at = new Map(cs.map((c) => [c.time, c.close]));
+    const raw = sma.map((x) => ({ time: x.time, value: 100 * (at.get(x.time) - x.value) / x.value }));
+    const di = raw.map((x) => ({ time: x.time, value: x.value * m, color: x.value * m >= 0 ? LVS.plus : LVS.minus }));
+    const diC = di.map((x) => ({ time: x.time, close: x.value }));
+    const [bbU, bbL] = jvBb(diC, LVS.bbLen, LVS.bbMult, 'close'), bbM = jvSma(diC, LVS.bbLen, 'close');
+    S.ws.setData(ws); S.main.setData(di); S.bbU.setData(bbU); S.bbL.setData(bbL); S.bbM.setData(bbM); bg.set(di);
+    subs.di.val = new Map(di.map((x) => [x.time, x.value]));
+    $('lvTbl_di').innerHTML = `<b>DI</b><span>${f(last(raw))}</span>`;
+  }
 }
 function lvIndicators() {
   lvSubData();
@@ -4940,7 +4972,7 @@ async function lvEnter() {
   if (lv.chart && lv.key === key) { lvTick(); lvBoxes(); return; }
   lvYSave();
   lv.key = key; clearTimeout(lv.timer);
-  if (lv.sub) { lv.sub.remove(); lv.sub = null; lv.subS = null; }
+  lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
   lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0;
   lvLoading(true);
@@ -5259,9 +5291,9 @@ $('lvSyms').onclick = (e) => { const b = e.target.closest('button[data-v]'); if 
 $('lvTf').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.tf) return; lv.tf = b.dataset.v; store.set('lvTf', lv.tf); lvEnter(); };
 $('lvFs').onclick = (e) => { const b = e.target.closest('button[data-d]'); if (!b) return; lv.fs = Math.max(11, Math.min(24, lv.fs + Number(b.dataset.d) * 2)); store.set('lvFs', lv.fs); lvEnter(); };
 $('lvInd').onclick = (e) => {
-  if (!e.target.closest('button[data-v]')) return;
-  store.set('lvSub', !lvSubOn());
-  if (lv.chart) lvSubBuild(); else document.querySelectorAll('#lvInd button').forEach((b) => b.classList.toggle('on', lvSubOn()));
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  const on = lvSubsOn(); on[b.dataset.v] = !on[b.dataset.v]; store.set('lvSubs', on);
+  if (lv.chart) lvSubBuild(); else document.querySelectorAll('#lvInd button').forEach((x) => x.classList.toggle('on', !!on[x.dataset.v]));
 };
 $('lvNow').onclick = () => {
   if (!lv.chart) return;
