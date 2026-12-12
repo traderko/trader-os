@@ -253,11 +253,21 @@
   .evday .ev.past { opacity: .5; }
   .evday .lk { margin-top: 6px; color: var(--warn, #c77700); font-size: 12px; }
   @media (min-width: 900px) {
-    nav.tabs { position: static; border: 0; background: transparent; padding: 0; gap: 2px; }
-    nav.tabs button { flex: none; flex-direction: row; gap: 6px; padding: 8px 12px; font-size: 13.5px; border-radius: 8px; }
+    /* 머리글 안에서 자리가 모자라면 탭 줄만 옆으로 밀어서 봄 (테마 버튼과 겹치지 않게) */
+    nav.tabs { position: static; border: 0; background: transparent; padding: 0; gap: 2px;
+               min-width: 0; flex: 0 1 auto; overflow-x: auto; scrollbar-width: none; }
+    nav.tabs::-webkit-scrollbar { display: none; }
+    header > * { flex-shrink: 0; }
+    header > nav.tabs { flex-shrink: 1; }
+    header > select#acc { flex-shrink: 1; min-width: 110px; }
+    nav.tabs button { flex: none; flex-direction: row; gap: 6px; padding: 8px 12px; font-size: 13.5px; border-radius: 8px; white-space: nowrap; }
     nav.tabs button .i { font-size: 15px; }
     nav.tabs button.on { background: var(--accent-weak); }
     body { padding-bottom: 0; }
+  }
+  @media (min-width: 900px) and (max-width: 1400px) {
+    nav.tabs button { gap: 4px; padding: 7px 8px; font-size: 12.5px; }
+    nav.tabs button .i { font-size: 14px; }
   }
   .tab { display: none; } .tab.on { display: block; }
 
