@@ -771,7 +771,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
-    <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금)으로">⇥ 지금</button>
+    <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌으로">⇥ 지금</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
   <div class="lvchart" id="lvChart"></div>
@@ -4830,7 +4830,20 @@ async function lvTick(first) {
     const cs = d.candles.map((c) => ({ ...c, time: c.time + KST_SEC }));
     if (first || !lv.cs.length) {
       lv.cs = cs; lv.times.length = 0; cs.forEach((c) => lv.times.push(c.time)); lv.cand.setData(cs);
-      const n = cs.length; if (n) lv.chart.timeScale().setVisibleLogicalRange({ from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
+      const n = cs.length;
+      if (n) {
+        // 종목 · 봉 간격마다 마지막으로 보던 위치 · 줌 (맨 오른쪽 봉 기준) - 없으면 최근 150 / 120 봉
+        const v = store.get('lvView.' + lv.sym + '.' + lv.tf, null), last = n - 1;
+        lv.chart.timeScale().setVisibleLogicalRange(v && isFinite(v.a) && isFinite(v.b) && v.b > v.a
+          ? { from: last + v.a, to: last + v.b } : { from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
+        const vk = 'lvView.' + lv.sym + '.' + lv.tf, ch = lv.chart;
+        let vt = 0;
+        ch.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+          if (!r || ch !== lv.chart) return;
+          clearTimeout(vt);
+          vt = setTimeout(() => { const L = lv.cs.length - 1; if (L > 0) store.set(vk, { a: +(r.from - L).toFixed(2), b: +(r.to - L).toFixed(2) }); }, 300);
+        });
+      }
     } else {
       for (const c of cs) {
         const L = lv.cs[lv.cs.length - 1];
@@ -5046,7 +5059,11 @@ $('lvGo').onclick = async () => {
 $('lvSyms').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.sym) return; lv.sym = b.dataset.v; store.set('lvSym', lv.sym); $('lvOrder').hidden = true; lvEnter(); };
 $('lvTf').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.tf) return; lv.tf = b.dataset.v; store.set('lvTf', lv.tf); lvEnter(); };
 $('lvFs').onclick = (e) => { const b = e.target.closest('button[data-d]'); if (!b) return; lv.fs = Math.max(11, Math.min(24, lv.fs + Number(b.dataset.d) * 2)); store.set('lvFs', lv.fs); lvEnter(); };
-$('lvNow').onclick = () => { if (lv.chart) lv.chart.timeScale().scrollToRealTime(); };
+$('lvNow').onclick = () => {
+  if (!lv.chart) return;
+  const n = lv.cs.length;    // 지금 · 기본 줌으로 (기억한 위치도 이걸로)
+  lv.chart.timeScale().setVisibleLogicalRange({ from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
+};
 
 // ── 카페 글 (api/journal_router.py /journal/post · services/cafe_post.py) ──
 //   글 → 사진 → 글 … 조각으로 나눠, '다음 조각 복사'를 누를 때마다 하나씩 클립보드에 (카페 글쓰기에서 Ctrl+V)
