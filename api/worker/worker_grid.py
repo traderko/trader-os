@@ -6,6 +6,8 @@
 #   POST /grid/place   {symbol, side, ktr, lots[], stop_dist, sl?, magic, comment}  sl 이 있으면 그 손절가 그대로
 #   GET  /grid/list    진행 중인 구간매매 (magic 71700000~71799999) - 포지션·대기 주문 묶어서
 #   POST /grid/close   {magic, pending_only} 대기 주문 취소 (+ 포지션 청산)
+#   POST /grid/market  {symbol, side, lot, sl?}  랏만 넣고 바로 시장가 (웹 ⚡ 실시간 차트) - magic 0 = 직접 거래와 같게 (자동손절 · 비중 알림 그대로)
+#   POST /grid/close-tickets {tickets:[…]}  포지션 시장가 청산 (체결 방식을 브로커에 맞게)
 
 import asyncio
 import time
@@ -307,5 +309,79 @@ async def addon_sl(request: Request, body: dict):
         if r is None or r.retcode != mt5.TRADE_RETCODE_DONE:
             raise HTTPException(400, f"SL 바꾸기 실패: {getattr(r, 'retcode', '?')} {getattr(r, 'comment', '')}")
         return {"ok": True, "sl": sl}
+
+    return await asyncio.to_thread(run)
+
+
+@router.post("/market")
+async def market(request: Request, body: dict):
+    state = _state(request)
+    mt5 = state.mt5
+
+    def run():
+        name = _resolve_symbol(mt5, body.get("symbol") or "")
+        if not name:
+            raise HTTPException(404, f"종목을 찾지 못했습니다: {body.get('symbol')}")
+        mt5.symbol_select(name, True)
+        info, tick = mt5.symbol_info(name), mt5.symbol_info_tick(name)
+        if info is None or tick is None or not tick.bid:
+            raise HTTPException(502, f"{name} 시세를 받지 못했습니다 (장이 닫혔을 수 있습니다).")
+        buy = str(body.get("side", "")).lower().startswith("b")
+        try:
+            lot = float(body.get("lot") or 0)
+        except (TypeError, ValueError):
+            lot = 0
+        if lot <= 0:
+            raise HTTPException(400, "랏을 넣으세요.")
+        lot = _norm_lot(lot, info)
+        d = info.digits
+        entry = tick.ask if buy else tick.bid
+        sl = 0.0
+        if body.get("sl"):
+            sl = round(float(body["sl"]), d)
+            if (sl >= entry) if buy else (sl <= entry):
+                raise HTTPException(400, f"손절가 {sl:.{d}f} 가 지금 가격 {entry:.{d}f} 의 {'아래' if buy else '위'}가 아닙니다.")
+            min_dist = max(info.spread, info.trade_stops_level) * info.point
+            if abs(entry - sl) <= min_dist:
+                raise HTTPException(400, f"손절이 너무 가깝습니다 (스프레드 · 브로커 최소 거리 {min_dist:.{d}f}).")
+        res = mt5.order_send({
+            "action": mt5.TRADE_ACTION_DEAL, "symbol": name, "volume": lot,
+            "type": mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL, "price": entry, "sl": sl, "tp": 0.0,
+            "deviation": 30, "magic": 0, "comment": "TraderOS chart", "type_time": mt5.ORDER_TIME_GTC,
+            "type_filling": _filling(mt5, info)})
+        if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+            raise HTTPException(400, f"시장가 주문 실패: {getattr(res, 'retcode', '?')} {getattr(res, 'comment', mt5.last_error())}")
+        return {"symbol": name, "side": "buy" if buy else "sell", "lot": lot, "fill": getattr(res, "price", 0) or entry,
+                "sl": sl or None, "ticket": res.order, "digits": d}
+
+    return await asyncio.to_thread(run)
+
+
+@router.post("/close-tickets")
+async def close_tickets(request: Request, body: dict):
+    state = _state(request)
+    mt5 = state.mt5
+    tickets = [int(t) for t in body.get("tickets") or []][:50]
+
+    def run():
+        closed, failed = [], []
+        for t in tickets:
+            ps = mt5.positions_get(ticket=t)
+            if not ps:
+                failed.append({"ticket": t, "error": "포지션 없음 (이미 닫혔을 수 있음)"})
+                continue
+            p = ps[0]
+            info, tick = mt5.symbol_info(p.symbol), mt5.symbol_info_tick(p.symbol)
+            r = mt5.order_send({
+                "action": mt5.TRADE_ACTION_DEAL, "position": p.ticket, "symbol": p.symbol, "volume": p.volume,
+                "type": mt5.ORDER_TYPE_SELL if p.type == 0 else mt5.ORDER_TYPE_BUY,
+                "price": tick.bid if p.type == 0 else tick.ask, "deviation": 30, "magic": p.magic,
+                "comment": "TraderOS close", "type_filling": _filling(mt5, info)})
+            if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE:
+                closed.append(t)
+            else:
+                failed.append({"ticket": t, "error": f"{getattr(r, 'retcode', '?')} {getattr(r, 'comment', '')}"})
+            time.sleep(0.05)
+        return {"closed": closed, "failed": failed}
 
     return await asyncio.to_thread(run)

@@ -4,6 +4,7 @@
 #   GET  /live/{계좌번호}?group=nasdaq&tf=1m&since=0   봉 (since 를 주면 그 뒤 것만) + 이 종목 포지션 + 비중 · 묶음 손실
 #   GET  /live/{계좌번호}/boxes?group=nasdaq&tf=1m     매물대 · 횡보 · AM · BOB · 시가박스 · 주요 가격선 (지금 기준, 몇 분마다)
 #   POST /live/{계좌번호}/close {tickets:[…]}           포지션 청산 (차트 아래 [청산] · [전부 청산])
+#   POST /live/{계좌번호}/market {group, side, lot, sl?} 랏만 넣고 바로 시장가 (거래 잠금이면 거절)
 #   진입은 구간매매와 같은 길 (/accounts/{계좌번호}/grid/plan · /grid/execute - 거래 잠금 확인 · 손절 필수)
 #
 #   1% = 한 칸(골드 10 · 나스닥 100 · 오일 1 포인트) 밀리면 잔고 1% (services/size_rule.py)
@@ -35,7 +36,8 @@ async def _acc(db, account_number: int):
 
 
 def _err(e: Exception) -> str:
-    return str(getattr(e, "detail", None) or e)
+    from services.grid import _detail
+    return _detail(e)            # 워커 오류 {"detail": …} 이면 그 문장만
 
 
 async def _rates(aid: int, group: str, tf: str, start: float, end: float) -> list[dict]:
@@ -148,11 +150,30 @@ async def close(account_number: int, body: dict, db: AsyncSession = Depends(get_
     tickets = [int(t) for t in body.get("tickets") or []][:50]
     if not tickets:
         raise HTTPException(400, "청산할 포지션이 없어요")
-    done, failed = [], []
-    for t in tickets:
-        try:
-            await worker_post(acc.id, f"/positions/{t}/close", {}, timeout=15.0)
-            done.append(t)
-        except Exception as e:
-            failed.append({"ticket": t, "error": _err(e)})
-    return {"closed": done, "failed": failed}
+    try:
+        return await worker_post(acc.id, "/grid/close-tickets", {"tickets": tickets}, timeout=30.0)
+    except Exception as e:
+        raise HTTPException(502, f"청산 실패: {_err(e)}")
+
+
+@router.post("/{account_number}/market")
+async def market(account_number: int, body: dict, db: AsyncSession = Depends(get_db)):
+    from services.worker_client import worker_post
+    acc = await _acc(db, account_number)
+    if acc.lock_enabled:
+        from services import trade_lock_service as lock_svc
+        st = await lock_svc.get_lock_state(db, acc.id)
+        if st.get("locked"):
+            raise HTTPException(423, "거래가 잠겨 있어요. 잠금을 먼저 풀고 다시 하세요.")
+    side = "buy" if str(body.get("side", "")).lower().startswith("b") else "sell"
+    try:
+        lot = float(body.get("lot") or 0)
+        sl = float(body["sl"]) if body.get("sl") else None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "랏 · 손절가는 숫자로")
+    if lot <= 0:
+        raise HTTPException(400, "랏을 넣으세요")
+    try:
+        return await worker_post(acc.id, "/grid/market", {"symbol": body.get("group"), "side": side, "lot": lot, "sl": sl}, timeout=20.0)
+    except Exception as e:
+        raise HTTPException(400, _err(e))

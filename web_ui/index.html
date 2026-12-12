@@ -190,6 +190,10 @@
   .lvpos td:first-child, .lvpos th:first-child { text-align: left; }
   #lvOrder .cgrid input { font-size: 1.05em; }
   #lvOrder h2 { margin: 0 0 8px; }
+  #lvOrder[data-m="lot"] [data-lvm="ktr"], #lvOrder[data-m="ktr"] [data-lvm="lot"] { display: none !important; }
+  .lvlq { display: flex; gap: 6px; margin-top: 6px; }
+  .lvlq .btn { flex: 1; font-size: 1.05em; border: 1px solid var(--line, #8888) !important; padding: 8px 0; }
+  #lvGo { font-size: 1.1em; padding: 10px 18px; }
   /* 카페 글 (일지 탭 ✍) */
   .cpact { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; }
   .cpact .btn { font-size: 16px; }
@@ -779,13 +783,17 @@
   </div>
   <section class="panel" id="lvOrder" hidden>
     <h2 id="lvOTitle"></h2>
+    <div class="seg two" id="lvMode" style="margin:0 0 10px"><button data-v="lot">⚡ 랏 넣고 시장가</button><button data-v="ktr">🧱 구간매매 (KTR)</button></div>
     <div class="cgrid">
-      <label>손절가 <small>차트를 누르면 그 가격 · 매물대 끝 밖으로</small><input id="lvStop" inputmode="decimal" autocomplete="off" placeholder="차트를 눌러 찍기"></label>
-      <label>손실 % <small>다 체결되고 손절이면 잔고 대비</small><input id="lvRiskPct" inputmode="decimal" autocomplete="off"><span class="qpick" data-for="lvRiskPct" data-vals="1,3,5,10" data-suf="%"></span></label>
-      <label>KTR <small>구간 간격 (구간 탭과 같은 값)</small><input id="lvKtr" inputmode="decimal" autocomplete="off"></label>
+      <label data-lvm="lot">랏 <small id="lvLotInfo"></small><input id="lvLot" inputmode="decimal" autocomplete="off" placeholder="예: 0.1">
+        <span class="lvlq"><button class="btn small ghost" data-lq="unit">1% 기준</button><button class="btn small ghost" data-lq="-">−</button><button class="btn small ghost" data-lq="+">+</button></span></label>
+      <label>손절가 <small id="lvStopLab">차트를 누르면 그 가격 · 매물대 끝 밖으로</small><input id="lvStop" inputmode="decimal" autocomplete="off" placeholder="차트를 눌러 찍기"></label>
+      <label data-lvm="ktr">손실 % <small>다 체결되고 손절이면 잔고 대비</small><input id="lvRiskPct" inputmode="decimal" autocomplete="off"><span class="qpick" data-for="lvRiskPct" data-vals="1,3,5,10" data-suf="%"></span></label>
+      <label data-lvm="ktr">KTR <small>구간 간격 (구간 탭과 같은 값)</small><input id="lvKtr" inputmode="decimal" autocomplete="off"></label>
     </div>
     <div id="lvPlan" class="hint2" style="margin-top:8px"></div>
     <div class="gacts">
+      <label data-lvm="lot" class="muted" style="margin-right:auto"><input type="checkbox" id="lvNoAsk"> 확인 창 없이 바로</label>
       <button class="btn ghost" id="lvOClose">취소</button>
       <button class="btn primary" id="lvGo" disabled>주문 실행</button>
     </div>
@@ -794,7 +802,7 @@
     <div class="risk-head"><h2>이 종목 포지션</h2><button class="btn small ghost" id="lvAll" hidden>전부 청산</button></div>
     <div id="lvPos"><div class="empty">없음</div></div>
   </section>
-  <p class="hint2">2초마다 MT5 에서 새 봉 · 매물대 · 시가박스는 3분마다 · 진입은 구간매매와 같은 방식 (거래 잠금 확인 · 손절 필수)</p>
+  <p class="hint2">2초마다 MT5 에서 새 봉 · 매물대 · 시가박스는 3분마다 · 거래 잠금이면 주문 안 됨 · ⚡ 랏 시장가 = 손절가는 골라서 · 🧱 구간매매 = 손절 필수</p>
 </section>
 
 <section class="tab" id="tab-trades">
@@ -4571,8 +4579,17 @@ const JV_BOX = { box: ['#7E8FD8', 0.20, 'solid'], range: ['#F0A030', 0.05, 'dash
                  bob_u: ['#00E676', 0.20, 'solid'], bob_d: ['#FF4081', 0.20, 'solid'], ob: ['#29B6F6', 0.10, 'dash'] };
 function jvRgba(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
 class JvBoxes {
-  constructor(boxes, times) { this.boxes = boxes; this.times = times; this._v = [{ zOrder: () => 'bottom', renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
-  attached(p) { this.chart = p.chart; this.series = p.series; }
+  constructor(boxes, times) { this.boxes = boxes; this.times = times; this.sel = null; this.hits = []; this._v = [{ zOrder: () => 'bottom', renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
+  attached(p) { this.chart = p.chart; this.series = p.series; this.req = p.requestUpdate; }
+  // 이름표를 누르면 그 박스만 도드라지게 (다시 누르면 원래대로) - 눌렀으면 true
+  click(pt) {
+    if (!pt) return false;
+    const h = this.hits.find((r) => pt.x >= r.x - 4 && pt.x <= r.x + r.w + 4 && pt.y >= r.y - 4 && pt.y <= r.y + r.h + 4);
+    if (!h) return false;
+    this.sel = this.sel === h.i ? null : h.i;
+    if (this.req) this.req(); else if (this.chart) this.chart.applyOptions({});
+    return true;
+  }
   detached() {}
   updateAllViews() {}
   paneViews() { return this._v; }
@@ -4582,10 +4599,13 @@ class JvBoxes {
     const ts = this.chart.timeScale();
     target.useBitmapCoordinateSpace((sc) => {
       const c = sc.context, pr = sc.horizontalPixelRatio, vr = sc.verticalPixelRatio, W = sc.bitmapSize.width;
-      const used = [];
+      const used = [], hits = [], sel = this.sel;
       const fs = this.fs || 12; c.font = `${Math.round(fs * pr)}px sans-serif`; c.textBaseline = 'middle';
-      for (const b of this.boxes) {
-        const [col0, alpha, dash] = JV_BOX[b.kind] || JV_BOX.box, col = b.color || col0;
+      const order = sel == null ? this.boxes.map((_, i) => i) : [...this.boxes.map((_, i) => i).filter((i) => i !== sel), sel];   // 고른 박스는 맨 위에
+      for (const bi of order) {
+        const b = this.boxes[bi], on = sel === bi, dim = sel != null && !on;
+        const [col0, alpha0, dash] = JV_BOX[b.kind] || JV_BOX.box, col = b.color || col0;
+        const alpha = on ? Math.min(0.5, alpha0 * 2.5) : dim ? alpha0 * 0.35 : alpha0;
         const st = this.snap(b.t0), en = b.t1 ? this.snap(b.t1) : null;
         let x1 = st == null ? null : ts.timeToCoordinate(st); if (x1 == null) x1 = st == null ? W / pr : 0;
         let x2 = en == null ? W / pr : ts.timeToCoordinate(en); if (x2 == null) x2 = W / pr;
@@ -4593,14 +4613,25 @@ class JvBoxes {
         if (y1 == null || y2 == null || x2 <= x1) continue;
         const X = Math.max(0, x1 * pr), Y = Math.min(y1, y2) * vr, w = Math.min(W, x2 * pr) - X, h = Math.max(1, Math.abs(y2 - y1) * vr);
         c.fillStyle = jvRgba(col, b.news ? alpha / 3 : alpha); c.fillRect(X, Y, w, h);
-        c.strokeStyle = jvRgba(col, 0.9); c.lineWidth = Math.max(1, pr); c.setLineDash(dash === 'dash' || b.news ? [5 * pr, 4 * pr] : []);
+        c.strokeStyle = jvRgba(col, dim ? 0.3 : 0.9); c.lineWidth = Math.max(1, pr) * (on ? 3 : 1); c.setLineDash(!on && (dash === 'dash' || b.news) ? [5 * pr, 4 * pr] : []);
         c.strokeRect(X, Y, w, h); c.setLineDash([]);
+        if (on) {                                              // 고른 박스: 위 · 아래 가격
+          c.font = `bold ${Math.round(fs * pr)}px sans-serif`; c.fillStyle = col;
+          const fp = (v) => v.toFixed(v >= 1000 ? 1 : 2);
+          c.fillText(fp(b.hi), X + 4 * pr, Y - (fs / 2 + 4) * vr); c.fillText(fp(b.lo), X + 4 * pr, Y + h + (fs / 2 + 4) * vr);
+          c.font = `${Math.round(fs * pr)}px sans-serif`;
+        }
         const yl = b.kind === 'ob' ? Y + 8 * vr : Y + h / 2;          // 이름표: 시가박스는 왼쪽 위 · 나머지는 오른쪽 가운데
-        if (used.some((u) => Math.abs(u - yl) < (fs + 2) * vr)) continue; used.push(yl);
+        if (!on && used.some((u) => Math.abs(u - yl) < (fs + 2) * vr)) continue; used.push(yl);
+        c.font = `${on ? 'bold ' : ''}${Math.round(fs * pr)}px sans-serif`;
         const tw = c.measureText(b.label).width, tx = b.kind === 'ob' ? X + 4 * pr : Math.min(W, x2 * pr) - tw - 8 * pr;
-        c.fillStyle = 'rgba(19,23,34,.75)'; c.fillRect(tx - 3 * pr, yl - (fs / 2 + 2) * vr, tw + 6 * pr, (fs + 4) * vr);
-        c.fillStyle = col; c.fillText(b.label, tx, yl);
+        const rx = tx - 3 * pr, ry = yl - (fs / 2 + 2) * vr, rw = tw + 6 * pr, rh = (fs + 4) * vr;
+        c.fillStyle = on ? col : 'rgba(19,23,34,.75)'; c.fillRect(rx, ry, rw, rh);
+        c.fillStyle = on ? '#131722' : dim ? jvRgba(col, 0.5) : col; c.fillText(b.label, tx, yl);
+        c.font = `${Math.round(fs * pr)}px sans-serif`;
+        hits.push({ i: bi, x: rx / pr, y: ry / vr, w: rw / pr, h: rh / vr });
       }
+      this.hits = hits;
     });
   }
 }
@@ -4655,6 +4686,7 @@ async function jvLoad() {
   if (tok !== jv.key + jv.tf || $('jv').hidden) return;
   jv.data = d;
   if (jv.chart) { jv.chart.remove(); jv.chart = null; }
+  jv.prim = null;
   const el = $('jvChart'), LW = window.LightweightCharts;
   const ch = LW.createChart(el, {
     width: el.clientWidth, height: el.clientHeight,
@@ -4677,7 +4709,7 @@ async function jvLoad() {
   if (d.boxes && d.boxes.length && cand.attachPrimitive) {
     const order = { am_r: 0, am_s: 0, bob_u: 1, bob_d: 1, box: 2, range: 3, ob: 4 };     // 이름표가 겹치면 앞의 것 우선
     const bx = d.boxes.map((b) => ({ ...b, t0: b.t0 + KST_SEC, t1: b.t1 ? b.t1 + KST_SEC : null })).sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9));
-    cand.attachPrimitive(new JvBoxes(bx, cs.map((c) => c.time)));
+    jv.prim = new JvBoxes(bx, cs.map((c) => c.time)); cand.attachPrimitive(jv.prim);
   }
   d.levels.forEach((l) => cand.createPriceLine({ price: l.price, color: '#C8B040', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: l.name }));
   const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf], bt = (t) => Math.floor(t / sec) * sec + KST_SEC;
@@ -4692,7 +4724,7 @@ async function jvLoad() {
   cand.setMarkers(mk);
   const pad = sec * 30;
   try { ch.timeScale().setVisibleRange({ from: bt(d.t0) - pad, to: bt(d.t1) + pad }); } catch { ch.timeScale().fitContent(); }
-  ch.subscribeClick((p) => { if (p && p.time) jvTradeInfo(p.time); else jvSummary(); });
+  ch.subscribeClick((p) => { if (jv.prim && p && jv.prim.click(p.point)) return; if (p && p.time) jvTradeInfo(p.time); else jvSummary(); });
   if (jv.ro) jv.ro.disconnect();
   jv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); jv.ro.observe(el);
   jvSummary();
@@ -4775,6 +4807,7 @@ async function lvEnter() {
   lv.cand = ch.addCandlestickSeries({ upColor: '#00FF00', downColor: '#F23645', wickUpColor: '#00FF00', wickDownColor: '#F23645', borderVisible: false,
     priceFormat: { type: 'price', precision: dg, minMove: 1 / 10 ** dg } });
   ch.subscribeClick((p) => {
+    if (lv.prim && p && lv.prim.click(p.point)) { const b = lv.prim.sel == null ? null : lv.prim.boxes[lv.prim.sel]; lv.selKey = b ? b.kind + b.t0 + b.lo : null; return; }
     if ($('lvOrder').hidden || !p || !p.point) return;
     const pr = lv.cand.coordinateToPrice(p.point.y); if (pr == null) return;
     $('lvStop').value = pr.toFixed(dg); lvPlanSoon();
@@ -4824,7 +4857,11 @@ async function lvBoxes() {
   if (lv.prim && lv.cand.detachPrimitive) lv.cand.detachPrimitive(lv.prim);
   const order = { am_r: 0, am_s: 0, bob_u: 1, bob_d: 1, box: 2, range: 3, ob: 4 };
   const bx = b.boxes.map((x) => ({ ...x, t0: x.t0 + KST_SEC, t1: x.t1 ? x.t1 + KST_SEC : null })).sort((a, c) => (order[a.kind] ?? 9) - (order[c.kind] ?? 9));
-  if (lv.cand.attachPrimitive) { lv.prim = new JvBoxes(bx, lv.times); lv.prim.fs = lv.fs - 1; lv.cand.attachPrimitive(lv.prim); }
+  if (lv.cand.attachPrimitive) {
+    lv.prim = new JvBoxes(bx, lv.times); lv.prim.fs = lv.fs - 1;
+    const si = lv.selKey ? bx.findIndex((x) => x.kind + x.t0 + x.lo === lv.selKey) : -1; if (si >= 0) lv.prim.sel = si;   // 3분마다 새로 받아도 고른 박스 유지
+    lv.cand.attachPrimitive(lv.prim);
+  }
   lv.olines.filter((l) => l.lvl).forEach((l) => lv.cand.removePriceLine(l.pl));
   lv.olines = lv.olines.filter((l) => !l.lvl);
   b.levels.forEach((l) => lv.olines.push({ lvl: 1, pl: lv.cand.createPriceLine({ price: l.price, color: '#C8B040', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: l.name }) }));
@@ -4877,7 +4914,74 @@ function lvBody() {
 function lvClearPlan() { lv.olines.filter((l) => l.plan).forEach((l) => lv.cand && lv.cand.removePriceLine(l.pl)); lv.olines = lv.olines.filter((l) => !l.plan); }
 let lvPT = 0;
 function lvPlanSoon() { clearTimeout(lvPT); lvPT = setTimeout(lvPlan, 400); }
+// ⚡ 랏 시장가: 1% 기준 대비 몇 배 · 손절가를 찍으면 그 손절에서 잃는 돈
+let lvMode = store.get('lvMode', 'lot');
+function lvCs() { const r = lv.d && lv.d.risk; return r && r.unit && r.step ? r.balance * r.pct / 100 / (r.step * r.unit) : null; }   // 1lot 이 가격 1 움직일 때 손익
+function lvMinLot() { return lv.sym === 'nasdaq' ? 0.1 : 0.01; }
+function lvLotCheck() {
+  const lot = parseFloat($('lvLot').value), r = lv.d && lv.d.risk, cs = lvCs();
+  $('lvGo').disabled = !(lot > 0);
+  if (!(lot > 0)) { $('lvPlan').textContent = '랏을 넣으세요'; $('lvLotInfo').textContent = ''; $('lvGo').textContent = '주문 실행'; return; }
+  store.set('lvLot.' + lv.sym, lot);
+  $('lvGo').textContent = `시장가 ${lv.side === 'buy' ? '매수' : '매도'} ${lot}lot`;
+  $('lvGo').classList.toggle('lvbuy', lv.side === 'buy'); $('lvGo').classList.toggle('lvsell', lv.side === 'sell');
+  const out = [];
+  if (r && r.unit) {
+    const x = lot / r.unit;
+    $('lvLotInfo').textContent = `1% 기준 ${fmt(r.unit, 3)}lot`;
+    out.push(`<b style="font-size:1.1em" class="${x > 1.5 ? 'down' : ''}">1% 기준의 ${x.toFixed(1)}배</b> · 한 칸(${r.step}pt) 밀리면 잔고 ${(lot * r.step * cs / r.balance * 100).toFixed(1)}%${x > 1.5 ? ' ⚠️' : ''}`);
+  }
+  lvClearPlan();
+  const st = parseFloat($('lvStop').value), lc = lv.cs[lv.cs.length - 1];
+  if (st > 0 && lc) {
+    const dist = Math.abs(lc.close - st), loss = cs ? lot * dist * cs : null;
+    const wrong = lv.side === 'buy' ? st >= lc.close : st <= lc.close;
+    out.push(wrong ? `<span class="gerr">손절가가 지금 가격 ${lv.side === 'buy' ? '아래' : '위'}가 아니에요</span>`
+      : `손절 ${st.toFixed(lv.dg)} (${dist.toFixed(lv.dg)}pt)${loss != null ? ` 에서 <b class="down">${signed(-loss)}</b> (잔고 ${(loss / r.balance * 100).toFixed(1)}%)` : ''}`);
+    lv.olines.push({ plan: 1, pl: lv.cand.createPriceLine({ price: st, color: '#F23645', lineWidth: 2, lineStyle: 0, axisLabelVisible: true, title: '손절' }) });
+    if (wrong) $('lvGo').disabled = true;
+  } else out.push('손절가 없음 - 차트를 눌러 찍을 수 있어요 (없으면 자동손절 설정대로)');
+  $('lvPlan').innerHTML = out.join('<br>');
+}
+function lvModeSet(m) {
+  lvMode = m; store.set('lvMode', m);
+  $('lvOrder').dataset.m = m;
+  document.querySelectorAll('#lvMode button').forEach((b) => b.classList.toggle('on', b.dataset.v === m));
+  $('lvStopLab').textContent = m === 'lot' ? '비워도 됨 · 차트를 누르면 그 가격' : '차트를 누르면 그 가격 · 매물대 끝 밖으로';
+  lv.plan = null; lvClearPlan();
+  if (m === 'lot') { $('lvGo').disabled = true; lvLotCheck(); } else { $('lvGo').textContent = '주문 실행'; $('lvGo').classList.remove('lvbuy', 'lvsell'); lvLoadKtr().then(lvPlan); }
+}
+$('lvMode').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (b) lvModeSet(b.dataset.v); };
+$('lvLot').addEventListener('input', lvLotCheck);
+$('lvNoAsk').checked = !!store.get('lvNoAsk', false);
+$('lvNoAsk').onchange = () => store.set('lvNoAsk', $('lvNoAsk').checked);
+$('lvOrder').addEventListener('click', (e) => {
+  const q = e.target.closest('[data-lq]'); if (!q) return;
+  e.preventDefault();
+  const r = lv.d && lv.d.risk, ml = lvMinLot(), step = ml;
+  let v = parseFloat($('lvLot').value) || 0;
+  if (q.dataset.lq === 'unit') v = r && r.unit ? Math.max(ml, Math.round(r.unit / step) * step) : ml;
+  else v = Math.max(ml, v + (q.dataset.lq === '+' ? step : -step));
+  $('lvLot').value = +v.toFixed(2); lvLotCheck();
+});
+async function lvMarket() {
+  const lot = parseFloat($('lvLot').value), st = parseFloat($('lvStop').value);
+  if (!(lot > 0)) return;
+  const nm = lv.d ? lv.d.label : lv.sym, sd = lv.side === 'buy' ? '매수' : '매도';
+  if (!$('lvNoAsk').checked) {
+    const ok = await ask(`${nm} 시장가 ${sd}`, `${lot}lot · 손절 ${st > 0 ? st.toFixed(lv.dg) : '없음'}\n\n${$('lvPlan').innerText}\n\n지금 가격으로 바로 들어갑니다.`);
+    if (!ok) return;
+  }
+  $('lvGo').disabled = true;
+  try {
+    const r = await api(`/live/${lvAcc()}/market`, { method: 'POST', body: JSON.stringify({ group: lv.sym, side: lv.side, lot, sl: st > 0 ? st : null }) });
+    toast(`${sd} ${r.lot}lot 체결 @ ${fmt(r.fill, r.digits)}${r.sl ? ` · 손절 ${fmt(r.sl, r.digits)}` : ''}`);
+    $('lvStop').value = ''; lvClearPlan(); lvTick();
+  } catch (e) { toast(e.message, true); }
+  lvLotCheck();
+}
 async function lvPlan() {
+  if (lvMode === 'lot') return lvLotCheck();
   const b = lvBody(), seq = ++lv.pseq;
   lv.plan = null; $('lvGo').disabled = true; lvClearPlan();
   if (!b.stop_price) { $('lvPlan').textContent = '차트에서 손절가를 누르세요 (매수면 지금 가격 아래 · 매도면 위)'; return; }
@@ -4904,6 +5008,11 @@ async function lvOpenOrder(side) {
   $('lvOrder').hidden = false;
   $('lvOTitle').innerHTML = side === 'buy' ? '<span class="up">▲ 매수</span> 주문' : '<span class="down">▼ 매도</span> 주문';
   if (!$('lvRiskPct').value) $('lvRiskPct').value = store.get('lvRiskPct', 1);
+  if (lv.lotSym !== lv.sym) { lv.lotSym = lv.sym; const r = lv.d && lv.d.risk; $('lvLot').value = store.get('lvLot.' + lv.sym, r && r.unit ? Math.max(lvMinLot(), +(Math.round(r.unit / lvMinLot()) * lvMinLot()).toFixed(2)) : lvMinLot()); }
+  $('lvOrder').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  lvModeSet(lvMode);
+}
+async function lvLoadKtr() {
   if (!$('lvKtr').value || lv.ktrSym !== lv.sym) {
     $('lvKtr').value = ''; lv.ktrSym = lv.sym; $('lvPlan').textContent = 'KTR 계산하는 중…';
     try {
@@ -4912,8 +5021,6 @@ async function lvOpenOrder(side) {
       if (c && c.ktr != null) $('lvKtr').value = c.ktr;
     } catch (e) { $('lvPlan').innerHTML = `<div class="gerr">KTR 계산 실패: ${esc(e.message)} - 직접 넣으세요</div>`; }
   }
-  $('lvOrder').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  lvPlan();
 }
 $('lvBuy').onclick = () => lvOpenOrder('buy');
 $('lvSell').onclick = () => lvOpenOrder('sell');
@@ -4921,6 +5028,7 @@ $('lvOClose').onclick = () => { $('lvOrder').hidden = true; lv.plan = null; lvCl
 ['lvStop', 'lvRiskPct', 'lvKtr'].forEach((id) => $(id).addEventListener('input', lvPlanSoon));
 $('lvOrder').addEventListener('click', (e) => { if (e.target.closest('.qpick')) setTimeout(lvPlanSoon, 0); });
 $('lvGo').onclick = async () => {
+  if (lvMode === 'lot') return lvMarket();
   const p = lv.plan; if (!p) return;
   const d = p.digits ?? lv.dg;
   const ok = await ask(`${p.symbol} ${p.side === 'buy' ? '매수' : '매도'} 주문`,
