@@ -4522,10 +4522,15 @@ async function jvLoad() {
   jv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); jv.ro.observe(el);
   jvSummary();
 }
+// 폰 뒤로가기 = 차트만 닫기 (열 때 방문 기록을 하나 넣어 둠 - 안 그러면 사이트를 나가 버림)
 function jvOpen(key, title) {
-  jv.key = key; $('jvTitle').textContent = title || '차트'; $('jv').hidden = false; document.body.style.overflow = 'hidden'; jvLoad();
+  jv.key = key; $('jvTitle').textContent = title || '차트'; $('jv').hidden = false; document.body.style.overflow = 'hidden';
+  if (!(history.state && history.state.jv)) { try { history.pushState({ jv: 1 }, ''); } catch {} }
+  jvLoad();
 }
-$('jvClose').onclick = () => { $('jv').hidden = true; document.body.style.overflow = ''; if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); };
+function jvShut() { $('jv').hidden = true; document.body.style.overflow = ''; if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
+window.addEventListener('popstate', () => { if (!$('jv').hidden) jvShut(); });
+$('jvClose').onclick = () => { if (history.state && history.state.jv) history.back(); else jvShut(); };
 $('jvTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (b && b.dataset.tf !== jv.tf) { jv.tf = b.dataset.tf; jvLoad(); } };
 $('jvFit').onclick = () => { const d = jv.data; if (!d || !jv.chart) return; const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf]; jv.chart.timeScale().setVisibleRange({ from: Math.floor(d.t0 / sec) * sec + KST_SEC - sec * 30, to: Math.floor(d.t1 / sec) * sec + KST_SEC + sec * 30 }); };
 $('jvAll').onclick = () => jv.chart && jv.chart.timeScale().fitContent();
