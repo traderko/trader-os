@@ -548,6 +548,76 @@ def trading_day(now: datetime | None = None) -> date:
     return (now - timedelta(hours=DAY_START_H)).date()
 
 
+# ── 웹 (거래내역 옆 '일지' 탭 - api/journal_router.py) ──
+_jobs: dict[str, asyncio.Task] = {}
+
+
+def _png_dir() -> str:
+    from db.session import DATA_DIR
+    d = os.path.join(DATA_DIR, "journal")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def sess_key(d: date, aid: int, group: str, sess: list[dict]) -> str:
+    tk = sorted(t["ticket"] for t in sess)
+    return f"{d:%Y%m%d}_{aid}_{group}_{tk[0]}_{tk[-1]}_{len(tk)}"
+
+
+async def list_day(d: date, aid: int | None = None) -> list[dict]:
+    """그날 묶음 목록 (그림 없이 - 빠름)"""
+    f, t = day_range(d)
+    out = []
+    for (a, g), ts in sorted((await _trades(f, t, aid)).items()):
+        for s in sessions(ts):
+            rs = rows(s)
+            out.append({"key": sess_key(d, a, g, s), "account_id": a, "group": g, "label": LABEL.get(g, g),
+                        "t0": min(x["open"] for x in s), "t1": max(x["close"] for x in s), "n": len(s), "rows": len(rs),
+                        "pnl": round(sum(x["pnl"] for x in s), 2),
+                        "ready": os.path.exists(os.path.join(_png_dir(), sess_key(d, a, g, s) + ".png"))})
+    out.sort(key=lambda x: x["t0"])
+    return out
+
+
+async def _make(key: str) -> None:
+    ds, a, g, first, last, n = key.split("_")
+    d = date(int(ds[:4]), int(ds[4:6]), int(ds[6:]))
+    f, t = day_range(d)
+    ts = (await _trades(f, t, int(a))).get((int(a), g)) or []
+    s = next((x for x in sessions(ts) if sess_key(d, int(a), g, x) == key), None)
+    if s is None:
+        raise ValueError("그 묶음을 찾지 못했어요 (거래가 바뀌었으면 목록을 새로 여세요)")
+    png, msg = await build_session(int(a), g, s)
+    path = os.path.join(_png_dir(), key + ".png")
+    with open(path + ".tmp", "wb") as fp:
+        fp.write(png)
+    os.replace(path + ".tmp", path)
+    with open(os.path.join(_png_dir(), key + ".txt"), "w", encoding="utf-8") as fp:
+        fp.write(msg)
+
+
+def png_status(key: str) -> dict:
+    """{ready, path} 또는 그리는 중 {pending} · 실패 {error} - 없으면 그리기 시작"""
+    import re
+    if not re.fullmatch(r"\d{8}_\d+_[a-z]+_\d+_\d+_\d+", key or ""):
+        return {"error": "잘못된 묶음 이름"}
+    path = os.path.join(_png_dir(), key + ".png")
+    if os.path.exists(path):
+        return {"ready": True, "path": path}
+    job = _jobs.get(key)
+    if job and job.done():
+        _jobs.pop(key, None)
+        err = job.exception()
+        if err:
+            return {"error": str(err)}
+        return {"ready": True, "path": path} if os.path.exists(path) else {"error": "그림을 못 만들었어요"}
+    if not job:
+        for k in [k for k, j in _jobs.items() if j.done()]:
+            _jobs.pop(k, None)
+        _jobs[key] = asyncio.get_running_loop().create_task(_make(key))
+    return {"pending": True}
+
+
 # ── 텔레그램 보내기 ──
 def _send_photo_sync(png: bytes, caption: str, chat_id: str | None = None) -> tuple[bool, str]:
     import requests

@@ -1,0 +1,40 @@
+# api/journal_router.py
+#
+# 매매일지 자동 차트 (웹 '일지' 탭) - 그리기는 services/journal.py
+#   GET /journal?day=2026-12-10&account_number=…   그날(한국 07:00 기준) 거래 묶음 목록 (그림 없이 - 빠름)
+#   GET /journal/png/{key}                          묶음 그림 PNG - 아직 없으면 그리기 시작하고 {"pending": true} (202)
+#                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
+#   그린 그림은 data/journal/ 에 저장 - 다음부터 바로
+
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db.session import get_db
+from services import journal
+from services.account import get_account_or_default
+
+router = APIRouter(prefix="/journal", tags=["journal"])
+
+
+@router.get("")
+async def day_list(day: str | None = None, account_number: int | None = None, db: AsyncSession = Depends(get_db)):
+    try:
+        d = date.fromisoformat(day) if day else journal.trading_day()
+    except ValueError:
+        raise HTTPException(400, "날짜는 2026-12-10 처럼")
+    acc = await get_account_or_default(db, account_number) if account_number else None
+    return {"day": d.isoformat(), "today": journal.trading_day().isoformat(),
+            "sessions": await journal.list_day(d, acc.id if acc else None)}
+
+
+@router.get("/png/{key}")
+async def png(key: str):
+    st = journal.png_status(key)
+    if st.get("error"):
+        raise HTTPException(404, st["error"])
+    if st.get("pending"):
+        return JSONResponse({"pending": True}, status_code=202)
+    return FileResponse(st["path"], media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})

@@ -169,6 +169,11 @@
   .pos .pl strong { display: block; font-size: 15px; }
   .pos .pl small { font-size: 11.5px; }
   .empty { padding: 28px 14px; text-align: center; color: var(--muted); }
+  .jrnav { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; }
+  .jrnav input { font-size: 16px; padding: 6px 8px; }
+  .jrcard { margin: 0 0 18px; }
+  .jrcard h3 { font-size: 16px; margin: 0 0 6px; }
+  .jrcard img { width: 100%; border-radius: 8px; display: block; background: #131722; min-height: 120px; cursor: zoom-in; }
   .updated { font-size: 11.5px; color: var(--muted); text-align: right; margin: -4px 2px 8px; }
 
   /* 대화상자 */
@@ -844,6 +849,17 @@
   <button class="btn small ghost" id="aRe" style="margin:0 0 10px" title="MT5 에서 다시 받아 처음부터 계산 (봉은 저장된 건 다시 받지 않음)">다시 계산</button>
   <div id="aBody"><div class="empty">불러오는 중…</div></div>
 </section>
+
+<section class="tab" id="tab-jr">
+  <div class="jrnav">
+    <button class="btn small ghost" id="jrPrev">◀</button>
+    <input type="date" id="jrDay">
+    <button class="btn small ghost" id="jrNext">▶</button>
+    <button class="btn small ghost" id="jrToday">오늘</button>
+  </div>
+  <p class="hint2">거래 묶음마다 5분 · 1시간 차트 + 거래 표 + 규칙 점검 (한국 07:00 기준 하루 · 처음 여는 그림은 10~30초). 텔레그램 <code>/일지</code> 와 같은 그림</p>
+  <div id="jrBody"><div class="empty">불러오는 중…</div></div>
+</section>
 </main>
 
 <nav class="tabs" id="tabs">
@@ -852,6 +868,7 @@
   <button data-tab="pnl"><span class="i">📅</span>손익</button>
   <button data-tab="stats"><span class="i">📊</span>통계</button>
   <button data-tab="ana"><span class="i">🔬</span>분석</button>
+  <button data-tab="jr"><span class="i">📒</span>일지</button>
   <button data-tab="grid"><span class="i">🧱</span>구간</button>
   <button data-tab="events"><span class="i">📰</span>지표</button>
 </nav>
@@ -1819,7 +1836,7 @@ $('tpGo').onclick = () => applyLevel('tp');
 
 // ── 주기적 갱신: 화면이 보일 때만, 대화상자가 열려 있으면 쉼 ──
 const busy = () => document.hidden || !$('unlockModal').hidden || !$('askModal').hidden || tab !== 'pos';
-function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); loadLock(); loadRisk(); loadPositions(); }
+function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); loadLock(); loadRisk(); loadPositions(); }
 setInterval(() => { if (!busy()) loadLock(); }, 3000);
 setInterval(() => { if (!busy()) { loadPositions(); loadRisk(); } }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
@@ -4339,6 +4356,39 @@ new ResizeObserver(setStickyVars).observe($('tBar'));
 
 // ── 이번 주 지표 (서버 /events/week = 관리 화면 대시보드와 같음) ──
 let EV = null;
+// ── 일지 탭 (api/journal_router.py) - 묶음마다 그림, 없으면 서버가 그리는 동안 3초마다 다시 물어봄 ──
+let jrDay = null, jrToken = 0;
+function jrShift(n) {
+  const d = new Date((jrDay || $('jrDay').value) + 'T00:00:00'); d.setDate(d.getDate() + n);
+  jrDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; loadJournal();
+}
+async function jrImg(img, key, tok) {
+  for (let i = 0; i < 40 && tok === jrToken; i++) {
+    try {
+      const r = await fetch(BASE + '/journal/png/' + key);
+      if (r.status === 200) { const u = URL.createObjectURL(await r.blob()); img.src = u; img.onclick = () => window.open(u, '_blank'); img.nextElementSibling.hidden = true; return; }
+      if (r.status !== 202) { img.nextElementSibling.textContent = '그림 실패: ' + ((await r.json().catch(() => ({}))).detail || r.status); return; }
+    } catch (e) { img.nextElementSibling.textContent = '그림 실패: ' + e.message; return; }
+    await new Promise((ok) => setTimeout(ok, 3000));
+  }
+}
+async function loadJournal() {
+  const tok = ++jrToken;
+  const q = new URLSearchParams(); if (jrDay) q.set('day', jrDay); if (acc) q.set('account_number', acc.account_number);
+  let d; try { d = await api('/journal?' + q); } catch (e) { $('jrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (tok !== jrToken) return;
+  jrDay = d.day; $('jrDay').value = d.day; $('jrNext').disabled = d.day >= d.today;
+  if (!d.sessions.length) { $('jrBody').innerHTML = '<div class="empty">이 날 청산한 거래가 없어요</div>'; return; }
+  const t = (x) => new Date(x * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
+  $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · <span style="color:${s.pnl >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${s.pnl >= 0 ? '+' : ''}${s.pnl.toFixed(2)}$</span></h3>`
+    + `<img data-key="${esc(s.key)}" alt=""><p class="hint2">그리는 중…</p></div>`).join('');
+  for (const img of $('jrBody').querySelectorAll('img[data-key]')) { await jrImg(img, img.dataset.key, tok); if (tok !== jrToken) return; }
+}
+$('jrPrev').onclick = () => jrShift(-1);
+$('jrNext').onclick = () => jrShift(1);
+$('jrToday').onclick = () => { jrDay = null; loadJournal(); };
+$('jrDay').onchange = () => { jrDay = $('jrDay').value || null; loadJournal(); };
+
 async function loadEvents() {
   try { EV = await api('/events/week'); } catch (e) { $('evDays').innerHTML = `<div class="gerr">${esc(e.message)}</div>`; return; }
   $('evSub').textContent = `⭐ ${EV.key_total}개 · 전체 ${EV.total}개`;
@@ -4508,7 +4558,7 @@ function gridEnter() {
 
 (async () => {
   renderSyms(); renderTSyms();
-  const h = location.hash.slice(1); if (h === 'trades' || h === 'pnl' || h === 'stats' || h === 'ana' || h === 'grid' || h === 'events') { tab = h; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab)); document.querySelectorAll('main .tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + tab)); }
+  const h = location.hash.slice(1); if (h === 'trades' || h === 'pnl' || h === 'stats' || h === 'ana' || h === 'jr' || h === 'grid' || h === 'events') { tab = h; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab)); document.querySelectorAll('main .tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + tab)); }
   try {
     await loadAccounts();
     if (!acc) { $('posList').innerHTML = '<div class="empty">등록된 계좌가 없습니다. 이 PC의 관리 화면에서 계좌를 추가하세요.</div>'; return; }
