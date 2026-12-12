@@ -24,7 +24,9 @@ from services.account import get_account_or_default
 
 router = APIRouter(prefix="/live", tags=["live"])
 
-TF = {"1m": ("M1", 60), "5m": ("M5", 300), "15m": ("M15", 900), "1h": ("H1", 3600)}
+TF = {"1m": ("M1", 60), "5m": ("M5", 300), "15m": ("M15", 900), "1h": ("H1", 3600), "2h": ("H2", 7200), "3h": ("H3", 10800),
+      "4h": ("H4", 14400), "8h": ("H8", 28800), "1d": ("D1", 86400), "1w": ("W1", 604800), "1M": ("MN1", 2592000)}
+OLDEST = 946684800     # 2000-01-01 - 월봉 600개면 수십 년 전이라 (Windows 는 1970 이전 시각을 못 다룸)
 FIRST = 600            # 처음 보내는 봉 수 (120 이평이 앞에서부터 보이게 넉넉히)
 
 
@@ -42,6 +44,7 @@ def _err(e: Exception) -> str:
 
 async def _rates(aid: int, group: str, tf: str, start: float, end: float) -> list[dict]:
     from services.worker_client import worker_get
+    start = max(start, OLDEST)
     rows = await worker_get(aid, "/rates", {
         "symbol": group, "timeframe": TF[tf][0],
         "from_ts": datetime.fromtimestamp(start, timezone.utc).isoformat(),
@@ -95,7 +98,7 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
     from services import equity_log, size_rule, symbols
     from services.worker_client import worker_get
     if tf not in TF:
-        raise HTTPException(400, "tf 는 1m · 5m · 15m · 1h")
+        raise HTTPException(400, "tf 는 " + " · ".join(TF))
     acc = await _acc(db, account_number)
     sec, now = TF[tf][1], time.time()
     try:
@@ -130,7 +133,7 @@ async def boxes(account_number: int, group: str, tf: str = "1m", db: AsyncSessio
     now = time.time()
     out = await journal.zone_boxes(acc.id, group, now, cache=True)
     try:
-        out += await journal.ob_boxes(acc.id, group, now - (86400 if tf == "1h" else 2 * 86400), now)
+        out += await journal.ob_boxes(acc.id, group, now - (2 * 86400 if tf in ("1m", "5m", "15m") else 86400), now)
     except Exception as e:
         print(f"[live] 시가박스 실패: {_err(e)}")
     lv = []

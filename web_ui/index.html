@@ -175,6 +175,7 @@
   /* 실시간 차트 (⚡) */
   .lvtop { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 8px; }
   .lvtop .seg { margin: 0; }
+  #lvTf { flex-wrap: wrap; overflow: visible; max-width: 100%; }   /* 타임프레임 11개 - 옆으로 숨지 않게 줄바꿈 */
   #tab-lv { font-size: var(--lvfs, 15px); }
   .lvrisk { border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; background: var(--panel, #1E222D); line-height: 1.5; }
   .lvrisk.warn { background: rgba(242,54,69,.15); border: 1px solid #F23645; }
@@ -769,7 +770,7 @@
 <section class="tab" id="tab-lv">
   <div class="lvtop">
     <div class="seg" id="lvSyms"></div>
-    <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button></div>
+    <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
   </div>
@@ -4615,6 +4616,11 @@ class JvBoxes {
         c.fillStyle = jvRgba(col, b.news ? alpha / 3 : alpha); c.fillRect(X, Y, w, h);
         c.strokeStyle = jvRgba(col, dim ? 0.3 : 0.9); c.lineWidth = Math.max(1, pr) * (on ? 3 : 1); c.setLineDash(!on && (dash === 'dash' || b.news) ? [5 * pr, 4 * pr] : []);
         c.strokeRect(X, Y, w, h); c.setLineDash([]);
+        if (h > 6 * vr) {                                      // 가운데 가격 - 연한 실선
+          const ym = Math.round(Y + h / 2) + 0.5;
+          c.strokeStyle = jvRgba(col, on ? 0.75 : dim ? 0.12 : 0.4); c.lineWidth = Math.max(1, pr);
+          c.beginPath(); c.moveTo(X, ym); c.lineTo(X + w, ym); c.stroke();
+        }
         if (on) {                                              // 고른 박스: 위 · 아래 가격
           c.font = `bold ${Math.round(fs * pr)}px sans-serif`; c.fillStyle = col;
           const fp = (v) => v.toFixed(v >= 1000 ? 1 : 2);
@@ -4765,7 +4771,7 @@ $('jrAll').onclick = async () => {
 };
 // ══════════════ ⚡ 실시간 차트 (api/live_router.py) ══════════════
 //   2초마다 새 봉 · 포지션 · 비중/묶음 손실 · 3분마다 매물대·시가박스 · 진입 = 구간매매(/grid/plan · /grid/execute) · 청산 = /live/…/close
-const LV_SEC = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600 };
+const LV_SEC = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '8h': 28800, '1d': 86400, '1w': 604800, '1M': 2592000 };
 let lv = { sym: store.get('lvSym', 'nasdaq'), tf: store.get('lvTf', '1m'), fs: Number(store.get('lvFs', 14)), chart: null, cand: null, lines: {}, cs: [], times: [],
            key: '', timer: 0, boxT: 0, busy: false, prim: null, plines: [], olines: [], side: null, plan: null, pseq: 0, d: null, pos: [] };
 const lvAcc = () => acc ? encodeURIComponent(acc.account_number) : '';
@@ -4798,7 +4804,7 @@ async function lvEnter() {
     layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: lv.fs },
     grid: { vertLines: { color: '#1F2430' }, horzLines: { color: '#1F2430' } },
     rightPriceScale: { borderColor: '#2A2E39' },
-    timeScale: { borderColor: '#2A2E39', timeVisible: true, secondsVisible: false, rightOffset: 8 },
+    timeScale: { borderColor: '#2A2E39', timeVisible: LV_SEC[lv.tf] < 86400, secondsVisible: false, rightOffset: 8 },   /* 일 · 주 · 월봉은 날짜만 */
     crosshair: { mode: LW.CrosshairMode.Normal },
     localization: { priceFormatter: (p) => p.toFixed(dg) },
   });
