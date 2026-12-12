@@ -4409,7 +4409,7 @@ async function jrImg(img, key, tok, redraw) {
   for (let i = 0; i < 40 && tok === jrToken; i++) {
     try {
       const r = await fetch(BASE + '/journal/png/' + key + (redraw && i === 0 ? '?redraw=1' : ''), { cache: 'no-store' });
-      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img.onclick = () => jvOpen(key, img.closest('.jrcard').querySelector('h3').textContent); img.nextElementSibling.hidden = true; return; }
+      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img.onclick = () => window.open(u, '_blank');   // 그림은 그림으로 크게 (차트는 '📈 차트로 보기' 버튼) img.nextElementSibling.hidden = true; return; }
       if (r.status !== 202) { img.nextElementSibling.textContent = '그림 실패: ' + ((await r.json().catch(() => ({}))).detail || r.status); return; }
     } catch (e) { img.nextElementSibling.textContent = '그림 실패: ' + e.message; return; }
     await new Promise((ok) => setTimeout(ok, 3000));
