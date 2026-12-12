@@ -642,7 +642,7 @@ async def list_day(d: date, aid: int | None = None) -> list[dict]:
     return out
 
 
-async def _make(key: str) -> None:
+async def _find(key: str) -> tuple[int, str, list[dict]]:
     ds, a, g, first, last, n = key.split("_")
     d = date(int(ds[:4]), int(ds[4:6]), int(ds[6:]))
     f, t = day_range(d)
@@ -650,13 +650,76 @@ async def _make(key: str) -> None:
     s = next((x for x in sessions(ts) if sess_key(d, int(a), g, x) == key), None)
     if s is None:
         raise ValueError("그 묶음을 찾지 못했어요 (거래가 바뀌었으면 목록을 새로 여세요)")
-    png, msg = await build_session(int(a), g, s)
+    return int(a), g, s
+
+
+async def _make(key: str) -> None:
+    a, g, s = await _find(key)
+    png, msg = await build_session(a, g, s)
     path = _png_path(key)
     with open(path + ".tmp", "wb") as fp:
         fp.write(png)
     os.replace(path + ".tmp", path)
     with open(os.path.join(_png_dir(), key + ".txt"), "w", encoding="utf-8") as fp:
         fp.write(msg)
+
+
+# ── 조작 가능한 차트 (웹 - Lightweight Charts) 용 데이터 ──
+CHART_TF = {"1m": (3 * 3600, 2 * 3600), "5m": (14 * 3600, 8 * 3600), "1h": (10 * 86400, 3 * 86400)}   # (앞, 뒤) 여유
+_chart_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+async def chart_data(key: str, tf: str) -> dict:
+    """{group, label, tf, digits, candles:[{time,open,high,low,close}], trades:[…], levels:[{name, price}], lines:[…]}
+    캔들 시각 = UTC epoch 초 (웹이 한국 시각으로 보여 줌) · 10분 동안 기억"""
+    import re
+    if not re.fullmatch(r"\d{8}_\d+_[a-z]+_\d+_\d+_\d+", key or "") or tf not in CHART_TF:
+        raise ValueError("잘못된 요청")
+    hit = _chart_cache.get((key, tf))
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    from services import grid, symbols, zones
+    aid, g, sess = await _find(key)
+    t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
+    before, after = CHART_TF[tf]
+    end = min(time.time(), t1 + after)
+    if tf == "1m":
+        cs = await _m1(aid, g, t0 - before, end)
+    else:
+        cs = await grid._candles(aid, g, "mt5", tf, datetime.fromtimestamp(t0 - before, KST), datetime.fromtimestamp(end, KST))
+    m1 = cs if tf == "1m" else []
+    if not m1:
+        try:
+            m1 = await _m1(aid, g, t0 - 120, t1 + 60)
+        except Exception:
+            m1 = []
+    c1h = await grid._candles(aid, g, "mt5", "1h", datetime.fromtimestamp(t0 - 12 * 86400, KST), datetime.fromtimestamp(t0, KST))
+    h_before = [c for c in c1h if c["t"] + 3600 <= t0]
+    lv = zones.key_levels(h_before) if h_before else []
+    gi = next((x for x in symbols.groups() if x["key"] == g), None)
+    csz = float((gi or {}).get("point") or 1)
+    rs = rows(sess)
+    rv = review(g, sess, rs, m1 or cs, csz, None)
+    out_rows = []
+    for k, r in enumerate(rs, 1):
+        fav, adv = excursion(r, m1 or cs)
+        out_rows.append({"n": k, "side": r["side"], "vol": round(r["vol"], 2), "cnt": r["n"], "open": int(r["open"]), "close": int(r["close"]),
+                         "po": r["po"], "pc": r["pc"], "pnl": round(r["pnl"], 2), "pt": round((r["pc"] - r["po"]) * _dir(r["side"]), 2),
+                         "fav": round(fav, 2), "adv": round(adv, 2), "x": round(r.get("x", 0), 1), "over": bool(r.get("over"))})
+    prev = None
+    candles = []
+    for c in cs:
+        o = c.get("o") if c.get("o") is not None else (prev if prev is not None else c["c"])
+        candles.append({"time": int(c["t"]), "open": o, "high": c["h"], "low": c["l"], "close": c["c"]})
+        prev = c["c"]
+    res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1,
+           "t0": int(t0), "t1": int(t1), "candles": candles, "trades": out_rows,
+           "levels": [{"name": n, "price": p} for n, p in lv],
+           "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid)}
+    _chart_cache[(key, tf)] = (time.time(), res)
+    for k in [k for k, v in _chart_cache.items() if time.time() - v[0] > 600]:
+        _chart_cache.pop(k, None)
+    return res
 
 
 def png_status(key: str, redraw: bool = False) -> dict:

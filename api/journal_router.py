@@ -5,6 +5,7 @@
 #   GET /journal/png/{key}?redraw=1                 묶음 그림 PNG - 아직 없으면 그리기 시작하고 {"pending": true} (202)
 #                                                   redraw=1: 저장된 그림을 지우고 다시 그림 (웹 '다시 그리기')
 #                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
+#   GET /journal/chart/{key}?tf=5m                  조작 가능한 차트(웹 Lightweight Charts)용 봉 · 거래 · 가격선 (1m · 5m · 1h)
 #   그린 그림은 data/journal/ 에 저장 - 다음부터 바로
 
 from datetime import date
@@ -39,3 +40,11 @@ async def png(key: str, redraw: bool = False):
     if st.get("pending"):
         return JSONResponse({"pending": True}, status_code=202)
     return FileResponse(st["path"], media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/chart/{key}")
+async def chart(key: str, tf: str = "5m"):
+    try:
+        return await journal.chart_data(key, tf)
+    except ValueError as e:
+        raise HTTPException(404, str(e))

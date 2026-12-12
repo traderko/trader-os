@@ -174,6 +174,16 @@
   .jrcard { margin: 0 0 18px; }
   .jrcard h3 { font-size: 16px; margin: 0 0 6px; }
   .jrcard img { width: 100%; border-radius: 8px; display: block; background: #131722; min-height: 120px; cursor: zoom-in; }
+  /* 조작 가능한 차트 (일지 그림을 누르면) */
+  .jv { position: fixed; inset: 0; z-index: 60; background: #131722; color: #D1D4DC; display: flex; flex-direction: column; }
+  .jv[hidden] { display: none; }
+  .jvbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: calc(8px + env(safe-area-inset-top)) 10px 8px; border-bottom: 1px solid #2A2E39; font-size: 15px; }
+  .jvbar b { font-size: 15px; margin-right: auto; }
+  .jvbar button { font: inherit; font-size: 14px; padding: 5px 11px; border-radius: 7px; border: 1px solid #2A2E39; background: #1E222D; color: #D1D4DC; cursor: pointer; }
+  .jvbar button.on { background: #2962FF; border-color: #2962FF; color: #fff; }
+  #jvChart { flex: 1; min-height: 0; position: relative; }
+  #jvInfo { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #2A2E39; font-size: 14px; line-height: 1.55; max-height: 30vh; overflow: auto; }
+  #jvInfo .u { color: #26C281; } #jvInfo .d { color: #F23645; } #jvInfo .m { color: #8A8F9C; }
   .updated { font-size: 11.5px; color: var(--muted); text-align: right; margin: -4px 2px 8px; }
 
   /* 대화상자 */
@@ -871,6 +881,17 @@
   <p class="hint2">거래 묶음마다 5분 · 1시간 차트 + 거래 표 + 규칙 점검 (한국 07:00 기준 하루 · 처음 여는 그림은 10~30초). 텔레그램 <code>/일지</code> 와 같은 그림</p>
   <div id="jrBody"><div class="empty">불러오는 중…</div></div>
 </section>
+<div class="jv" id="jv" hidden>
+  <div class="jvbar">
+    <b id="jvTitle">차트</b>
+    <span id="jvTf"><button data-tf="1m">1분</button> <button data-tf="5m">5분</button> <button data-tf="1h">1시간</button></span>
+    <button id="jvFit" title="이 묶음 거래 구간으로 맞추기">↔ 거래 구간</button>
+    <button id="jvAll" title="받은 봉 전체 보기">전체</button>
+    <button id="jvClose">✕ 닫기</button>
+  </div>
+  <div id="jvChart"></div>
+  <div id="jvInfo"></div>
+</div>
 </main>
 
 <nav class="tabs" id="tabs">
@@ -4377,7 +4398,7 @@ async function jrImg(img, key, tok, redraw) {
   for (let i = 0; i < 40 && tok === jrToken; i++) {
     try {
       const r = await fetch(BASE + '/journal/png/' + key + (redraw && i === 0 ? '?redraw=1' : ''), { cache: 'no-store' });
-      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img.onclick = () => window.open(u, '_blank'); img.nextElementSibling.hidden = true; return; }
+      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img.onclick = () => jvOpen(key, img.closest('.jrcard').querySelector('h3').textContent); img.nextElementSibling.hidden = true; return; }
       if (r.status !== 202) { img.nextElementSibling.textContent = '그림 실패: ' + ((await r.json().catch(() => ({}))).detail || r.status); return; }
     } catch (e) { img.nextElementSibling.textContent = '그림 실패: ' + e.message; return; }
     await new Promise((ok) => setTimeout(ok, 3000));
@@ -4394,6 +4415,7 @@ async function loadJournal() {
   $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · <span style="color:${s.pnl >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${s.pnl >= 0 ? '+' : ''}${s.pnl.toFixed(2)}$</span></h3>`
     + `<img data-key="${esc(s.key)}" alt=""><p class="hint2">그리는 중…</p>`
     + `<div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small ghost jrcp">📋 그림 복사 (카페 붙여넣기)</button>`
+    + `<button class="btn small ghost jrcv" data-key="${esc(s.key)}">📈 차트로 보기 (확대 · 이동)</button>`
     + `<button class="btn small ghost jrdl" data-name="일지_${esc(s.label)}_${esc(d.day)}_${t(s.t0).replace(':', '')}.png">⬇ 저장</button>`
     + `<button class="btn small ghost jrre" data-key="${esc(s.key)}">🔄 다시 그리기</button></div></div>`).join('');
   for (const img of $('jrBody').querySelectorAll('img[data-key]')) { await jrImg(img, img.dataset.key, tok); if (tok !== jrToken) return; }
@@ -4408,6 +4430,7 @@ $('jrBody').addEventListener('click', async (e) => {
     catch (err) { toast('복사가 안 돼요 (' + err.message + ') - ⬇ 저장 후 사진으로 올리세요'); }
     return;
   }
+  if (e.target.closest('.jrcv')) return jvOpen(e.target.closest('.jrcv').dataset.key, card.querySelector('h3').textContent);
   if (e.target.closest('.jrdl')) {
     if (!cimg._blob) return toast('그림이 아직 없어요');
     const a = document.createElement('a'); a.href = URL.createObjectURL(cimg._blob); a.download = e.target.closest('.jrdl').dataset.name; a.click();
@@ -4418,6 +4441,96 @@ $('jrBody').addEventListener('click', async (e) => {
   img.removeAttribute('src'); p.hidden = false; p.textContent = '다시 그리는 중…';
   jrImg(img, b.dataset.key, jrToken, true);
 });
+// ── 조작 가능한 차트 (api/journal_router.py /journal/chart · TradingView Lightweight Charts - web_ui/vendor, Apache 2.0) ──
+//   확대 · 이동 · 십자선 · 1분/5분/1시간 · 진입 ▲▼ · 청산 ● · 점선 = 진입→청산 · 20/120 이평 · 볼린저 20,2(종가) · 4,4(시가) · 주요 가격선
+//   봉을 누르면 그 봉의 거래 내용 · 빈 곳을 누르면 규칙 점검
+const KST_SEC = 9 * 3600;
+let jv = { key: null, tf: '5m', chart: null, data: null, ro: null };
+function lwcLoad() {
+  if (window.LightweightCharts) return Promise.resolve();
+  return new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/lightweight-charts.js'; sc.onload = ok; sc.onerror = () => no(new Error('차트 라이브러리를 못 불러왔어요')); document.head.append(sc); });
+}
+function jvSma(cs, n, k) { const out = []; let s = 0; cs.forEach((c, i) => { s += c[k]; if (i >= n) s -= cs[i - n][k]; if (i >= n - 1) out.push({ time: c.time, value: s / n }); }); return out; }
+function jvBb(cs, n, mult, k) {
+  const up = [], dn = [];
+  for (let i = n - 1; i < cs.length; i++) {
+    let m = 0; for (let j = i - n + 1; j <= i; j++) m += cs[j][k]; m /= n;
+    let v = 0; for (let j = i - n + 1; j <= i; j++) v += (cs[j][k] - m) ** 2; const sd = Math.sqrt(v / n);
+    up.push({ time: cs[i].time, value: m + mult * sd }); dn.push({ time: cs[i].time, value: m - mult * sd });
+  }
+  return [up, dn];
+}
+const jvFmtT = (t) => new Date(t * 1000).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
+function jvSummary() {
+  const d = jv.data; if (!d) return;
+  $('jvInfo').innerHTML = d.lines.map((x) => '· ' + esc(x)).join('<br>')
+    + (d.good ? `<br><span class="u">잘한 것: ${esc(d.good)}</span>` : '') + (d.bad ? `<br><span class="d">고칠 것: ${esc(d.bad)}</span>` : '')
+    + '<br><span class="m">봉을 누르면 그 봉의 거래 · 두 손가락(휠)로 확대 · 끌어서 이동</span>';
+}
+function jvTradeInfo(ts) {
+  const d = jv.data, sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf];
+  const hit = d.trades.filter((r) => Math.floor(r.open / sec) * sec + KST_SEC === ts || Math.floor(r.close / sec) * sec + KST_SEC === ts);
+  if (!hit.length) return jvSummary();
+  const f = (v) => v.toFixed(d.digits);
+  $('jvInfo').innerHTML = hit.map((r) => `<b>#${r.n}</b> <span class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</span> · `
+    + `${jvFmtT(r.open)} ${f(r.po)} → ${jvFmtT(r.close)} ${f(r.pc)} · <span class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}$ (${r.pt >= 0 ? '+' : ''}${r.pt}pt)</span>`
+    + ` · 최대 이익 <span class="u">+${r.fav}</span> · 최대 손실 <span class="d">-${r.adv}</span>`
+    + (r.x ? ` · 1% 대비 <span class="${r.over ? 'd' : ''}">${r.x}배</span>` : '')).join('<br>');
+}
+async function jvLoad() {
+  const tok = jv.key + jv.tf;
+  document.querySelectorAll('#jvTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === jv.tf));
+  $('jvInfo').textContent = '불러오는 중…';
+  let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf); } catch (e) { $('jvInfo').textContent = e.message; return; }
+  if (tok !== jv.key + jv.tf || $('jv').hidden) return;
+  jv.data = d;
+  if (jv.chart) { jv.chart.remove(); jv.chart = null; }
+  const el = $('jvChart'), LW = window.LightweightCharts;
+  const ch = LW.createChart(el, {
+    width: el.clientWidth, height: el.clientHeight,
+    layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: 13 },
+    grid: { vertLines: { color: '#1F2430' }, horzLines: { color: '#1F2430' } },
+    rightPriceScale: { borderColor: '#2A2E39' },
+    timeScale: { borderColor: '#2A2E39', timeVisible: true, secondsVisible: false, rightOffset: 6 },
+    crosshair: { mode: LW.CrosshairMode.Normal },
+    localization: { priceFormatter: (p) => p.toFixed(d.digits) },
+  });
+  jv.chart = ch;
+  const cs = d.candles.map((c) => ({ ...c, time: c.time + KST_SEC }));        // 한국 시각으로 보이게
+  const line = (data, color, w, style = 0) => { const s = ch.addLineSeries({ color, lineWidth: w, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }); s.setData(data); return s; };
+  const [b20u, b20l] = jvBb(cs, 20, 2, 'close'), [b4u, b4l] = jvBb(cs, 4, 4, 'open');
+  line(b20u, '#B8B8B8', 1); line(b20l, '#B8B8B8', 1); line(b4u, '#B22833', 1); line(b4l, '#B22833', 1);
+  line(jvSma(cs, 120, 'close'), '#FF9800', 2); line(jvSma(cs, 20, 'close'), '#7CFC00', 2);
+  const cand = ch.addCandlestickSeries({ upColor: '#00FF00', downColor: '#F23645', wickUpColor: '#00FF00', wickDownColor: '#F23645', borderVisible: false,
+    priceFormat: { type: 'price', precision: d.digits, minMove: 1 / 10 ** d.digits } });
+  cand.setData(cs);
+  d.levels.forEach((l) => cand.createPriceLine({ price: l.price, color: '#C8B040', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: l.name }));
+  const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf], bt = (t) => Math.floor(t / sec) * sec + KST_SEC;
+  const mk = [];
+  d.trades.forEach((r) => {
+    const buy = r.side === 'BUY';
+    mk.push({ time: bt(r.open), position: buy ? 'belowBar' : 'aboveBar', color: buy ? '#4CAF50' : '#FF5252', shape: buy ? 'arrowUp' : 'arrowDown', text: '#' + r.n });
+    mk.push({ time: bt(r.close), position: 'inBar', color: r.pnl >= 0 ? '#26C281' : '#F23645', shape: 'circle', text: '' });
+    if (bt(r.close) > bt(r.open)) line([{ time: bt(r.open), value: r.po }, { time: bt(r.close), value: r.pc }], r.pnl >= 0 ? '#26C281' : '#F23645', 1, 2);
+  });
+  mk.sort((a, b) => a.time - b.time);
+  cand.setMarkers(mk);
+  const pad = sec * 30;
+  try { ch.timeScale().setVisibleRange({ from: bt(d.t0) - pad, to: bt(d.t1) + pad }); } catch { ch.timeScale().fitContent(); }
+  ch.subscribeClick((p) => { if (p && p.time) jvTradeInfo(p.time); else jvSummary(); });
+  if (jv.ro) jv.ro.disconnect();
+  jv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); jv.ro.observe(el);
+  jvSummary();
+}
+function jvOpen(key, title) {
+  jv.key = key; $('jvTitle').textContent = title || '차트'; $('jv').hidden = false; document.body.style.overflow = 'hidden'; jvLoad();
+}
+$('jvClose').onclick = () => { $('jv').hidden = true; document.body.style.overflow = ''; if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); };
+$('jvTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (b && b.dataset.tf !== jv.tf) { jv.tf = b.dataset.tf; jvLoad(); } };
+$('jvFit').onclick = () => { const d = jv.data; if (!d || !jv.chart) return; const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf]; jv.chart.timeScale().setVisibleRange({ from: Math.floor(d.t0 / sec) * sec + KST_SEC - sec * 30, to: Math.floor(d.t1 / sec) * sec + KST_SEC + sec * 30 }); };
+$('jvAll').onclick = () => jv.chart && jv.chart.timeScale().fitContent();
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('jv').hidden) $('jvClose').onclick(); });
+
 $('jrAll').onclick = async () => {
   const cards = [...$('jrBody').querySelectorAll('.jrcard')];
   if (!cards.length) return;
