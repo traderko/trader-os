@@ -7,7 +7,8 @@
 ── 그림 ──
   5분봉: 첫 진입 3시간 전 ~ 마지막 청산 1시간 반 뒤 · 1시간봉: 첫 진입 4일 전 ~ 마지막 청산 10시간 뒤
   매물대 · 횡보 구간 · AM · BOB = 첫 진입 시점 기준으로 다시 계산 (services/zones.py compute, 그때 보이던 것)
-  주요 가격선(전일 · 저번주 고저 · 오늘 시가) · 장마다 시가박스(첫 1시간봉) · 20 이평
+  주요 가격선(전일 · 저번주 고저 · 오늘 시가) · 장마다 시가박스(첫 1시간봉) · 20 · 120 이평
+  볼린저 (20,2 · 종가 - 회색) · (4,4 · 시가 - 빨강) = 더블비 · 캔들 양봉 #00FF00 · 음봉 #F23645
   진입 ▲(매수) ▼(매도) · 청산 ● · 점선 = 진입→청산 (초록 = 이익, 빨강 = 손실) · #번호 = 표의 줄
 
 ── 규칙 점검 (그림 오른쪽 아래 · 메시지) ──
@@ -53,6 +54,9 @@ LABEL = {"gold": "골드", "nasdaq": "나스닥", "oil": "오일", "btc": "비�
 BG, FG, GRID = "#131722", "#D1D4DC", "#2A2E39"
 UP, DN = "#26A69A", "#EF5350"
 C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#5B6B9A", "#F0A030", "#C8B040", "#8A8F9C", "#7CFC00"
+C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
+C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
+STYLE = 2                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -274,19 +278,41 @@ def _merge_levels(levels: list[tuple[str, float]], tol: float) -> list[tuple[str
     return [(n, sum(ps) / len(ps)) for n, ps, _ in out]
 
 
-def _sma(cs: list[dict], n: int = 20) -> dict[int, float]:
+def _sma(cs: list[dict], n: int = 20, key: str = "c") -> dict[int, float]:
     out, s = {}, 0.0
     for i, c in enumerate(cs):
-        s += c["c"]
+        s += c[key]
         if i >= n:
-            s -= cs[i - n]["c"]
+            s -= cs[i - n][key]
         if i >= n - 1:
             out[c["t"]] = s / n
     return out
 
 
+def _bb(cs: list[dict], n: int, k: float, key: str) -> tuple[dict, dict]:
+    """볼린저 위 · 아래 {t: 값} (표준편차는 모집단 - 트레이딩뷰와 같게)"""
+    up, dn = {}, {}
+    for i in range(n - 1, len(cs)):
+        w = [cs[j][key] for j in range(i - n + 1, i + 1)]
+        m = sum(w) / n
+        sd = (sum((x - m) ** 2 for x in w) / n) ** 0.5
+        up[cs[i]["t"]], dn[cs[i]["t"]] = m + k * sd, m - k * sd
+    return up, dn
+
+
+def indicators(cs: list[dict]) -> dict:
+    """20 · 120 이평, 볼린저 20,2(종가) · 4,4(시가)"""
+    xs = []
+    for i, c in enumerate(cs):
+        o = c.get("o") if c.get("o") is not None else (cs[i - 1]["c"] if i else c["c"])
+        xs.append({**c, "o": o})
+    u20, d20 = _bb(xs, 20, 2, "c")
+    u4, d4 = _bb(xs, 4, 4, "o")
+    return {"ma20": _sma(xs, 20), "ma120": _sma(xs, 120), "bb20u": u20, "bb20l": d20, "bb4u": u4, "bb4l": d4}
+
+
 def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: list[dict], group: str, title: str,
-           show_labels: bool, ob_from: float = 0.0, ma_map: dict | None = None):
+           show_labels: bool, ob_from: float = 0.0, ind: dict | None = None):
     from matplotlib.patches import Rectangle
     n = len(cs)
     if n == 0:
@@ -337,15 +363,17 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
     for i, c in enumerate(cs):
         o = c.get("o") if c.get("o") is not None else (cs[i - 1]["c"] if i else c["c"])
         cl = c["c"] if c.get("c") is not None else o
-        col = UP if cl >= o else DN
+        col = C_BULL if cl >= o else C_BEAR
         ax.vlines(i, c["l"], c["h"], color=col, lw=0.8)
         ax.add_patch(Rectangle((i - 0.35, min(o, cl)), 0.7, max(abs(cl - o), (y1 - y0) * 0.0015), fc=col, ec=col, lw=0.4))
-    # 20 이평
-    mm = ma_map if ma_map is not None else _sma(cs)
-    ma = [mm.get(c["t"]) for c in cs]
-    xs = [i for i in range(n) if ma[i] is not None]
-    if xs:
-        ax.plot(xs, [ma[i] for i in xs], color=C_MA, lw=1.4, alpha=0.8)
+    # 볼린저 · 이평
+    ind = ind if ind is not None else indicators(cs)
+    for k, col, lw, al in (("bb20u", C_BB20, 0.9, 0.75), ("bb20l", C_BB20, 0.9, 0.75), ("bb4u", C_BB4, 0.9, 0.85),
+                           ("bb4l", C_BB4, 0.9, 0.85), ("ma120", C_MA120, 1.5, 0.9), ("ma20", C_MA, 1.4, 0.85)):
+        v = [ind[k].get(c["t"]) for c in cs]
+        xs = [i for i in range(n) if v[i] is not None]
+        if xs:
+            ax.plot(xs, [v[i] for i in xs], color=col, lw=lw, alpha=al)
     # 주요 가격선
     for nm, p in levels:
         if y0 <= p <= y1:
@@ -401,8 +429,8 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     a5, a1 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
     d0, d1 = datetime.fromtimestamp(t0, KST), datetime.fromtimestamp(t1, KST)
     lab = LABEL.get(group, group)
-    _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ma_map=_sma(c5))
-    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ma_map=_sma(c1h))
+    _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ind=indicators(c5))
+    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ind=indicators(c1h))
     pnl = rv["pnl"]
     wd = "월화수목금토일"[d0.weekday()]
     fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl:+,.2f}$"
@@ -559,6 +587,10 @@ def _png_dir() -> str:
     return d
 
 
+def _png_path(key: str) -> str:
+    return os.path.join(_png_dir(), f"{key}.v{STYLE}.png")
+
+
 def sess_key(d: date, aid: int, group: str, sess: list[dict]) -> str:
     tk = sorted(t["ticket"] for t in sess)
     return f"{d:%Y%m%d}_{aid}_{group}_{tk[0]}_{tk[-1]}_{len(tk)}"
@@ -574,7 +606,7 @@ async def list_day(d: date, aid: int | None = None) -> list[dict]:
             out.append({"key": sess_key(d, a, g, s), "account_id": a, "group": g, "label": LABEL.get(g, g),
                         "t0": min(x["open"] for x in s), "t1": max(x["close"] for x in s), "n": len(s), "rows": len(rs),
                         "pnl": round(sum(x["pnl"] for x in s), 2),
-                        "ready": os.path.exists(os.path.join(_png_dir(), sess_key(d, a, g, s) + ".png"))})
+                        "ready": os.path.exists(_png_path(sess_key(d, a, g, s)))})
     out.sort(key=lambda x: x["t0"])
     return out
 
@@ -588,7 +620,7 @@ async def _make(key: str) -> None:
     if s is None:
         raise ValueError("그 묶음을 찾지 못했어요 (거래가 바뀌었으면 목록을 새로 여세요)")
     png, msg = await build_session(int(a), g, s)
-    path = os.path.join(_png_dir(), key + ".png")
+    path = _png_path(key)
     with open(path + ".tmp", "wb") as fp:
         fp.write(png)
     os.replace(path + ".tmp", path)
@@ -601,7 +633,7 @@ def png_status(key: str) -> dict:
     import re
     if not re.fullmatch(r"\d{8}_\d+_[a-z]+_\d+_\d+_\d+", key or ""):
         return {"error": "잘못된 묶음 이름"}
-    path = os.path.join(_png_dir(), key + ".png")
+    path = _png_path(key)
     if os.path.exists(path):
         return {"ready": True, "path": path}
     job = _jobs.get(key)
