@@ -1407,8 +1407,10 @@ class TelegramLive:
         if s.get("error"):
             await self._send(client, token, chat_id, html.escape(s["error"]))
             return
+        auto = "켜짐 - 새 버전이 나오면 2분 안에 알아서 업데이트" if s.get("auto", False) else "꺼짐 - 알림의 [업데이트] 버튼으로"
         if not s["available"]:
-            await self._send(client, token, chat_id, f"✅ 최신 버전입니다 ({html.escape(str(s['current']))})")
+            await self._send(client, token, chat_id, f"✅ 최신 버전입니다 ({html.escape(str(s['current']))})\n자동 업데이트: {auto}",
+                             reply_markup={"inline_keyboard": [[updater.auto_button()]]})
             return
         title, body, buttons = updater.offer_message(s["current"], s["latest"])
         await self._send(client, token, chat_id, f"<b>{html.escape(title)}</b>\n{html.escape(body)}",
@@ -1419,6 +1421,14 @@ class TelegramLive:
         from services import updater
         parts = data.split(":")
         action = parts[1] if len(parts) > 1 else ""
+        if action == "auto":
+            on = (parts[2] if len(parts) > 2 else "") == "on"
+            updater.set_auto(on)
+            await self._send(client, token, chat_id,
+                             "▶️ 자동 업데이트를 켰습니다. 새 버전이 나오면 2분 안에 받아서 서버를 다시 켭니다 (1~2분 동안 잠금 감시가 멈춤)."
+                             if on else "⏸ 자동 업데이트를 껐습니다. 새 버전이 나오면 [업데이트] 버튼 알림만 보냅니다.",
+                             reply_markup={"inline_keyboard": [[updater.auto_button()]]})
+            return "켰습니다" if on else "껐습니다"
         if action == "no":
             if message_id:
                 await self._call(client, token, "editMessageText", chat_id=chat_id, message_id=message_id,

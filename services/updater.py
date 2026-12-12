@@ -6,12 +6,17 @@
 #       {"version": "0.1.2", "repo": "owner/name"}
 #     → 이 파일이 없으면 (git 으로 받은 개발 폴더, 개인 서버) 업데이트 기능을 쓰지 않는다.
 #
-#   1) 확인: 서버 시작 때와 6시간마다 GitHub API(releases/latest) 조회. 새 버전이면 텔레그램으로 한 번 알림
-#   2) 적용: 관리 화면 [업데이트] → zip 을 data/update/ 에 받아 풀고, 표시 파일(apply.flag)을 만든 뒤 서버를 끈다
+#   1) 확인: 서버 시작 때와 2분마다(자동 업데이트를 끄면 6시간마다) GitHub API(releases/latest) 조회
+#      - 끔(기본): 텔레그램으로 [업데이트] 버튼 알림 한 번
+#      - 자동 업데이트 켬 (텔레그램 /update 에서 켜기 · 끄기): 새 버전이 보이면 바로 2) 를 함 (시작 · 완료 알림)
+#      - data/update/update.now 파일(안에 목표 버전, 예: 0.18.78)이 생기면 (배포한 쪽이 서버 data 폴더에 넣음)
+#        그 버전 설치 파일이 준비되는 대로 바로 2)
+#        - 30초마다 확인 · 설치 파일이 아직 없으면 1분마다 다시 (20분까지) · 자동 업데이트 설정과 상관없이
+#   2) 적용: 자동 / update.now / 관리 화면 · 텔레그램 [업데이트] → zip 을 data/update/ 에 받아 풀고, 표시 파일(apply.flag)을 만든 뒤 서버를 끈다
 #   3) start.bat 이 서버가 꺼진 걸 보고 util/apply_update.py 로 파일을 바꾸고(data·uploads·venv·.env 는 그대로)
 #      패키지를 맞춘 다음 서버를 다시 켠다. DB 구조 변경은 서버가 켜질 때 자동 (db/migrate.py)
 #
-# 업데이트는 사용자가 버튼을 눌렀을 때만 한다 (매매 중에 서버가 갑자기 재시작되지 않게).
+# 자동 업데이트를 끄면 사용자가 버튼을 눌렀을 때만 한다 (매매 중에 서버가 갑자기 재시작되지 않게).
 
 import asyncio
 import hashlib
@@ -30,8 +35,12 @@ RELEASE_FILE = os.path.join(BASE_DIR, "release.json")
 UPDATE_DIR = os.path.join(BASE_DIR, "data", "update")
 STATE_FILE = os.path.join(UPDATE_DIR, "state.json")
 FLAG_FILE = os.path.join(UPDATE_DIR, "apply.flag")
+NOW_FILE = os.path.join(UPDATE_DIR, "update.now")       # 이 파일이 생기면 지금 바로 업데이트 (배포 직후)
+NOW_WAIT_SEC = 20 * 60
 NEW_DIR = os.path.join(UPDATE_DIR, "new")
 CHECK_EVERY_SEC = 6 * 3600
+AUTO_EVERY_SEC = 120          # 자동 업데이트일 때 확인 간격 (GitHub 익명 한도 시간당 60번 안쪽)
+AUTO_MAX_FAIL = 2             # 같은 버전 자동 업데이트가 이만큼 실패하면 버튼 알림으로
 GITHUB_API = os.getenv("TRADEROS_UPDATE_API", "https://api.github.com")   # 시험할 때만 바꿈
 
 status: dict = {"checking": False, "downloading": False, "error": None, "progress": None}
@@ -103,6 +112,17 @@ def _write_state(st: dict) -> None:
     os.replace(tmp, STATE_FILE)
 
 
+def auto_on() -> bool:
+    """자동 업데이트 (기본 끔 - 다른 사람 서버가 장중에 갑자기 재시작되지 않게) - data/update/state.json 의 auto"""
+    return bool(_read_state().get("auto", False))
+
+
+def set_auto(on: bool) -> None:
+    st = _read_state()
+    st["auto"] = bool(on)
+    _write_state(st)
+
+
 def summary() -> dict:
     """관리 화면에 보여줄 상태"""
     info = release_info()
@@ -118,6 +138,7 @@ def summary() -> dict:
         "available": bool(info and latest.get("version") and _ver(latest["version"]) > _ver(current)),
         "checked_at": st.get("checked_at"),
         "pending_restart": os.path.exists(FLAG_FILE),
+        "auto": bool(st.get("auto", False)),
         **status,
     }
 
@@ -148,12 +169,21 @@ async def check(notify: bool = True) -> dict:
             "asset_size": asset.get("size") if asset else None,
             "asset_digest": asset.get("digest") if asset else None,   # "sha256:..." (GitHub 가 알려주면)
         }
-        # 지금 버전 다음부터 최신까지 모든 릴리스의 노트 (여러 버전을 건너뛰어도 바뀐 점을 다 보이게)
-        latest["between"] = await _between(info["repo"], info["version"], latest)
+        newer = _ver(latest["version"]) > _ver(info["version"])
+        # 지금 버전 다음부터 최신까지 모든 릴리스의 노트 (여러 버전을 건너뛰어도 바뀐 점을 다 보이게) - 새 버전일 때만
+        latest["between"] = await _between(info["repo"], info["version"], latest) if newer else []
         st = _read_state()
         st.update(latest=latest, checked_at=time.time())
-        newer = _ver(latest["version"]) > _ver(info["version"])
-        if notify and newer and st.get("notified") != latest["version"]:
+        fails = (st.get("auto_fail") or {}).get(latest["version"], 0)
+        if (notify and newer and st.get("auto", False) and latest.get("asset_url") and fails < AUTO_MAX_FAIL
+                and not status.get("downloading") and not os.path.exists(FLAG_FILE)):
+            _write_state(st)
+            try:
+                apply_in_background("자동 업데이트")
+            except RuntimeError as e:
+                print(f"[update] 자동 업데이트 못 함: {e}")
+            return summary()
+        if notify and newer and st.get("notified") != latest["version"] and (not st.get("auto", False) or fails >= AUTO_MAX_FAIL):
             st["notified"] = latest["version"]
             try:
                 from services.telegram_service import TelegramService
@@ -293,7 +323,13 @@ def offer_message(current: str, latest: dict) -> tuple[str, str, list]:
     row = [{"text": "⬆️ 업데이트", "callback_data": f"upd:ask:{latest['version']}"}]
     if latest.get("url"):
         row.append({"text": "📄 변경 내용", "url": latest["url"]})
-    return f"⬆️ TraderOS 새 버전 {latest['version']}", "\n".join(body), [row]
+    return f"⬆️ TraderOS 새 버전 {latest['version']}", "\n".join(body), [row, [auto_button()]]
+
+
+def auto_button() -> dict:
+    """텔레그램 자동 업데이트 켜기 · 끄기 버튼"""
+    return ({"text": "⏸ 자동 업데이트 끄기", "callback_data": "upd:auto:off"} if auto_on()
+            else {"text": "▶️ 자동 업데이트 켜기", "callback_data": "upd:auto:on"})
 
 
 def _notify(title: str, body: str, buttons: list | None = None, wait: bool = False) -> None:
@@ -320,21 +356,62 @@ def _report_after_restart() -> None:
     if now and _ver(now) >= _ver(job.get("to") or ""):
         _notify("✅ TraderOS 업데이트 완료", f"{job.get('from')} → {now}\n서버가 다시 켜졌습니다.")
     else:
+        fl = st.get("auto_fail") or {}                     # 바꿨는데 버전이 그대로면 자동으로 계속 다시 하지 않게
+        fl[job.get("to") or "?"] = fl.get(job.get("to") or "?", 0) + 1
+        st["auto_fail"] = fl
+        _write_state(st)
         _notify("⚠️ TraderOS 업데이트 확인 필요",
                 f"{job.get('from')} → {job.get('to')} 업데이트 후 버전이 {now} 입니다.\n"
                 f"start.bat 창의 [update] 메시지를 확인하거나, 관리 화면 '업데이트' 탭에서 다시 시도하세요.")
 
 
 async def loop() -> None:
-    """서버 시작 때와 6시간마다 확인"""
+    """서버 시작 때, 그 뒤로 2분마다 (자동 업데이트를 끄면 6시간마다) 확인"""
     if release_info() is None:
         return
     await asyncio.sleep(10)
     _report_after_restart()
     await asyncio.sleep(20)    # 서버가 다 켜진 뒤에
+    last = now_last = 0.0
     while True:
-        await check()
-        await asyncio.sleep(CHECK_EVERY_SEC)
+        try:
+            if os.path.exists(NOW_FILE) and time.time() - now_last >= 60:
+                now_last = time.time()
+                await _update_now()
+        except Exception as e:
+            print(f"[update] update.now 처리 실패: {e}")
+        if time.time() - last >= (AUTO_EVERY_SEC if auto_on() else CHECK_EVERY_SEC):
+            last = time.time()
+            await check()
+        await asyncio.sleep(30)
+
+
+async def _update_now() -> None:
+    """update.now - 새 버전 설치 파일이 보이면 바로 업데이트. 아직이면 다음에 다시 (20분 넘으면 포기)"""
+    age = time.time() - os.path.getmtime(NOW_FILE)
+    if status.get("downloading") or os.path.exists(FLAG_FILE):
+        return
+    s = await check(notify=False)
+    if s["available"] and (s["latest"] or {}).get("asset_url"):
+        os.remove(NOW_FILE)
+        try:
+            apply_in_background("배포 직후")
+        except RuntimeError as e:
+            print(f"[update] update.now: {e}")
+        return
+    try:
+        target = open(NOW_FILE, encoding="utf-8").read().strip().lstrip("vV")    # 파일 안에 목표 버전 (예: 0.18.78)
+    except OSError:
+        target = ""
+    done = (_ver(s["current"]) >= _ver(target)) if target[:1].isdigit() else (age > 600 and not s.get("error"))
+    if not s["available"] and done:
+        os.remove(NOW_FILE)                               # 이미 그 버전 (또는 목표 없이 10분 동안 새 버전 없음)
+        print(f"[update] update.now: 이미 최신 버전 {s['current']}")
+        return
+    if age > NOW_WAIT_SEC:
+        os.remove(NOW_FILE)
+        _notify("⚠️ 바로 업데이트 못 함", f"20분 동안 새 버전 설치 파일이 보이지 않았습니다 (지금 {s['current']}).\n"
+                "/update 로 확인해 주세요." + (f"\n{s['error']}" if s.get("error") else ""))
 
 
 def _download_and_extract(latest: dict) -> None:
@@ -431,7 +508,14 @@ def apply_in_background(source: str = "관리 화면") -> dict:
         except Exception as e:
             status.update(downloading=False, error=f"업데이트 실패: {e}")
             print(f"[update] 실패: {e}")
-            _notify("❌ 업데이트 실패", f"{e}\n서버는 그대로 켜져 있습니다.")
+            if source == "자동 업데이트":
+                st = _read_state()
+                fl = st.get("auto_fail") or {}
+                fl[s["latest"]["version"]] = fl.get(s["latest"]["version"], 0) + 1
+                st["auto_fail"] = fl
+                _write_state(st)
+            _notify("❌ 업데이트 실패", f"{e}\n서버는 그대로 켜져 있습니다."
+                    + ("\n(자동 업데이트를 한 번 더 해 보고, 또 실패하면 [업데이트] 버튼 알림을 보냅니다)" if source == "자동 업데이트" else ""))
         finally:
             _lock.release()
 
