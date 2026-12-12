@@ -1550,6 +1550,10 @@ class TelegramLive:
                     elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
                         from services import zones              # 매물대 표시 · 도착 알림
                         await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/일지") or text.startswith("/journal")):
+                        from services import journal              # 매매일지 자동 차트 (5분 · 1시간 + 표 + 규칙 점검)
+                        asyncio.get_running_loop().create_task(
+                            journal.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
                     elif mine and (text.startswith("/비중") or text.startswith("/size")):
                         from services import size_rule            # 비중 1% 규칙 (진입 알림에 기준의 몇 배인지)
                         await size_rule.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1979,6 +1983,7 @@ class TelegramLive:
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},
+                            {"command": "journal", "description": "매매일지 차트 - 5분 · 1시간 + 표 + 규칙 점검 (/일지 · /일지 12-10)"},
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},
                             {"command": "accounts", "description": "계좌 목록 · 기본 계좌(★) 바꾸기 (/계좌)"},

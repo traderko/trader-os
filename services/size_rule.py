@@ -12,7 +12,7 @@ from __future__ import annotations
 
 STEP = {"gold": 10.0, "nasdaq": 100.0, "oil": 1.0}      # 한 칸 (포인트)
 LABEL = {"gold": "골드", "nasdaq": "나스닥", "oil": "오일"}
-MIN_LOT = 0.01
+MIN_LOT = {"nasdaq": 0.1}                # 종목 최소 랏 (없으면 0.01)
 WARN_X = 1.5
 
 
@@ -47,11 +47,12 @@ def text(g: str, vol: float, balance: float, cs: float, pct: float = 1.0, side_v
            f"{LABEL[g]} {step:g}포인트 밀리면 -${loss:,.2f} (잔고 {loss / balance * 100:.1f}%)"]
     if side_vol and side_vol > vol + 1e-9:
         out.append(f"같은 방향 전체 {side_vol:g}lot · {step:g}포인트에 잔고 {side_vol * per_lot_step / balance * 100:.1f}%")
-    if unit < MIN_LOT:
-        out.append(f"잔고 ${balance:,.0f} 에서는 최소 랏 {MIN_LOT}lot 도 {MIN_LOT * per_lot_step / balance * 100:.1f}% 예요 "
-                   f"({pct:g}% 를 지키려면 잔고 ${MIN_LOT * per_lot_step * 100 / pct:,.0f} 이상).")
-    if x > WARN_X and vol > MIN_LOT + 1e-9:
-        out.append(f"⚠️ {pct:g}% 규칙보다 {x:.1f}배 커요 - 손절 10% 까지 버틸 칸이 그만큼 줄어요. 다음 진입은 {max(unit, MIN_LOT):.2f}lot 으로.")
+    ml = MIN_LOT.get(g, 0.01)
+    if unit < ml:
+        out.append(f"잔고 ${balance:,.0f} 에서는 최소 랏 {ml:g}lot 도 {ml * per_lot_step / balance * 100:.1f}% 예요 "
+                   f"({pct:g}% 를 지키려면 잔고 ${ml * per_lot_step * 100 / pct:,.0f} 이상).")
+    if x > WARN_X and vol > ml + 1e-9:
+        out.append(f"⚠️ {pct:g}% 규칙보다 {x:.1f}배 커요 - 손절 10% 까지 버틸 칸이 그만큼 줄어요. 다음 진입은 {max(unit, ml):.2f}lot 으로.")
     return "\n".join(out)
 
 

@@ -17,6 +17,7 @@ pywin32
 metatrader5
 pandas
 numpy
+matplotlib
 pyautogui
 pywinauto
 

@@ -1,0 +1,668 @@
+"""매매일지 자동 차트 (텔레그램 /일지) - 거래 묶음마다 '왼쪽 5분봉 · 오른쪽 1시간봉 + 아래 표 + 규칙 점검' 그림 한 장
+
+── 거래 묶음 ──
+  같은 계좌 · 같은 종목에서 앞 거래 청산 뒤 30분 안에 다음 진입이 있으면 한 묶음 (세션) · 4시간을 넘으면 나눔
+  표의 한 줄 = 같은 방향 · 90초 안에 같이 들어가고 같이 나간 거래들 (예: SELL 0.3 (3건))
+
+── 그림 ──
+  5분봉: 첫 진입 3시간 전 ~ 마지막 청산 1시간 반 뒤 · 1시간봉: 첫 진입 4일 전 ~ 마지막 청산 10시간 뒤
+  매물대 · 횡보 구간 · AM · BOB = 첫 진입 시점 기준으로 다시 계산 (services/zones.py compute, 그때 보이던 것)
+  주요 가격선(전일 · 저번주 고저 · 오늘 시가) · 장마다 시가박스(첫 1시간봉) · 20 이평
+  진입 ▲(매수) ▼(매도) · 청산 ● · 점선 = 진입→청산 (초록 = 이익, 빨강 = 손실) · #번호 = 표의 줄
+
+── 규칙 점검 (그림 오른쪽 아래 · 메시지) ──
+  비중 1%: 한 칸(골드 10 · 나스닥 100 · 오일 1포인트) 밀리면 잔고 1% 인 랏 대비 몇 배 (services/size_rule.py)
+  묶음 손실 10%: 같은 묶음 안에서 (실현 + 평가 손실)이 잔고의 몇 %까지 갔는지 - 5분봉의 가장 불리한 가격으로
+  반대 방향 연속 진입: 30분 안에 매수 ↔ 매도를 바꿔 들어간 횟수 (1구간 회피 규칙 4번)
+  손절 직후 재진입: 손실 청산 5분 안에 다시 들어간 횟수
+  매물대 위치: 진입이 매물대 끝자락 · 중간 · 불리한 쪽 · 밖 몇 번
+  잘한 것 하나 · 고칠 것 하나 (규칙으로 고름)
+
+── 언제 ──
+  /일지 = 오늘(브로커 날짜 아님 - 한국 07:00 기준 하루) · /일지 12-10 · /일지 어제
+  자동: 묶음이 끝나고 60분 동안 새 진입이 없으면 그 묶음 그림을 보냄 (기본 켜짐 · /일지 자동 끄기)
+  그림 그리기는 matplotlib (requirements.txt)
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import time
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+UTC = timezone.utc
+GAP_SEC = 30 * 60            # 이만큼 비면 다른 묶음
+SPAN_SEC = 4 * 3600          # 묶음이 이보다 길어지면 다음 진입부터 새 묶음 (차트가 너무 길어지지 않게)
+END_SEC = 60 * 60            # 자동: 마지막 청산 뒤 이만큼 새 진입이 없으면 묶음 끝
+ROW_SEC = 90                 # 같이 들어가고 나간 거래 = 한 줄
+FLIP_SEC = 30 * 60
+REVENGE_SEC = 5 * 60
+DAY_START_H = 7              # 하루 = 한국 07:00 ~ 다음 날 07:00
+MAX_ROWS = 12
+STATE = "journal.json"
+LOOP_SEC = 300
+STEP = {"gold": 10.0, "nasdaq": 100.0, "oil": 1.0}
+MIN_LOT = {"nasdaq": 0.1}                # 종목 최소 랏 (없으면 0.01)
+WARN_X = 1.5
+LABEL = {"gold": "골드", "nasdaq": "나스닥", "oil": "오일", "btc": "비트"}
+
+BG, FG, GRID = "#131722", "#D1D4DC", "#2A2E39"
+UP, DN = "#26A69A", "#EF5350"
+C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#5B6B9A", "#F0A030", "#C8B040", "#8A8F9C", "#7CFC00"
+
+
+# ── 설정 · 보낸 기록 ──
+def _path() -> str:
+    from db.session import DATA_DIR
+    return os.path.join(DATA_DIR, STATE)
+
+
+def _load() -> dict:
+    try:
+        with open(_path(), encoding="utf-8") as f:
+            st = json.load(f)
+    except Exception:
+        st = {}
+    st.setdefault("auto", True)
+    st.setdefault("sent", {})
+    return st
+
+
+def _save(st: dict) -> None:
+    tmp = _path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(tmp, _path())
+
+
+# ── 거래 → 묶음 · 줄 ──
+def _ts(d) -> float:
+    if isinstance(d, str):
+        d = datetime.fromisoformat(d)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=UTC)
+    return d.timestamp()
+
+
+def sessions(trades: list[dict]) -> list[list[dict]]:
+    """trades = [{open, close (epoch), side, vol, po, pc, pnl, bal, ticket}] 같은 계좌 · 같은 종목 → 묶음들"""
+    out: list[list[dict]] = []
+    last_close = None
+    for t in sorted(trades, key=lambda x: x["open"]):
+        if (out and last_close is not None and t["open"] - last_close <= GAP_SEC
+                and t["open"] - out[-1][0]["open"] <= SPAN_SEC):
+            out[-1].append(t)
+            last_close = max(last_close, t["close"])
+        else:
+            out.append([t])
+            last_close = t["close"]
+    return out
+
+
+def rows(sess: list[dict]) -> list[dict]:
+    out: list[dict] = []
+    for t in sorted(sess, key=lambda x: (x["open"], x["close"])):
+        r = next((r for r in out[::-1] if r["side"] == t["side"] and abs(r["open"] - t["open"]) <= ROW_SEC
+                  and abs(r["close"] - t["close"]) <= ROW_SEC), None)
+        if r is None:
+            out.append({**t, "n": 1, "ts": [t]})
+        else:
+            r["ts"].append(t)
+            v = r["vol"] + t["vol"]
+            r["po"] = (r["po"] * r["vol"] + t["po"] * t["vol"]) / v
+            r["pc"] = (r["pc"] * r["vol"] + t["pc"] * t["vol"]) / v
+            r["vol"], r["pnl"], r["n"] = v, r["pnl"] + t["pnl"], r["n"] + 1
+            r["close"] = max(r["close"], t["close"])
+    return out
+
+
+def _dir(side: str) -> int:
+    return 1 if side == "BUY" else -1
+
+
+def excursion(r: dict, m1: list[dict]) -> tuple[float, float]:
+    """(최대 이익 pt, 최대 손실 pt) - 진입 분 ~ 청산 분 1분봉 (진입 분 안의 진입 전 가격이 섞일 수 있음)"""
+    d = _dir(r["side"])
+    hs = [c for c in m1 if r["open"] // 60 * 60 <= c["t"] <= r["close"]]
+    if not hs:
+        return 0.0, 0.0
+    hi, lo = max(c["h"] for c in hs), min(c["l"] for c in hs)
+    fav = (hi - r["po"]) if d > 0 else (r["po"] - lo)
+    adv = (r["po"] - lo) if d > 0 else (hi - r["po"])
+    return max(0.0, fav), max(0.0, adv)
+
+
+# ── 규칙 점검 ──
+def _zone_spot(is_buy: bool, price: float, z: dict | None) -> str:
+    if not z:
+        return "?"
+    from services.zones import _entry_zones
+    zs = _entry_zones(z)
+    inside = [x for x in zs if x[1] <= price <= x[2]]
+    if not inside:
+        return "밖"
+    _, lo, hi = max(inside, key=lambda x: x[1]) if is_buy else min(inside, key=lambda x: x[2])
+    f = (price - lo) / (hi - lo)
+    f = f if is_buy else 1 - f
+    return "끝자락" if f <= 1 / 3 else "중간" if f <= 2 / 3 else "불리"
+
+
+def review(group: str, sess: list[dict], rs: list[dict], m1: list[dict], cs: float, z: dict | None) -> dict:
+    """규칙 점검 결과 {lines, bad, good, unit, bal, dd, ...}"""
+    bal = next((t["bal"] for t in sorted(sess, key=lambda x: x["close"]) if t.get("bal")), 0.0) or 0.0
+    step = STEP.get(group)
+    unit = bal * 0.01 / (step * cs) if bal > 0 and step and cs > 0 else 0.0
+    ml = MIN_LOT.get(group, 0.01)
+    ueff = max(unit, ml) if unit else 0.0               # 잔고가 작으면 최소 랏 기준으로 봄
+    for r in rs:
+        r["x"] = r["vol"] / unit if unit else 0.0
+        r["over"] = bool(ueff and r["vol"] > WARN_X * ueff + 1e-9)
+    pnl = sum(t["pnl"] for t in sess)
+    # 묶음 손실 최대 (실현 + 평가) - 1분봉마다 가장 불리한 가격으로
+    dd, dd_t = 0.0, None
+    t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
+    for c in m1:
+        if not (t0 - 60 < c["t"] <= t1):
+            continue
+        end = c["t"] + 60
+        real = sum(t["pnl"] for t in sess if t["close"] <= c["t"])
+        flo = 0.0
+        for t in sess:
+            if t["open"] < end and t["close"] > c["t"]:
+                worst = c["l"] if t["side"] == "BUY" else c["h"]
+                flo += (worst - t["po"]) * _dir(t["side"]) * t["vol"] * cs
+        v = real + flo
+        if v < dd:
+            dd, dd_t = v, c["t"]
+    dd_pct = -dd / bal * 100 if bal > 0 else 0.0
+    # 같은 방향 최대 동시 랏
+    stack = 0.0
+    for t in sess:
+        s = sum(u["vol"] for u in sess if u["side"] == t["side"] and u["open"] <= t["open"] < u["close"])
+        stack = max(stack, s)
+    flips = sum(1 for a, b in zip(rs, rs[1:]) if a["side"] != b["side"] and b["open"] - a["open"] <= FLIP_SEC)
+    revenge = 0
+    for i, r in enumerate(rs):
+        if any(p["pnl"] < 0 and 0 <= r["open"] - p["close"] <= REVENGE_SEC for p in rs[:i]):
+            revenge += 1
+    spots: dict[str, int] = {}
+    for r in rs:
+        k = _zone_spot(r["side"] == "BUY", r["po"], z)
+        spots[k] = spots.get(k, 0) + 1
+    big = [r for r in rs if r["over"]]
+    maxx = max((r["x"] for r in rs), default=0.0)
+    maxe = max((r["vol"] / ueff for r in rs), default=0.0) if ueff else 0.0
+    lines = [f"거래 {len(sess)}건 · {len(rs)}줄 · 손익 {pnl:+,.2f}$" + (f" (잔고 {pnl / bal * 100:+.1f}%)" if bal > 0 else "")]
+    if unit:
+        lines.append(f"비중 1% = {unit:.3f}lot (잔고 ${bal:,.0f}) · 가장 큰 진입 {maxx:.1f}배 · 너무 큰 줄 {len(big)}개")
+        if unit < ml:
+            lines.append(f"잔고가 작아 최소 {ml:g}lot 도 {ml / unit:.1f}% - 최소 랏 기준으로 봄")
+        lines.append(f"같은 방향 최대 동시 {stack:g}lot = 1%의 {stack / unit:.1f}배")
+    lines.append(f"묶음 손실 최대 {dd_pct:.1f}% (한도 10%)" + (f" · {datetime.fromtimestamp(dd_t, KST):%H:%M}" if dd_t else ""))
+    lines.append(f"반대 방향 연속 진입 {flips}번 · 손절 5분 안 재진입 {revenge}번")
+    if z:
+        lines.append("매물대 위치: " + " · ".join(f"{k} {v}" for k, v in sorted(spots.items(), key=lambda kv: -kv[1])))
+    # 고칠 것 하나 (가장 큰 문제부터)
+    bad = None
+    if dd_pct > 10:
+        bad = f"묶음 손실이 잔고의 {dd_pct:.0f}%까지 갔어요 - 10%에서 끊었어야 해요"
+    elif ueff and maxe > 3:
+        bad = f"비중이 기준의 {maxe:.0f}배인 진입이 있었어요 - 랏을 {ueff:.2f}로"
+    elif flips >= 3:
+        bad = f"30분 안에 방향을 {flips}번 바꿨어요 - 익절은 해도 반대 진입은 쉬기"
+    elif revenge >= 2:
+        bad = f"손절하고 5분 안에 {revenge}번 다시 들어갔어요"
+    elif spots.get("중간", 0) + spots.get("불리", 0) > spots.get("끝자락", 0):
+        bad = "매물대 중간 · 불리한 쪽 진입이 끝자락보다 많았어요"
+    # 잘한 것 하나: 비중을 지킨 이익 중 가장 큰 것
+    ok = [r for r in rs if r["pnl"] > 0 and not r["over"]]
+    best = max(ok, key=lambda r: r["pnl"], default=None)
+    good = None
+    if best:
+        i = rs.index(best) + 1
+        fav, _ = excursion(best, m1)
+        good = (f"#{i} {best['side']} {best['vol']:g}lot → {best['pnl']:+.2f}$ ({(best['pc'] - best['po']) * _dir(best['side']):+.1f}pt)"
+                + (" · 비중을 지킨 채 길게 들고 감" if fav and abs(best['pc'] - best['po']) >= 0.5 * fav else ""))
+    return {"lines": lines, "bad": bad, "good": good, "unit": unit, "bal": bal, "pnl": pnl, "dd": dd_pct,
+            "flips": flips, "revenge": revenge, "spots": spots, "maxx": maxx}
+
+
+# ── 시가박스 (장마다 첫 1시간봉) ──
+def opening_boxes(c1h: list[dict], t0: float, t1: float) -> list[tuple[str, float, float, float]]:
+    from services import grid
+    out, seen = [], set()
+    for sid, nm in (("asia", "아시아"), ("euro", "유로"), ("us", "미장")):
+        t = datetime.fromtimestamp(t1, KST)
+        for _ in range(8):
+            try:
+                op = grid.session_open(sid, t)
+            except Exception:
+                break
+            if op.timestamp() < t0 - 86400:
+                break
+            ot = op.timestamp()
+            c = next((c for c in c1h if c["t"] <= ot < c["t"] + 3600), None)
+            if c and (sid, c["t"]) not in seen:
+                seen.add((sid, c["t"]))
+                out.append((nm, ot, c["h"], c["l"]))
+            t = op - timedelta(minutes=1)
+    return out
+
+
+# ── 그림 ──
+def _font():
+    import logging
+    import matplotlib
+    logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
+    matplotlib.rcParams["font.family"] = ["Malgun Gothic", "NanumGothic", "Noto Sans CJK KR", "Noto Sans CJK JP",
+                                          "AppleGothic", "DejaVu Sans"]
+    matplotlib.rcParams["axes.unicode_minus"] = False
+
+
+def _merge_levels(levels: list[tuple[str, float]], tol: float) -> list[tuple[str, float]]:
+    out: list[list] = []
+    for n, p in sorted(levels, key=lambda x: x[1]):
+        if out and p - out[-1][2] <= tol:
+            out[-1][0] += " · " + n
+            out[-1][1].append(p)
+        else:
+            out.append([n, [p], p])
+    return [(n, sum(ps) / len(ps)) for n, ps, _ in out]
+
+
+def _sma(cs: list[dict], n: int = 20) -> dict[int, float]:
+    out, s = {}, 0.0
+    for i, c in enumerate(cs):
+        s += c["c"]
+        if i >= n:
+            s -= cs[i - n]["c"]
+        if i >= n - 1:
+            out[c["t"]] = s / n
+    return out
+
+
+def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: list[dict], group: str, title: str,
+           show_labels: bool, ob_from: float = 0.0, ma_map: dict | None = None):
+    from matplotlib.patches import Rectangle
+    n = len(cs)
+    if n == 0:
+        ax.text(0.5, 0.5, "봉 없음", color=FG, transform=ax.transAxes, ha="center")
+        return
+    ts = [c["t"] for c in cs]
+
+    def xi(t: float) -> float:
+        """시각 → 봉 번호 (봉 사이는 비례)"""
+        import bisect
+        i = bisect.bisect_right(ts, t) - 1
+        if i < 0:
+            return -0.5
+        return i + min(1.0, (t - ts[i]) / tf_sec) - 0.5
+
+    lo = min(c["l"] for c in cs)
+    hi = max(c["h"] for c in cs)
+    for r in rs:
+        lo, hi = min(lo, r["po"], r["pc"]), max(hi, r["po"], r["pc"])
+    pad = (hi - lo) * 0.06 or 1.0
+    y0, y1 = lo - pad, hi + pad
+    # 시가박스
+    for nm, ot, h, l in oboxes:
+        if ot < ob_from or ot > ts[-1] + tf_sec or ot + 86400 < ts[0] or h < y0 or l > y1:
+            continue
+        a, b = max(-0.5, xi(ot)), min(n - 0.5, xi(ot + 86400))
+        ax.add_patch(Rectangle((a, l), b - a, h - l, fill=True, fc=C_OB, alpha=0.07, ec=C_OB, ls=":", lw=1))
+        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=C_OB, fontsize=11, va="top" if h >= y1 else "bottom", alpha=0.95,
+                clip_on=True)
+    # 매물대 · AM · BOB
+    if z:
+        for b in z.get("boxes") or []:
+            if b["hi"] < y0 or b["lo"] > y1:
+                continue
+            a = max(-0.5, xi(b["t0"]))
+            col = C_RANGE if b.get("range") else C_BOX
+            ax.add_patch(Rectangle((a, b["lo"]), n - 0.5 - a, b["hi"] - b["lo"], fc=col, alpha=0.06 if b.get("range") else 0.14,
+                                   ec=col, lw=0.8))
+        for k, zs in (("AM", z.get("am") or []), ("BOB", z.get("bob") or [])):
+            for q in zs:
+                if q["hi"] < y0 or q["lo"] > y1:
+                    continue
+                a = max(-0.5, xi(q["t"]))
+                col = DN if (q["side"] == 1) == (k == "AM") else UP
+                ax.add_patch(Rectangle((a, q["lo"]), n - 0.5 - a, q["hi"] - q["lo"], fc=col, alpha=0.04 if q.get("news") else 0.12,
+                                       ec=col, lw=0.6, ls="--"))
+    # 캔들
+    for i, c in enumerate(cs):
+        o = c.get("o") if c.get("o") is not None else (cs[i - 1]["c"] if i else c["c"])
+        cl = c["c"] if c.get("c") is not None else o
+        col = UP if cl >= o else DN
+        ax.vlines(i, c["l"], c["h"], color=col, lw=0.8)
+        ax.add_patch(Rectangle((i - 0.35, min(o, cl)), 0.7, max(abs(cl - o), (y1 - y0) * 0.0015), fc=col, ec=col, lw=0.4))
+    # 20 이평
+    mm = ma_map if ma_map is not None else _sma(cs)
+    ma = [mm.get(c["t"]) for c in cs]
+    xs = [i for i in range(n) if ma[i] is not None]
+    if xs:
+        ax.plot(xs, [ma[i] for i in xs], color=C_MA, lw=1.4, alpha=0.8)
+    # 주요 가격선
+    for nm, p in levels:
+        if y0 <= p <= y1:
+            ax.axhline(p, color=C_LV, lw=0.9, alpha=0.7)
+            if show_labels:
+                ax.text(n - 0.5, p, f" {nm} {_fmt(p, group)}", color=C_LV, fontsize=12, va="center", ha="left", clip_on=False)
+    # 거래
+    for k, r in enumerate(rs, 1):
+        xa, xb = xi(r["open"]), xi(r["close"])
+        if xb < -0.5 or xa > n - 0.5:
+            continue
+        win = r["pnl"] >= 0
+        ax.plot([xa, xb], [r["po"], r["pc"]], color=UP if win else DN, lw=1.2, ls="--", alpha=0.9)
+        ax.scatter([xa], [r["po"]], marker="^" if r["side"] == "BUY" else "v", s=170 if r["n"] == 1 else 240,
+                   color="#4CAF50" if r["side"] == "BUY" else "#FF5252", edgecolors="white", linewidths=0.6, zorder=5)
+        ax.scatter([xb], [r["pc"]], marker="o", s=55, color="white", zorder=5)
+        if not show_labels:                          # 번호는 5분봉에만 (1시간봉은 겹쳐서)
+            ax.text(xa, r["po"], f" #{k}", color="white", fontsize=12, va="bottom" if r["side"] == "BUY" else "top", zorder=6)
+    ax.set_xlim(-0.5, n - 0.5)
+    ax.set_ylim(y0, y1)
+    ax.set_facecolor(BG)
+    ax.grid(color=GRID, lw=0.5)
+    ax.tick_params(colors=FG, labelsize=11)
+    for s in ax.spines.values():
+        s.set_color(GRID)
+    ax.yaxis.tick_left()
+    step = max(1, n // (8 if tf_sec < 3600 else 5))
+    ticks = list(range(0, n, step))
+    fmt = "%H:%M" if tf_sec < 3600 else "%m/%d %H시"
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([datetime.fromtimestamp(ts[i], KST).strftime(fmt) for i in ticks])
+    ax.set_title(title, color=FG, fontsize=14, loc="left")
+
+
+def _fmt(p: float, group: str) -> str:
+    return f"{p:,.2f}" if group in ("gold", "oil") else f"{p:,.1f}"
+
+
+def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: list[dict], z: dict | None,
+           levels: list[tuple[str, float]], oboxes, rv: dict, acc_name: str, m1: list[dict] | None = None) -> bytes:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    _font()
+    t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
+    w5 = [c for c in c5 if t0 - 3 * 3600 <= c["t"] <= t1 + 5400][-420:]
+    w1 = [c for c in c1h if t0 - 4 * 86400 <= c["t"] <= t1 + 10 * 3600][-130:]
+    atr = (z or {}).get("atr") or 0
+    lv = _merge_levels(levels, 0.3 * atr if atr else 0)
+    fig = plt.figure(figsize=(18, 10.5), dpi=100, facecolor=BG)
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.55, 1], height_ratios=[2.3, 1.45], hspace=0.14, wspace=0.08,
+                          left=0.045, right=0.875, top=0.93, bottom=0.02)
+    a5, a1 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
+    d0, d1 = datetime.fromtimestamp(t0, KST), datetime.fromtimestamp(t1, KST)
+    lab = LABEL.get(group, group)
+    _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ma_map=_sma(c5))
+    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ma_map=_sma(c1h))
+    pnl = rv["pnl"]
+    wd = "월화수목금토일"[d0.weekday()]
+    fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl:+,.2f}$"
+                 + (f" ({pnl / rv['bal'] * 100:+.1f}%)" if rv["bal"] else ""),
+                 color=UP if pnl >= 0 else DN, fontsize=16, x=0.02, ha="left", y=0.985)
+    # 표
+    at = fig.add_subplot(gs[1, 0])
+    at.axis("off")
+    hdr = ["#", "진입 → 청산", "방향 · 랏", "손익 $", "pt", "최대 이익", "최대 손실", "1% 대비"]
+    show = list(enumerate(rs, 1))
+    if len(show) > MAX_ROWS:
+        show = show[:MAX_ROWS // 2] + [None] + show[-(MAX_ROWS // 2 - 1):]
+    cells, colors = [], []
+    for it in show:
+        if it is None:
+            cells.append(["…", f"{len(rs) - MAX_ROWS + 1}줄 생략", "", "", "", "", "", ""])
+            colors.append([FG] * 8)
+            continue
+        k, r = it
+        fav, adv = excursion(r, m1 or c5)
+        pt = (r["pc"] - r["po"]) * _dir(r["side"])
+        cells.append([f"#{k}", f"{datetime.fromtimestamp(r['open'], KST):%H:%M} → {datetime.fromtimestamp(r['close'], KST):%H:%M}",
+                      f"{r['side']} {r['vol']:g}" + (f" ({r['n']}건)" if r["n"] > 1 else ""), f"{r['pnl']:+,.2f}", f"{pt:+.1f}",
+                      f"+{fav:.1f}", f"-{adv:.1f}", f"{r['x']:.1f}배" if r.get("x") else "-"])
+        c = UP if r["pnl"] >= 0 else DN
+        colors.append([FG, FG, "#4CAF50" if r["side"] == "BUY" else "#FF5252", c, c, UP, DN,
+                       DN if r.get("over") else FG])
+    tb = at.table(cellText=cells, colLabels=hdr, loc="upper left", cellLoc="center",
+                  colWidths=[0.05, 0.19, 0.16, 0.11, 0.1, 0.12, 0.12, 0.1])
+    tb.auto_set_font_size(False)
+    tb.set_fontsize(12)
+    tb.scale(1, 1.4)
+    for (i, j), cell in tb.get_celld().items():
+        cell.set_edgecolor(GRID)
+        cell.set_facecolor("#1E222D" if i == 0 else BG)
+        cell.get_text().set_color(FG if i == 0 else colors[i - 1][j])
+    # 규칙 점검
+    ar = fig.add_subplot(gs[1, 1])
+    ar.axis("off")
+    txt = "규칙 점검\n" + "\n".join("· " + s for s in rv["lines"])
+    ar.text(0, 1, txt, color=FG, fontsize=13, va="top", linespacing=1.6)
+    y = 1 - (len(rv["lines"]) + 1.6) * 0.1
+    if rv.get("good"):
+        ar.text(0, y, "잘한 것: " + rv["good"], color=UP, fontsize=13, va="top", wrap=True)
+        y -= 0.12
+    if rv.get("bad"):
+        ar.text(0, y, "고칠 것: " + rv["bad"], color=DN, fontsize=13, va="top", wrap=True)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=BG)
+    plt.close(fig)
+    return buf.getvalue()
+
+
+# ── 데이터 모으기 ──
+async def _trades(day_from: float, day_to: float, aid: int | None = None) -> dict[tuple[int, str], list[dict]]:
+    """(계좌, 종목 묶음) → 거래들 - 청산이 이 기간 안 (보관한 계좌 빼고)"""
+    from sqlalchemy import select
+    from db.session import AsyncSessionLocal
+    from db.models.trade import Trade
+    from db.models.account import Account
+    from services import symbols
+    out: dict[tuple[int, str], list[dict]] = {}
+    async with AsyncSessionLocal() as db:
+        q = (select(Trade).join(Account).where(Account.archived == False)  # noqa: E712
+             .where(Trade.close_time >= datetime.fromtimestamp(day_from, UTC)).where(Trade.close_time < datetime.fromtimestamp(day_to, UTC)))
+        if aid:
+            q = q.where(Trade.account_id == aid)
+        for t in (await db.execute(q)).scalars().all():
+            g = symbols.group_of(t.symbol or "")
+            if not g or t.open_time is None or t.close_time is None:
+                continue
+            out.setdefault((t.account_id, g["key"]), []).append({
+                "ticket": t.ticket, "open": _ts(t.open_time), "close": _ts(t.close_time), "side": (t.position or "").upper(),
+                "vol": float(t.volume or 0), "po": float(t.price_open or 0), "pc": float(t.price_close or 0),
+                "pnl": float(t.profit or 0) + float(t.commission or 0), "bal": float(t.balance_before or 0), "magic": t.magic})
+    return out
+
+
+async def _m1(aid: int, group: str, t0: float, t1: float) -> list[dict]:
+    """1분봉 (최대 이익 · 손실, 묶음 손실 계산용) - 워커 /rates M1"""
+    from services.worker_client import worker_get
+    rows_ = await worker_get(aid, "/rates", {"symbol": group, "timeframe": "M1",
+                                             "from_ts": datetime.fromtimestamp(t0, UTC).isoformat(),
+                                             "to_ts": datetime.fromtimestamp(t1, UTC).isoformat()})
+    return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r["close"]), "o": float(r["open"])}
+            for r in rows_]
+
+
+async def _acc_name(aid: int) -> str:
+    try:
+        from db.session import AsyncSessionLocal
+        from db.models.account import Account
+        from services.account import acc_name
+        async with AsyncSessionLocal() as db:
+            a = await db.get(Account, aid)
+        return acc_name(a) if a else str(aid)
+    except Exception:
+        return str(aid)
+
+
+async def build_session(aid: int, group: str, sess: list[dict]) -> tuple[bytes, str]:
+    """묶음 하나 → (그림 PNG, 메시지)"""
+    from services import grid, zones, symbols
+    t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
+    d0 = datetime.fromtimestamp(t0, KST)
+    end = datetime.fromtimestamp(min(time.time(), t1 + 10 * 3600), KST)
+    c5 = await grid._candles(aid, group, "mt5", "5m", datetime.fromtimestamp(t0 - 4 * 3600, KST), end)
+    c1h = await grid._candles(aid, group, "mt5", "1h", d0 - timedelta(days=12), end)
+    try:
+        m1 = await _m1(aid, group, t0 - 120, t1 + 60)
+    except Exception as e:
+        print(f"[journal] 1분봉 실패 (5분봉으로): {e}")
+        m1 = []
+    m1 = m1 or c5
+    try:
+        z = await asyncio.wait_for(zones.compute(aid, group, d0, days=None, cache=False), 90)
+    except Exception as e:
+        print(f"[journal] 매물대 계산 실패 (빼고 그림): {e}")
+        z = None
+    h_before = [c for c in c1h if c["t"] + 3600 <= t0]
+    levels = zones.key_levels(h_before) if h_before else []
+    oboxes = opening_boxes(c1h, t0 - 4 * 86400, t1)
+    gi = next((g for g in symbols.groups() if g["key"] == group), None)
+    cs = float((gi or {}).get("point") or 1)
+    rs = rows(sess)
+    rv = review(group, sess, rs, m1, cs, z)
+    name = await _acc_name(aid)
+    png = await asyncio.to_thread(render, group, sess, rs, c5, c1h, z, levels, oboxes, rv, name, m1)
+    lab = LABEL.get(group, group)
+    msg = (f"📒 매매일지 · {name} · {lab} {d0:%m/%d %H:%M}~{datetime.fromtimestamp(t1, KST):%H:%M}\n"
+           + "\n".join("· " + s for s in rv["lines"])
+           + (f"\n👍 {rv['good']}" if rv.get("good") else "") + (f"\n✋ {rv['bad']}" if rv.get("bad") else ""))
+    return png, msg
+
+
+def day_range(d: date) -> tuple[float, float]:
+    a = datetime(d.year, d.month, d.day, DAY_START_H, tzinfo=KST)
+    return a.timestamp(), (a + timedelta(days=1)).timestamp()
+
+
+def trading_day(now: datetime | None = None) -> date:
+    now = (now or datetime.now(KST)).astimezone(KST)
+    return (now - timedelta(hours=DAY_START_H)).date()
+
+
+# ── 텔레그램 보내기 ──
+def _send_photo_sync(png: bytes, caption: str, chat_id: str | None = None) -> tuple[bool, str]:
+    import requests
+    from services.settings_service import telegram_cfg
+    cfg = telegram_cfg()
+    if not (cfg.get("bot_token") and (chat_id or cfg.get("chat_id"))):
+        return False, "텔레그램 설정 없음"
+    try:
+        r = requests.post(f"https://api.telegram.org/bot{cfg['bot_token']}/sendPhoto",
+                          data={"chat_id": chat_id or cfg["chat_id"], "caption": caption[:1000]},
+                          files={"photo": ("journal.png", png, "image/png")}, timeout=60)
+        j = r.json()
+        return bool(j.get("ok")), str(j.get("description") or "")
+    except Exception as e:
+        return False, str(e)
+
+
+def _parse_day(arg: str, now: datetime) -> date | None:
+    a = (arg or "").strip()
+    td = trading_day(now)
+    if not a or a in ("오늘", "today"):
+        return td
+    if a in ("어제", "yesterday"):
+        return td - timedelta(days=1)
+    a = a.replace("/", "-").replace(".", "-")
+    p = [x for x in a.split("-") if x]
+    try:
+        if len(p) == 2:
+            d = date(td.year, int(p[0]), int(p[1]))
+            return d if d <= td else date(td.year - 1, int(p[0]), int(p[1]))
+        if len(p) == 3:
+            y = int(p[0])
+            return date(y + 2000 if y < 100 else y, int(p[1]), int(p[2]))
+    except ValueError:
+        return None
+    return None
+
+
+async def cmd(live, client, token, cid: str, arg: str = "") -> None:
+    st = _load()
+    a = (arg or "").strip()
+    if a.startswith("자동"):
+        w = a.split()[1:] or [""]
+        if w[0] in ("켜기", "켜", "on", "끄기", "꺼", "off"):
+            st["auto"] = w[0] in ("켜기", "켜", "on")
+            _save(st)
+        await live._send(client, token, cid, f"📒 매매일지 자동 보내기: <b>{'켜짐' if st['auto'] else '꺼짐'}</b>\n"
+                                             "거래 묶음이 끝나고 60분 동안 새 진입이 없으면 그 묶음 차트를 보내요.\n"
+                                             "<i>/일지 자동 끄기 · /일지 자동 켜기</i>")
+        return
+    d = _parse_day(a, datetime.now(KST))
+    if d is None:
+        await live._send(client, token, cid, "예: <code>/일지</code> (오늘) · <code>/일지 어제</code> · <code>/일지 12-10</code> · "
+                                             "<code>/일지 자동 끄기</code>")
+        return
+    f, t = day_range(d)
+    data = await _trades(f, t)
+    if not data:
+        await live._send(client, token, cid, f"📒 {d:%m/%d} (한국 07:00 기준 하루) 에 청산한 거래가 없어요.")
+        return
+    jobs = [(aid, g, s) for (aid, g), ts in sorted(data.items()) for s in sessions(ts)]
+    await live._send(client, token, cid, f"📒 {d:%m/%d} 매매일지 · 묶음 {len(jobs)}개 그리는 중…")
+    for aid, g, s in jobs:
+        try:
+            png, msg = await build_session(aid, g, s)
+            ok, why = await asyncio.to_thread(_send_photo_sync, png, msg, cid)
+            if not ok:
+                await live._send(client, token, cid, f"⚠️ 그림을 보내지 못했어요: {why}")
+        except Exception as e:
+            from services.telegram_live import command_error_text
+            await live._send(client, token, cid, command_error_text(e))
+
+
+# ── 자동 (묶음이 끝나면) ──
+async def _auto_once(st: dict) -> None:
+    now = time.time()
+    data = await _trades(now - 36 * 3600, now)
+    for (aid, g), ts in data.items():
+        for s in sessions(ts):
+            last = max(t["close"] for t in s)
+            if now - last < END_SEC:
+                continue                                  # 아직 묶음이 이어질 수 있음
+            key = f"{aid}:{g}:{min(t['ticket'] for t in s)}"
+            if key in st["sent"]:
+                continue
+            st["sent"][key] = now
+            _save(st)
+            try:
+                png, msg = await build_session(aid, g, s)
+                ok, why = await asyncio.to_thread(_send_photo_sync, png, msg)
+                if not ok:
+                    print(f"[journal] 보내기 실패: {why}")
+            except Exception as e:
+                print(f"[journal] 일지 그림 실패: {e}")
+    for k in [k for k, v in st["sent"].items() if now - v > 7 * 86400]:
+        st["sent"].pop(k, None)
+
+
+async def loop() -> None:
+    await asyncio.sleep(90)
+    st = _load()
+    if not st["sent"]:                                    # 처음 켤 때 지난 묶음을 한꺼번에 보내지 않게
+        now = time.time()
+        try:
+            for (aid, g), ts in (await _trades(now - 36 * 3600, now)).items():
+                for s in sessions(ts):
+                    st["sent"][f"{aid}:{g}:{min(t['ticket'] for t in s)}"] = now
+            _save(st)
+        except Exception as e:
+            print(f"[journal] 시작 기록 실패: {e}")
+    while True:
+        try:
+            st = _load()
+            if st["auto"]:
+                await _auto_once(st)
+        except Exception as e:
+            print(f"[journal] 자동 일지 실패: {e}")
+        await asyncio.sleep(LOOP_SEC)

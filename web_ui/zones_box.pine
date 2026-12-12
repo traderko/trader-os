@@ -24,7 +24,7 @@
 //   선은 지금 봉 근처에만 짧게, 라벨은 오른쪽 끝. 멀리 있는 선은 '가까운 것만 보기' 범위로 숨김.
 // 알림: 지표의 알림 만들기 → 조건 'TraderOS 매물대 박스' → 'alert() 함수 호출만'
 //@version=6
-indicator("TraderOS 매물대 박스 · AM · BOB", shorttitle = "TOS 박스", overlay = true, max_boxes_count = 400, max_lines_count = 300, max_labels_count = 300)
+indicator("TraderOS 매물대 박스 · AM · BOB", shorttitle = "TOS 박스", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 300)
 
 // ── 설정 ──
 grpB     = "박스"
@@ -88,6 +88,9 @@ szSub    = f_size(txtSub)
 grpX     = "겹침 강조 · 보기 범위"
 nearShow = input.float(6, "지금 가격에서 몇 ATR 안만 보기 (0 = 모두)", minval = 0, step = 0.5, group = "겹침 강조 · 보기 범위",
      tooltip = "박스 시간봉 ATR 기준. 멀리 있는 박스 · AM · BOB 는 숨겨서 차트가 납작해지지 않게")
+review   = input.bool(false, "📼 복기 모드 (지난 날짜도 그대로 보이게)", group = grpX,
+     tooltip = "켜면: 멀리 있는 박스 · AM · BOB 를 접지 않고 원래 자리에 · 시가박스는 날마다 남김 · 전일 · 저번주 고저 · 오늘 시가는 계단선으로 지난 날짜에도 · AM · BOB 개수 늘림. 매매할 때는 꺼 두세요 (차트가 복잡해짐)")
+reviewDays = input.int(14, "복기 모드: 며칠 전까지", minval = 3, maxval = 60, group = grpX)
 hiOn     = input.bool(true, "겹치는 구간만 강조", group = grpX, tooltip = "박스 · AM · BOB 중 다른 종류와 가격대가 겹치면 진하게, 혼자면 흐리게")
 tStrong  = input.int(65, "겹친 곳 투명도 (0 = 진함)", minval = 0, maxval = 100, group = grpX)
 tWeak    = input.int(84, "혼자인 곳 투명도", minval = 0, maxval = 100, group = grpX)
@@ -136,7 +139,9 @@ colOB    = input.color(color.new(color.silver, 92), "시가박스 색", inline =
      [high[1], low[1], time[1], volume[1], hlc3[1], ta.percentile_nearest_rank(ta.tr(true), 336, 50)[1], ta.sma(close, maLen)[1]],
      lookahead = barmerge.lookahead_on)
 tfMs = timeframe.in_seconds(tfBox) * 1000
-keepMs = days * 86400000 * 7 / 5 + 3 * 86400000
+keepMs = math.max(days * 86400000 * 7 / 5 + 3 * 86400000, review ? reviewDays * 86400000 : 0)
+amMaxE = review ? math.max(amMax, 60) : amMax
+bobMaxE = review ? math.max(bobMax, 60) : bobMax
 
 // ── 상태 ──
 var qH  = array.new<float>()        // 지금 모으는 구간 (아직 박스가 아님)
@@ -298,7 +303,7 @@ if amOn and not na(aT) and aT != nz(amLastT)
             f_amAdd(1, aH, bTop, aT, not na(nk) and aH - bTop >= nk)
         if not na(aPL) and bBot - aL >= amWick / 100 * rng and bBot - aL >= amAtr * aAtr
             f_amAdd(-1, bBot, aL, aT, not na(nk) and bBot - aL >= nk)
-    while array.size(amBx) > amMax
+    while array.size(amBx) > amMaxE
         box.delete(array.shift(amBx))
         line.delete(array.shift(amKl))
         line.delete(array.shift(amEl))
@@ -381,7 +386,7 @@ if bobOn and not na(oT) and oT != nz(obLastT)
                  str.tostring(bot, format.mintick) + "~" + str.tostring(top, format.mintick), "bob_new", "", bot, top), alert.freq_once_per_bar)
     if side != 0
         obDir := side
-    while array.size(obBx) > bobMax
+    while array.size(obBx) > bobMaxE
         box.delete(array.shift(obBx))
         line.delete(array.shift(obMd))
         line.delete(array.shift(obTl))
@@ -434,7 +439,7 @@ var rgLines = array.new<line>()      // 횡보 구간 위 · 아래 끝 선 (마
 //   멀리 있는 건 지금 가격 높이로 접고 투명하게 → 화면 · 가격 축에서 사라짐. 가까워지면 원래 위치 · 색으로 되돌림
 //   가까운 것끼리, 다른 종류와 가격대가 겹치면 진하게 · 혼자면 흐리게
 if barstate.islast
-    R = nearShow > 0 and not na(hAtr) ? nearShow * hAtr : na
+    R = nearShow > 0 and not review and not na(hAtr) ? nearShow * hAtr : na
     zB = array.new<box>()
     zT = array.new<int>()            // 0 = 박스 · 1 = AM · 2 = BOB
     zC = array.new<color>()
@@ -568,7 +573,7 @@ if barstate.islast
         label.delete(x)
     array.clear(zLabels)
     if lblRight and showTxt
-        Rz = nearShow > 0 and not na(hAtr) ? nearShow * hAtr : na
+        Rz = nearShow > 0 and not review and not na(hAtr) ? nearShow * hAtr : na
         if array.size(bx) > 0
             for i = 0 to array.size(bx) - 1
                 b = array.get(bx, i)
@@ -636,7 +641,7 @@ if lvOn and barstate.islast
     array.clear(lvLines), array.clear(lvLabels), array.clear(obBoxes)
     atr = na(hAtr) ? lvAtr : hAtr
     tol = lvMerge * atr
-    R = nearShow > 0 ? nearShow * atr : na
+    R = nearShow > 0 and not review ? nearShow * atr : na
     P = array.new<float>()
     N = array.new<string>()
     K = array.new<int>()                 // 0 = 고 · 저, 1 = 시가
@@ -668,9 +673,10 @@ if lvOn and barstate.islast
         t0 = si == 0 ? asT0 : si == 1 ? eT0 : uT0
         nm = si == 0 ? "아시아" : si == 1 ? "유로" : "미장"
         if on and not na(h) and not na(t0) and time - t0 < 86400000
-            array.push(obBoxes, box.new(t0, h, time, l, xloc = xloc.bar_time, border_color = color.new(colOB, 60), border_style = line.style_dotted,
-                 bgcolor = colOB, text = nm + " 시가박스", text_size = szSub, text_color = color.new(colLvO, 0),
-                 text_halign = text.align_left, text_valign = text.align_top))
+            if not review                    // 복기 모드는 아래에서 날마다 따로 그림
+                array.push(obBoxes, box.new(t0, h, time, l, xloc = xloc.bar_time, border_color = color.new(colOB, 60), border_style = line.style_dotted,
+                     bgcolor = colOB, text = nm + " 시가박스", text_size = szSub, text_color = color.new(colLvO, 0),
+                     text_halign = text.align_left, text_valign = text.align_top))
             f_push(P, N, K, h, nm + "박스위", 1)
             f_push(P, N, K, l, nm + "박스아래", 1)
     n = array.size(P)
@@ -787,3 +793,28 @@ if alertOn and barstate.isconfirmed and not na(hMa) and not na(hAtr)
     if math.abs(close - hMa) <= pad and math.abs(close[1] - hMa) > pad
         f_alert(syminfo.ticker + " 이평 " + (close[1] > hMa ? "지지" : "저항") + " 도착 " + str.tostring(hMa, format.mintick) +
              " · 지금 " + str.tostring(close, format.mintick), "ma", close[1] > hMa ? "지지" : "저항", hMa, hMa)
+
+// ── 📼 복기 모드: 지난 날짜에도 주요 가격선 · 시가박스 ──
+//   전일 · 저번주 고저 · 오늘 시가 = 그날 기준 값을 계단선으로 (지난 날짜로 가도 그 날의 선이 보임)
+//   시가박스 = 장마다 첫 1시간봉이 끝나면 그 날 박스를 남김 (며칠 전까지 = reviewDays)
+plot(review and lvOn and lvYH ? dH1 : na, "복기 · 전일고", colLvHL, 1, plot.style_stepline)
+plot(review and lvOn and lvYL ? dL1 : na, "복기 · 전일저", colLvHL, 1, plot.style_stepline)
+plot(review and lvOn and lvWH ? wH1 : na, "복기 · 저번주고", colLvHL, 2, plot.style_stepline)
+plot(review and lvOn and lvWL ? wL1 : na, "복기 · 저번주저", colLvHL, 2, plot.style_stepline)
+plot(review and lvOn and lvTO ? dO : na, "복기 · 오늘시가", colLvO, 1, plot.style_stepline)
+var rvObBox = array.new<box>()
+var rvObT = array.new_int(3, 0)
+if review and lvOn
+    for si = 0 to 2
+        on = si == 0 ? obAsia : si == 1 ? obEuro : obUS
+        h = si == 0 ? asH : si == 1 ? eH : uH
+        l = si == 0 ? asL : si == 1 ? eL : uL
+        t0 = si == 0 ? asT0 : si == 1 ? eT0 : uT0
+        nm = si == 0 ? "아시아" : si == 1 ? "유로" : "미장"
+        if on and not na(h) and not na(t0) and t0 != array.get(rvObT, si)
+            array.set(rvObT, si, t0)
+            array.push(rvObBox, box.new(t0, h, t0 + 86400000, l, xloc = xloc.bar_time, border_color = color.new(colOB, 60),
+                 border_style = line.style_dotted, bgcolor = colOB, text = nm + " 시가박스 " + str.format_time(t0, "MM/dd", "Asia/Seoul"),
+                 text_size = szSub, text_color = color.new(colLvO, 0), text_halign = text.align_left, text_valign = text.align_top))
+    while array.size(rvObBox) > 0 and box.get_right(array.get(rvObBox, 0)) < time - reviewDays * 86400000
+        box.delete(array.shift(rvObBox))

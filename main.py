@@ -469,6 +469,9 @@ async def lifespan(app: FastAPI):
     # 16) 원화 표시용 환율 (services/fx.py - 30분마다)
     from services import fx
     fx_task = asyncio.create_task(fx.loop())
+    # 17) 매매일지 자동 차트 - 거래 묶음이 끝나면 텔레그램으로 (services/journal.py)
+    from services import journal
+    journal_task = asyncio.create_task(journal.loop())
  
     yield
  
@@ -486,6 +489,7 @@ async def lifespan(app: FastAPI):
     weather_task.cancel()
     zones_task.cancel()
     fx_task.cancel()
+    journal_task.cancel()
     await admin_app.stop_admin_server(admin_server, admin_task)
     watchdog_task.cancel()
     lag_task.cancel()

@@ -250,10 +250,12 @@ def key_levels(h1: list[dict]) -> list[tuple[str, float]]:
     return out
 
 
-async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool = False, days: int | None = None) -> dict:
+async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool = False, days: int | None = None,
+                  cache: bool = True) -> dict:
+    """cache=False: 지난 시점(매매일지 - services/journal.py) - 저장된 결과를 쓰지도 덮어쓰지도 않음"""
     now = now or datetime.now(KST)
     days = days or _load()["days"]
-    hit = _cache.get((group, days))
+    hit = _cache.get((group, days)) if cache else None
     if hit and not fresh and (now - hit[0]) < timedelta(hours=1):
         return hit[1]
     from services import grid
@@ -280,7 +282,8 @@ async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool
         z["ma"] = bool(ma and atr and abs(z["mid"] - ma) <= NEAR * atr)
     r = {"group": group, "days": days, "boxes": boxes, "zones": peaks, "ma": ma, "am": am, "bob": bob, "levels": levels,
          "trend": None if ma is None or ma_old is None else ("up" if ma > ma_old else "down"), "atr": atr, "at": now.isoformat()}
-    _cache[(group, days)] = (now, r)
+    if cache:
+        _cache[(group, days)] = (now, r)
     return r
 
 
