@@ -180,6 +180,10 @@
   .lvrisk { border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; background: var(--panel, #1E222D); line-height: 1.5; }
   .lvrisk.warn { background: rgba(242,54,69,.15); border: 1px solid #F23645; }
   .lvrisk b { font-size: 1.1em; }
+  .lvwrap { position: relative; }
+  .lvload { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px;
+            font-size: 1.2em; line-height: 1.6; color: #D1D4DC; background: rgba(19,23,34,.72); border-radius: 10px; z-index: 2; pointer-events: none; }
+  .lvload[hidden] { display: none; }
   .lvchart { height: 62vh; min-height: 320px; border-radius: 10px; overflow: hidden; background: #131722; }
   .lvbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   .lvbar .btn { font-size: 1.1em; padding: 10px 18px; font-weight: 700; }
@@ -775,7 +779,7 @@
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
-  <div class="lvchart" id="lvChart"></div>
+  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div></div>
   <div class="lvbar">
     <button class="btn lvbuy" id="lvBuy">▲ 매수</button>
     <button class="btn lvsell" id="lvSell">▼ 매도</button>
@@ -4796,6 +4800,7 @@ async function lvEnter() {
   lv.key = key; clearTimeout(lv.timer);
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
   lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0;
+  lvLoading(true);
   $('lvRisk').textContent = '불러오는 중…';
   try { await lwcLoad(); } catch (e) { $('lvRisk').textContent = e.message; return; }
   const el = $('lvChart'), LW = window.LightweightCharts, dg = lv.sym === 'gold' || lv.sym === 'oil' ? 2 : 1;
@@ -4823,6 +4828,16 @@ async function lvEnter() {
   lv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); lv.ro.observe(el);
   await lvTick(true);
   lvBoxes();
+}
+// 처음 봉을 받는 동안 차트 위에 '불러오는 중' (일 · 주 · 월봉은 MT5 가 과거 봉을 처음 불러와서 오래 걸림)
+function lvLoading(on, msg) {
+  clearInterval(lv.loadT); lv.loading = !!on;
+  const el = $('lvLoad');
+  if (!on) { el.hidden = !msg; el.textContent = msg || ''; return; }
+  const t0 = Date.now(), nm = (SYMBOLS.find((x) => x.key === lv.sym) || {}).label || lv.sym;
+  const tfn = ($('lvTf').querySelector(`button[data-v="${lv.tf}"]`) || {}).textContent || lv.tf;
+  const draw = () => { const s = Math.round((Date.now() - t0) / 1000); el.textContent = `${nm} ${tfn}봉 불러오는 중… ${s ? s + '초' : ''}` + (s >= 5 ? '\n(일 · 주 · 월봉은 처음에 MT5 가 과거 봉을 받느라 오래 걸려요)' : ''); };
+  el.hidden = false; el.style.whiteSpace = 'pre-line'; draw(); lv.loadT = setInterval(draw, 1000);
 }
 async function lvTick(first) {
   clearTimeout(lv.timer);
@@ -4861,11 +4876,12 @@ async function lvTick(first) {
       }
     }
     lvIndicators(); lvPositions(d); lvRiskBar(d.risk); lvYSave();
+    if (lv.loading) lvLoading(false, lv.cs.length ? '' : '봉이 없어요 (이 종목 · 타임프레임 데이터를 MT5 에서 못 받음)');
     const lc = lv.cs[lv.cs.length - 1];
     $('lvPx').textContent = lc ? lc.close.toFixed(lv.dg) : '';
     const age = lc ? d.now - (lc.time - KST_SEC) : 1e9;
     $('lvSt').textContent = age > LV_SEC[lv.tf] * 3 + 120 ? '⏸ 시세 멈춤 (장 닫힘?)' : '● ' + new Date(d.now * 1000).toLocaleTimeString('en-GB', { hour12: false, timeZone: 'Asia/Seoul' });
-  } catch (e) { $('lvSt').textContent = '⚠ ' + e.message; }
+  } catch (e) { $('lvSt').textContent = '⚠ ' + e.message; if (lv.loading) lvLoading(false, '⚠ ' + e.message); }
   finally { lv.busy = false; }
   if (Date.now() - lv.boxT > 180000) lvBoxes();
   lv.timer = setTimeout(lvTick, 2000);
