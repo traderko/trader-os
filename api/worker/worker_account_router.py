@@ -116,10 +116,17 @@ def _resolve_symbol(mt5, s: str) -> str | None:
     if not g:
         return None
     names = [symbols.norm(n) for n in g["names"]]
-    cands = [x for x in (mt5.symbols_get() or []) if any(symbols.norm(x.name).startswith(n) for n in names)]
-    # 시장 감시 창에 있는 것, 거래 가능한 것(trade_mode 4 = FULL), 이름이 짧은 것 순
-    cands.sort(key=lambda x: (not getattr(x, "visible", False), getattr(x, "trade_mode", 4) != 4, len(x.name)))
-    return cands[0].name if cands else None
+
+    def rank(x):
+        # 묶음 이름 목록에서 앞에 있는 이름부터 (BTCUSD 가 BTC 보다 먼저 - 'BTC' 로만 찾으면 BTCEUR 이 잡힘)
+        n = symbols.norm(x.name)
+        return next((i for i, nm in enumerate(names) if n.startswith(nm)), None)
+
+    cands = [(rank(x), x) for x in (mt5.symbols_get() or [])]
+    cands = [(r, x) for r, x in cands if r is not None]
+    # 이름 순위, 시장 감시 창에 있는 것, 거래 가능한 것(trade_mode 4 = FULL), 이름이 짧은 것 순
+    cands.sort(key=lambda rx: (rx[0], not getattr(rx[1], "visible", False), getattr(rx[1], "trade_mode", 4) != 4, len(rx[1].name)))
+    return cands[0][1].name if cands else None
 
 
 @router.get("/calc")
