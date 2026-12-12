@@ -78,6 +78,13 @@ bobNewsK = input.float(2.0, "뉴스봉 기준 (봉 크기 ≥ ATR 의 몇 배)",
      tooltip = "이보다 큰 BOB 는 박스 대신 고점 · 저점 실선 + 50% 점선으로만 그림 (0 = 끄기)")
 colBobU  = input.color(color.new(color.green, 80), "상승 BOB 색 (지지)", group = grpO)
 colBobD  = input.color(color.new(color.purple, 80), "하락 BOB 색 (저항)", group = grpO)
+grpT     = "글자 크기"
+txtMain  = input.string("보통", "박스 · 가격선 라벨", options = ["아주 작게", "작게", "보통", "크게", "아주 크게"], group = grpT,
+     tooltip = "박스 · 횡보 구간 · 오른쪽 끝 가격선 라벨 · 주요 가격선 이름")
+txtSub   = input.string("작게", "AM · BOB · 시가박스 라벨", options = ["아주 작게", "작게", "보통", "크게", "아주 크게"], group = grpT)
+f_size(string s) => s == "아주 작게" ? size.tiny : s == "작게" ? size.small : s == "보통" ? size.normal : s == "크게" ? size.large : size.huge
+szMain   = f_size(txtMain)
+szSub    = f_size(txtSub)
 grpX     = "겹침 강조 · 보기 범위"
 nearShow = input.float(6, "지금 가격에서 몇 ATR 안만 보기 (0 = 모두)", minval = 0, step = 0.5, group = "겹침 강조 · 보기 범위",
      tooltip = "박스 시간봉 ATR 기준. 멀리 있는 박스 · AM · BOB 는 숨겨서 차트가 납작해지지 않게")
@@ -206,7 +213,7 @@ f_finalize() =>
     else
         b = box.new(t0, hi, t1, lo, xloc = xloc.bar_time, border_color = colEdge, border_style = line.style_solid, border_width = 1, bgcolor = colBox,
              extend = extendR ? extend.right : extend.none, text = showTxt ? f_txt(t0, t1, n) : "",
-             text_size = size.small, text_color = colEdge, text_halign = text.align_left, text_valign = text.align_top)
+             text_size = szMain, text_color = colEdge, text_halign = text.align_left, text_valign = text.align_top)
         line m = na
         if showMid and v > 0
             m := line.new(t0, pv / v, t1, pv / v, xloc = xloc.bar_time, color = colMid, style = line.style_dashed,
@@ -241,7 +248,7 @@ if showLive and array.size(qH) >= minN
     t0 = array.get(qT, 0)
     if na(liveBox)
         liveBox := box.new(t0, hi, time, lo, xloc = xloc.bar_time, border_color = colEdge, border_style = line.style_dashed,
-             bgcolor = colLive, text_size = size.small, text_color = colEdge, text_halign = text.align_left, text_valign = text.align_top)
+             bgcolor = colLive, text_size = szMain, text_color = colEdge, text_halign = text.align_left, text_valign = text.align_top)
     box.set_lefttop(liveBox, t0, hi)
     box.set_rightbottom(liveBox, time, lo)
     box.set_text(liveBox, showTxt ? "만드는 중 · " + str.tostring(array.size(qH)) + "봉" : "")
@@ -272,7 +279,7 @@ f_amTxt(int side, int t, bool news) =>
 f_amAdd(int side, float top, float bot, int t, bool news) =>
     c = side == 1 ? colAmR : colAmS
     array.push(amBx, box.new(t, top, time, bot, xloc = xloc.bar_time, border_color = color.new(c, news ? 100 : 30), border_style = line.style_dotted,
-         bgcolor = color.new(c, news ? 100 : color.t(c)), extend = extend.right, text = showTxt ? f_amTxt(side, t, news) : "", text_size = size.tiny,
+         bgcolor = color.new(c, news ? 100 : color.t(c)), extend = extend.right, text = showTxt ? f_amTxt(side, t, news) : "", text_size = szSub,
          text_color = color.new(c, 0), text_halign = text.align_left, text_valign = text.align_top))
     tip = side == 1 ? top : bot
     edge = side == 1 ? bot : top
@@ -362,7 +369,7 @@ if bobOn and not na(oT) and oT != nz(obLastT)
         array.push(obBx, box.new(oT, top, time, bot, xloc = xloc.bar_time, border_color = color.new(col, news ? 100 : 30), border_width = 2,
              bgcolor = color.new(col, news ? 100 : color.t(col)),
              extend = extend.right, text = showTxt ? tag : "",
-             text_size = size.tiny, text_color = color.new(col, 0), text_halign = text.align_left,
+             text_size = szSub, text_color = color.new(col, 0), text_halign = text.align_left,
              text_valign = text.align_top))
         array.push(obMd, bobMid or news ? line.new(oT, (top + bot) / 2, time, (top + bot) / 2, xloc = xloc.bar_time, color = color.new(col, news ? 60 : 20),
              style = line.style_dotted, extend = extend.right) : na)
@@ -554,7 +561,7 @@ if barstate.islast
 var zLabels = array.new<label>()
 f_zlbl(float y, string t, color c) =>
     array.push(zLabels, label.new(bar_index + lblX, y, t, style = label.style_label_left, color = color.new(c, 100),
-         textcolor = color.new(c, 0), size = size.tiny))
+         textcolor = color.new(c, 0), size = szMain))
 
 if barstate.islast
     for x in zLabels
@@ -662,7 +669,7 @@ if lvOn and barstate.islast
         nm = si == 0 ? "아시아" : si == 1 ? "유로" : "미장"
         if on and not na(h) and not na(t0) and time - t0 < 86400000
             array.push(obBoxes, box.new(t0, h, time, l, xloc = xloc.bar_time, border_color = color.new(colOB, 60), border_style = line.style_dotted,
-                 bgcolor = colOB, text = nm + " 시가박스", text_size = size.tiny, text_color = color.new(colLvO, 0),
+                 bgcolor = colOB, text = nm + " 시가박스", text_size = szSub, text_color = color.new(colLvO, 0),
                  text_halign = text.align_left, text_valign = text.align_top))
             f_push(P, N, K, h, nm + "박스위", 1)
             f_push(P, N, K, l, nm + "박스아래", 1)
@@ -715,7 +722,7 @@ if lvOn and barstate.islast
                 array.push(lvLines, line.new(bar_index - lvBack, pm, bar_index + 3, pm, color = c,
                      style = allOpen and total < 2 ? line.style_dotted : line.style_solid, width = total >= 3 ? 2 : 1))
                 array.push(lvLabels, label.new(bar_index + 3, pm, names + (zh ? " · 매물대" : "") + (zr ? " · 횡보끝" : "") + "  " + str.tostring(pm, format.mintick),
-                     style = label.style_label_left, color = color.new(color.black, 100), textcolor = color.new(c, 15), size = size.small))
+                     style = label.style_label_left, color = color.new(color.black, 100), textcolor = color.new(c, 15), size = szMain))
             i := j
 
 // ── 이평 ──

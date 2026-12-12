@@ -1599,8 +1599,8 @@ class TelegramLive:
                         from services import telegram_guides
                         await telegram_guides.cmd_random(self, client, token, cid)
                     elif mine and (text.startswith("/지침") or text.startswith("/guide")):
-                        from services import telegram_guides
-                        await telegram_guides.cmd(self, client, token, cid)
+                        from services import telegram_guides       # 목록 · 중요도 · 추가 · 고치기 · 지우기 · 규칙
+                        await telegram_guides.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/계좌") or text.startswith("/accounts")):
                         from services import telegram_accounts
                         await telegram_accounts.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1978,7 +1978,7 @@ class TelegramLive:
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},
                             {"command": "accounts", "description": "계좌 목록 · 기본 계좌(★) 바꾸기 (/계좌)"},
-                            {"command": "guide", "description": "지침 중요도(★1~5) 바꾸기 (/지침)"},
+                            {"command": "guide", "description": "지침 목록 · 중요도 · 추가 · 고치기 · 지우기 · 규칙 (/지침)"},
                             {"command": "random", "description": "지침 하나 무작위로 보기 (/무작위)"},
                             {"command": "phrases", "description": "잠금 풀기 확인 문구 보기·추가·수정 (/문구)"},
                             {"command": "bars", "description": "과거 봉 파일로 받기 (/bars 90 · /bars 90 gold)"},
