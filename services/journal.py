@@ -53,10 +53,11 @@ LABEL = {"gold": "골드", "nasdaq": "나스닥", "oil": "오일", "btc": "비�
 
 BG, FG, GRID = "#131722", "#D1D4DC", "#2A2E39"
 UP, DN = "#26A69A", "#EF5350"
-C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#5B6B9A", "#F0A030", "#C8B040", "#8A8F9C", "#7CFC00"
+C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#7E8FD8", "#F0A030", "#C8B040", "#29B6F6", "#7CFC00"
+C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 3                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 4                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -340,31 +341,55 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
         lo, hi = max(min(lo, min(m120)), lo - ext), min(max(hi, max(m120)), hi + ext)
     pad = (hi - lo) * 0.06 or 1.0
     y0, y1 = lo - pad, hi + pad
-    # 시가박스
+    # 오른쪽 안쪽 이름표 (겹치면 건너뜀)
+    used: list[float] = []
+    gap = (y1 - y0) * 0.035
+
+    def tag(y: float, text: str, col: str):
+        y = min(max(y, y0 + gap * 0.5), y1 - gap * 0.5)
+        if any(abs(y - u) < gap for u in used):
+            return
+        used.append(y)
+        ax.text(n - 1.2, y, text, color=col, fontsize=11, ha="right", va="center", zorder=7, clip_on=True,
+                bbox={"boxstyle": "round,pad=0.15", "fc": BG, "ec": "none", "alpha": 0.7})
+
+    # 시가박스 (밝은 하늘색 점선)
     for nm, ot, h, l in oboxes:
         if ot < ob_from or ot > ts[-1] + tf_sec or ot + 86400 < ts[0] or h < y0 or l > y1:
             continue
         a, b = max(-0.5, xi(ot)), min(n - 0.5, xi(ot + 86400))
-        ax.add_patch(Rectangle((a, l), b - a, h - l, fill=True, fc=C_OB, alpha=0.07, ec=C_OB, ls=":", lw=1))
-        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=C_OB, fontsize=11, va="top" if h >= y1 else "bottom", alpha=0.95,
+        ax.add_patch(Rectangle((a, l), b - a, h - l, fill=True, fc=C_OB, alpha=0.10, ec=C_OB, ls=(0, (4, 3)), lw=1.4, zorder=1))
+        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=C_OB, fontsize=11, va="top" if h >= y1 else "bottom", zorder=7,
                 clip_on=True)
-    # 매물대 · AM · BOB
+    # AM · BOB · 매물대 · 횡보 (테두리 + 오른쪽 이름표 - 겹치면 앞의 것 우선)
     if z:
-        for b in z.get("boxes") or []:
-            if b["hi"] < y0 or b["lo"] > y1:
-                continue
-            a = max(-0.5, xi(b["t0"]))
-            col = C_RANGE if b.get("range") else C_BOX
-            ax.add_patch(Rectangle((a, b["lo"]), n - 0.5 - a, b["hi"] - b["lo"], fc=col, alpha=0.06 if b.get("range") else 0.14,
-                                   ec=col, lw=0.8))
         for k, zs in (("AM", z.get("am") or []), ("BOB", z.get("bob") or [])):
             for q in zs:
                 if q["hi"] < y0 or q["lo"] > y1:
                     continue
                 a = max(-0.5, xi(q["t"]))
-                col = DN if (q["side"] == 1) == (k == "AM") else UP
-                ax.add_patch(Rectangle((a, q["lo"]), n - 0.5 - a, q["hi"] - q["lo"], fc=col, alpha=0.04 if q.get("news") else 0.12,
-                                       ec=col, lw=0.6, ls="--"))
+                if k == "AM":
+                    col, nm = (C_AM_R, "AM 저항") if q["side"] == 1 else (C_AM_S, "AM 지지")
+                else:
+                    col, nm = (C_BOB_U, "BOB ▲") if q["side"] == 1 else (C_BOB_D, "BOB ▼")
+                news = bool(q.get("news"))
+                ax.add_patch(Rectangle((a, q["lo"]), n - 0.5 - a, q["hi"] - q["lo"], fc=col, alpha=0.06 if news else 0.20,
+                                       ec=col, lw=1.1, ls="--" if news else "-", zorder=1))
+                tag((q["hi"] + q["lo"]) / 2, nm + (" 뉴스" if news else "") + " " + datetime.fromtimestamp(q["t"], KST).strftime("%m/%d %H시"),
+                    col)
+        for b in z.get("boxes") or []:
+            if b["hi"] < y0 or b["lo"] > y1:
+                continue
+            a = max(-0.5, xi(b["t0"]))
+            rg = bool(b.get("range"))
+            col = C_RANGE if rg else C_BOX
+            ax.add_patch(Rectangle((a, b["lo"]), n - 0.5 - a, b["hi"] - b["lo"], fc=col, alpha=0.05 if rg else 0.20,
+                                   ec=col, lw=1.3, ls="--" if rg else "-", zorder=1))
+            if rg:
+                tag(b["hi"], "횡보 위끝", col)
+                tag(b["lo"], "횡보 아래끝", col)
+            else:
+                tag((b["hi"] + b["lo"]) / 2, "매물대", col)
     # 캔들
     for i, c in enumerate(cs):
         o = c.get("o") if c.get("o") is not None else (cs[i - 1]["c"] if i else c["c"])
