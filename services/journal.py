@@ -58,7 +58,7 @@ C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
 C_OB_SESS = {"아시아": "#FFD54F", "유로": "#29B6F6", "미장": "#CE93D8"}   # 장마다 시가박스 색 (노랑 · 하늘 · 보라)
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 5                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 6                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -551,6 +551,19 @@ async def _m1(aid: int, group: str, t0: float, t1: float) -> list[dict]:
             for r in rows_]
 
 
+async def _lead(fetch, t_need: float, sec: int, n: int = 125, back0: float | None = None) -> list[dict]:
+    """t_need 앞에 봉이 n개 이상 있게 받기 - 주말 · 휴장 · 매일 쉬는 시간으로 모자라면 더 앞부터 다시 (120 이평이 처음부터 보이게)
+    fetch(시작 epoch) → 봉들"""
+    back = back0 if back0 is not None else n * sec * 1.3
+    cs: list[dict] = []
+    for _ in range(4):
+        cs = await fetch(t_need - back)
+        if sum(1 for c in cs if c["t"] < t_need) >= n or back > 40 * 86400:
+            break
+        back += 3 * 86400 if sec < 3600 else 7 * 86400
+    return cs
+
+
 async def _acc_name(aid: int) -> str:
     try:
         from db.session import AsyncSessionLocal
@@ -570,8 +583,9 @@ async def build_session(aid: int, group: str, sess: list[dict], out: dict | None
     d0 = datetime.fromtimestamp(t0, KST)
     end = datetime.fromtimestamp(min(time.time(), t1 + 10 * 3600), KST)
     # 5분봉: 차트 시작(첫 진입 3시간 전)보다 120봉 더 앞부터 - 120 이평이 처음부터 보이게
-    c5 = await grid._candles(aid, group, "mt5", "5m", datetime.fromtimestamp(t0 - 3 * 3600 - 125 * 300, KST), end)
-    c1h = await grid._candles(aid, group, "mt5", "1h", d0 - timedelta(days=12), end)
+    c5 = await _lead(lambda f: grid._candles(aid, group, "mt5", "5m", datetime.fromtimestamp(f, KST), end), t0 - 3 * 3600, 300)
+    c1h = await _lead(lambda f: grid._candles(aid, group, "mt5", "1h", datetime.fromtimestamp(f, KST), end), t0 - 4 * 86400, 3600,
+                      back0=8 * 86400)
     try:
         m1 = await _m1(aid, group, t0 - 120, t1 + 60)
     except Exception as e:
@@ -698,10 +712,12 @@ async def chart_data(key: str, tf: str) -> dict:
     t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
     before, after = CHART_TF[tf]
     end = min(time.time(), t1 + after)
+    sec = {"1m": 60, "5m": 300, "1h": 3600}[tf]
     if tf == "1m":
-        cs = await _m1(aid, g, t0 - before, end)
+        cs = await _lead(lambda f: _m1(aid, g, f, end), t0 - before, sec)
     else:
-        cs = await grid._candles(aid, g, "mt5", tf, datetime.fromtimestamp(t0 - before, KST), datetime.fromtimestamp(end, KST))
+        cs = await _lead(lambda f: grid._candles(aid, g, "mt5", tf, datetime.fromtimestamp(f, KST), datetime.fromtimestamp(end, KST)),
+                         t0 - before, sec)
     m1 = cs if tf == "1m" else []
     if not m1:
         try:
