@@ -13,6 +13,12 @@
     새 포지션의 SL 을 좁힘 (이미 SL 있는 포지션들의 위험을 먼저 빼고 남은 만큼만)
   - 남은 한도가 너무 적어 ATR × 0.25 보다 좁아지면 그 거리에 걸고 '⚠️ 합계 위험 초과 · 더 들어가지 마세요'
   - 본절 위로 옮긴 SL(이익 확보)은 위험 0 으로 침 → 불타기는 앞 포지션 SL 을 올리면 계속 탈 수 있음
+  묶음 손절 모드 (/자동손절 묶음 - 김직선 '비중 1% · 손절 10%' 구간매매용):
+  - 포지션마다 따로 거는 대신, 같은 종목 · 같은 방향 묶음 전체에 '하나의 손절 가격'을 같이 걺
+  - 그 가격에 닿으면 묶음 전체 손실 = 잔고의 '합계 %'(예 10%) 가 되도록 계산 (직접 건 SL 은 그대로 두고 그 위험을 먼저 뺌)
+  - 1% 씩 구간을 더 들어갈 때마다 손절 가격이 가까워짐 → 더 들어갈 자리가 몇 칸 남았는지 알림에 보임
+  - 이미 그 가격을 지났으면 걸지 않고 알림만 (자동 청산은 안 함)
+  - 서버가 건 SL 만 옮김. 직접 SL 을 바꾸면(예: 본절 위로) 그 포지션은 손대지 않고, 이익 확보 SL 은 위험 0 으로 침
 
 기본: 꺼짐 (켜는 사람만). 설정 settings "auto_sl" {enabled, delay_sec, atr_k, max_pct, small_k}
 텔레그램: /자동손절 (/autosl) 켜기 · 끄기 · 배수 1.5 · 최대 3 · 대기 10
@@ -24,7 +30,7 @@ from __future__ import annotations
 import json
 import os
 
-DEFAULTS = {"enabled": False, "delay_sec": 10, "atr_k": 1.5, "max_pct": 3.0, "small_k": 0.5, "group_pct": 5.0}
+DEFAULTS = {"enabled": False, "delay_sec": 10, "atr_k": 1.5, "max_pct": 3.0, "small_k": 0.5, "group_pct": 5.0, "mode": "each"}
 FLOOR_K = 0.25               # 합계 한도로 좁혀도 이보다 좁게는 안 걸음 (ATR 배수) - 너무 좁으면 바로 털림
 RETRY_SEC = 60
 MAX_TRIES = 3
@@ -40,6 +46,7 @@ def cfg() -> dict:
             out[k] = min(hi, max(lo, float(raw.get(k, DEFAULTS[k]))))
         except (TypeError, ValueError):
             pass
+    out["mode"] = "group" if raw.get("mode") == "group" else "each"
     try:
         out["delay_sec"] = min(600, max(0, int(raw.get("delay_sec", DEFAULTS["delay_sec"]))))
     except (TypeError, ValueError):
@@ -97,6 +104,16 @@ def group_risk(items: list[tuple[bool, float, float, float]]) -> float:
     return tot
 
 
+def group_stop(is_buy: bool, managed: list[tuple[float, float]], budget: float) -> float | None:
+    """묶음 손절 가격 (순수 계산 - 테스트용). managed = [(진입가, 1당 손실)] - 서버가 SL 을 맡은 포지션들
+    budget = 이 포지션들이 그 가격에서 다 같이 잃어도 되는 돈. 돌려줌: 손절 가격 (못 구하면 None)"""
+    w = sum(l for _, l in managed)
+    if w <= 0 or budget <= 0:
+        return None
+    m = sum(o * l for o, l in managed)
+    return (m - budget) / w if is_buy else (m + budget) / w
+
+
 def plan(is_buy: bool, open_price: float, now_price: float, atr: float, loss_per_unit: float,
          balance: float, c: dict, min_gap: float = 0.0, other_risk: float = 0.0) -> dict:
     """SL 가격 정하기 (순수 계산 - 테스트용)
@@ -142,11 +159,25 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
                 save_cfg({"max_pct": float(w[1])})
             elif w[0] in ("합계", "group") and len(w) > 1:
                 save_cfg({"group_pct": float(w[1])})
+            elif w[0] in ("묶음", "group_mode", "구간"):
+                save_cfg({"mode": "group", **({"group_pct": float(w[1])} if len(w) > 1 else {})})
+            elif w[0] in ("개별", "each"):
+                save_cfg({"mode": "each"})
             elif w[0] in ("대기", "wait") and len(w) > 1:
                 save_cfg({"delay_sec": int(float(w[1]))})
         except ValueError:
             pass
     c = cfg()
+    if c["mode"] == "group":
+        text = (f"🛡 <b>자동 손절 {'켜짐' if c['enabled'] else '꺼짐'}</b> · <b>묶음 손절 모드</b>\n"
+                f"같은 종목 · 같은 방향 포지션 전체에 <b>하나의 손절 가격</b>을 같이 겁니다\n"
+                f"• 그 가격에 닿으면 묶음 전체 손실 = 잔고의 <b>{c['group_pct']:g}%</b>\n"
+                f"• 구간을 더 들어갈 때마다 손절 가격이 가까워져요 - 알림에 '남은 거리'가 보입니다\n"
+                f"• 진입하고 {c['delay_sec']}초 안에 직접 SL 을 걸면 그 포지션은 손대지 않음 (그 위험은 먼저 뺌)\n"
+                f"• 이미 그 가격을 지났으면 걸지 않고 알림만\n\n"
+                "<i>바꾸기: /자동손절 합계 10 · /자동손절 개별 (포지션마다 ATR 방식) · /자동손절 켜기 · 끄기 · 대기 10</i>")
+        await live._send(client, token, cid, text)
+        return
     text = (f"🛡 <b>자동 손절 {'켜짐' if c['enabled'] else '꺼짐'}</b>\n"
             f"SL 없이 진입하면 <b>{c['delay_sec']}초</b> 뒤 서버가 SL 을 걸어 줍니다\n"
             f"• 거리 = 1시간봉 ATR × <b>{c['atr_k']:g}</b>\n"
@@ -155,5 +186,6 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
             + (f"• 같은 종목 · 같은 방향 묶음의 <b>합계 위험</b>(SL 이 다 걸리면 잃는 돈)이 잔고의 <b>{c['group_pct']:g}%</b> 를 넘지 않게 새 포지션 SL 을 좁힘 (다다다 대비)\n"
                if c.get("group_pct") else "• 합계 위험 한도: 꺼짐\n")
             + "• 직접 건 SL 은 건드리지 않음 · 이미 그 거리보다 더 손실 중이면 걸지 않고 알림만\n\n"
-            "<i>바꾸기: /자동손절 켜기 · 끄기 · /자동손절 배수 0.6 · /자동손절 최대 3 · /자동손절 합계 5 (0 = 끄기) · /자동손절 대기 10</i>")
+            "<i>바꾸기: /자동손절 켜기 · 끄기 · /자동손절 배수 0.6 · /자동손절 최대 3 · /자동손절 합계 5 (0 = 끄기) · /자동손절 대기 10\n"
+            "구간매매(비중 1% · 손절 10%)면: /자동손절 묶음 10</i>")
     await live._send(client, token, cid, text)

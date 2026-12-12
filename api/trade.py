@@ -498,7 +498,15 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
             if kind_of(data.magic) is None:
                 vol = sum(d.volume for _, d, _ in items)
                 avg = sum(d.price * d.volume for _, d, _ in items) / vol if vol else data.price
-                cs = next((p.get("contract_size") for p in await _symbol_positions(account_id, data.symbol) if p.get("contract_size")), None)
+                sym_pos = await _symbol_positions(account_id, data.symbol)
+                cs = next((p.get("contract_size") for p in sym_pos if p.get("contract_size")), None)
+                try:                          # 비중 1% 규칙 - 이번 진입이 기준의 몇 배인지 (services/size_rule.py)
+                    from services import size_rule
+                    sz = await size_rule.entry_note(account_id, data.symbol, data.position, vol or data.volume, sym_pos)
+                    if sz:
+                        body = body + "\n\n" + sz
+                except Exception as e:
+                    print(f"[trade] 비중 판단 실패: {e}")
                 note = await asyncio.wait_for(zones.entry_note(account_id, data.symbol, data.position, avg, vol or data.volume, cs), 8)
                 if note:
                     body = body + "\n\n" + note

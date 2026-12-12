@@ -440,6 +440,8 @@ async def _nosl_guard_loop(mt5, account_row):
 def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) -> list[tuple]:
     """SL 없는 포지션에 SL 걸기 (동기 - to_thread 로 부름). 알림 목록 [(제목, 내용)] 을 돌려줌"""
     from services import auto_sl as AS
+    if c.get("mode") == "group":
+        return _auto_sl_group_sync(mt5, aid, number, c, st, now)
     out = []
     info = mt5.account_info()
     pos = mt5.positions_get()
@@ -528,6 +530,117 @@ def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float
             why = f"retcode {res.retcode}: {res.comment}" if res is not None else str(mt5.last_error())
             if rec["tries"] >= AS.MAX_TRIES:
                 out.append((f"🛡 자동 손절 실패 · {sym}", f"계좌 {number}: {head} SL {sl} 를 {AS.MAX_TRIES}번 걸어 봤지만 실패 ({why}). 직접 SL 을 거세요."))
+    return out
+
+
+def _auto_sl_group_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) -> list[tuple]:
+    """묶음 손절 - 같은 종목 · 같은 방향 묶음 전체에 손절 가격 하나 (닿으면 묶음 손실 = 잔고 합계 %)
+    서버가 건 SL(mine)만 옮기고, 직접 건 SL 은 그대로 두고 그 위험을 먼저 뺌. 알림 목록 [(제목, 내용)]"""
+    from services import auto_sl as AS
+    out = []
+    info = mt5.account_info()
+    pos = mt5.positions_get()
+    if info is None or pos is None or info.balance <= 0 or not c.get("group_pct"):
+        return out
+    g = st.setdefault("_g", {})
+    mine, seen, warn, fail = (g.setdefault(k, {}) for k in ("mine", "seen", "warn", "fail"))
+    live = {str(p.ticket) for p in pos}
+    for d in (mine, seen, fail):
+        for k in [k for k in d if k not in live]:
+            d.pop(k, None)
+    for k in [k for k in st if k != "_g"]:                  # 개별 모드 기록은 정리
+        st.pop(k, None)
+    budget_all = c["group_pct"] / 100 * float(info.balance)
+
+    def _lpu(p) -> float:
+        b = p.type == mt5.POSITION_TYPE_BUY
+        o = float(p.price_open)
+        pr = mt5.order_calc_profit(mt5.ORDER_TYPE_BUY if b else mt5.ORDER_TYPE_SELL, p.symbol, float(p.volume), o, o - 1 if b else o + 1)
+        return abs(pr) if pr else 0.0
+
+    groups: dict[tuple, list] = {}
+    for p in pos:
+        k = str(p.ticket)
+        seen.setdefault(k, now)
+        groups.setdefault((p.symbol, p.type == mt5.POSITION_TYPE_BUY), []).append(p)
+
+    for (sym, is_buy), ps in groups.items():
+        si = mt5.symbol_info(sym)
+        if si is None:
+            continue
+        pt = si.point or 0.01
+        side = "매수" if is_buy else "매도"
+        gk = f"{sym}:{'B' if is_buy else 'S'}"
+        managed, fixed_risk = [], 0.0
+        for p in ps:
+            k = str(p.ticket)
+            ours = k in mine and p.sl and abs(float(p.sl) - mine[k]) <= 3 * pt
+            if p.sl and not ours:                            # 직접 건 SL - 그대로, 그 위험만 셈
+                mine.pop(k, None)
+                fixed_risk += max(0.0, (float(p.price_open) - float(p.sl)) * (1 if is_buy else -1) * _lpu(p))
+            else:
+                managed.append(p)
+        if not managed:
+            continue
+        if any(not p.sl and now - seen[str(p.ticket)] < c["delay_sec"] for p in managed):
+            continue                                          # 방금 들어온 포지션 - 직접 SL 걸 시간을 줌
+        budget = budget_all - fixed_risk
+        if budget <= 0:
+            if now - warn.get(gk, 0) >= 600:
+                warn[gk] = now
+                out.append((f"🛑 묶음 손절 한도 다 씀 · {sym}",
+                            f"{head}\n직접 건 SL 들의 위험(-{fixed_risk:,.2f})만으로 잔고의 {c['group_pct']:g}% 한도가 찼어요. "
+                            "SL 없는 포지션에 걸 여유가 없습니다. 더 들어가지 마세요."))
+            continue
+        items = [(float(p.price_open), _lpu(p)) for p in managed]
+        stop = AS.group_stop(is_buy, items, budget)
+        now_px = float(managed[0].price_current)
+        gap = (getattr(si, "trade_stops_level", 0) or 0) * pt + 2 * pt
+        vol = sum(float(p.volume) for p in ps)
+        head = f"계좌 {number}: {sym} {side} {len(ps)}개 · {vol:g}lot"
+        if stop is None or (is_buy and now_px - stop <= gap) or (not is_buy and stop - now_px <= gap):
+            if now - warn.get(gk, 0) >= 600:                 # 10분에 한 번만
+                warn[gk] = now
+                cur = -sum((now_px - o) * (1 if is_buy else -1) * l for o, l in items) + fixed_risk
+                out.append((f"🛑 묶음 손절 자리 지남 · {sym}",
+                            f"{head}\n묶음 손실이 이미 잔고의 {cur / info.balance * 100:.1f}% (한도 {c['group_pct']:g}%) - "
+                            "손절 가격을 지나서 걸 수 없어요. 직접 정리하세요. 더 들어가지 마세요."))
+            continue
+        stop = round(stop, si.digits)
+        todo = [p for p in managed if not p.sl or abs(float(p.sl) - stop) > 3 * pt]
+        if not todo:
+            continue
+        ok = bad = 0
+        why = ""
+        for p in todo:
+            k = str(p.ticket)
+            if fail.get(k, 0) >= AS.MAX_TRIES:
+                bad += 1
+                continue
+            res = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "symbol": sym, "position": p.ticket, "sl": stop, "tp": p.tp})
+            if res is not None and res.retcode == mt5.TRADE_RETCODE_DONE:
+                mine[k] = stop
+                fail.pop(k, None)
+                ok += 1
+            else:
+                fail[k] = fail.get(k, 0) + 1
+                bad += 1
+                why = f"retcode {res.retcode}: {res.comment}" if res is not None else str(mt5.last_error())
+        if ok:
+            room = abs(now_px - stop)
+            step_loss = sum(l for _, l in items)              # 가격 1 당 묶음 손실
+            body = (f"{head}\n손절 가격 {stop:.{si.digits}f} (묶음 전체에 같이)\n"
+                    f"닿으면 묶음 손실 약 -{budget_all:,.2f} (잔고의 {c['group_pct']:g}%)\n"
+                    f"지금 가격에서 {room:.{si.digits}f} 남음 · 1 움직일 때 -{step_loss:,.2f}")
+            if fixed_risk > 0:
+                body += f"\n직접 건 SL 위험 -{fixed_risk:,.2f} 을 먼저 뺐어요."
+            if room <= 0.25 * max(max(abs(o - stop) for o, _ in items), pt * 10):
+                body += "\n⚠️ 손절까지 얼마 안 남았어요 - 더 들어가면 손절이 더 가까워집니다."
+            out.append((f"🛡 묶음 손절 · {sym} {side}", body))
+        if bad and why and all(fail.get(str(p.ticket), 0) >= AS.MAX_TRIES for p in todo if str(p.ticket) not in mine):
+            if now - warn.get(gk + ":f", 0) >= 600:
+                warn[gk + ":f"] = now
+                out.append((f"🛡 묶음 손절 실패 · {sym}", f"{head}\n손절 {stop} 를 {AS.MAX_TRIES}번 걸어 봤지만 실패 ({why}). 직접 SL 을 거세요."))
     return out
 
 

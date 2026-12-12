@@ -1550,6 +1550,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
                         from services import zones              # 매물대 표시 · 도착 알림
                         await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/비중") or text.startswith("/size")):
+                        from services import size_rule            # 비중 1% 규칙 (진입 알림에 기준의 몇 배인지)
+                        await size_rule.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/기부") or text.startswith("/donate")):
                         from services import donate               # 기부 몫 (출금한 돈의 %)
                         await donate.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1974,7 +1977,8 @@ class TelegramLive:
                             {"command": "krw", "description": "손익 원화 표시 켜기·끄기 (/원화)"},
                             {"command": "donate", "description": "기부 몫 - 출금한 돈의 10% (/기부 · 했음 · 켜기)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
-                            {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 배수 1.5 · 최대 3)"},
+                            {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
+                            {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},
                             {"command": "batch", "description": "나눠 체결 알림 묶기 시간 · 왜 따로 왔는지 (/묶기 10)"},
                             {"command": "reasons", "description": "근거 없는 거래 모아 보기 (/근거 3일)"},
                             {"command": "accounts", "description": "계좌 목록 · 기본 계좌(★) 바꾸기 (/계좌)"},
