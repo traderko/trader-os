@@ -2,7 +2,8 @@
 #
 # 매매일지 자동 차트 (웹 '일지' 탭) - 그리기는 services/journal.py
 #   GET /journal?day=2026-12-10&account_number=…   그날(한국 07:00 기준) 거래 묶음 목록 (그림 없이 - 빠름)
-#   GET /journal/png/{key}                          묶음 그림 PNG - 아직 없으면 그리기 시작하고 {"pending": true} (202)
+#   GET /journal/png/{key}?redraw=1                 묶음 그림 PNG - 아직 없으면 그리기 시작하고 {"pending": true} (202)
+#                                                   redraw=1: 저장된 그림을 지우고 다시 그림 (웹 '다시 그리기')
 #                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
 #   그린 그림은 data/journal/ 에 저장 - 다음부터 바로
 
@@ -31,8 +32,8 @@ async def day_list(day: str | None = None, account_number: int | None = None, db
 
 
 @router.get("/png/{key}")
-async def png(key: str):
-    st = journal.png_status(key)
+async def png(key: str, redraw: bool = False):
+    st = journal.png_status(key, redraw)
     if st.get("error"):
         raise HTTPException(404, st["error"])
     if st.get("pending"):

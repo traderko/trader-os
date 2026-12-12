@@ -56,7 +56,7 @@ UP, DN = "#26A69A", "#EF5350"
 C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#5B6B9A", "#F0A030", "#C8B040", "#8A8F9C", "#7CFC00"
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 2                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 3                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -332,6 +332,12 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
     hi = max(c["h"] for c in cs)
     for r in rs:
         lo, hi = min(lo, r["po"], r["pc"]), max(hi, r["po"], r["pc"])
+    # 120 이평이 조금 벗어나 있으면 보이게 넓힘 (캔들 폭의 절반까지만 - 캔들이 납작해지지 않게)
+    ind = ind if ind is not None else indicators(cs)
+    m120 = [ind["ma120"][c["t"]] for c in cs if c["t"] in ind["ma120"]]
+    if m120:
+        ext = (hi - lo) * 0.5
+        lo, hi = max(min(lo, min(m120)), lo - ext), min(max(hi, max(m120)), hi + ext)
     pad = (hi - lo) * 0.06 or 1.0
     y0, y1 = lo - pad, hi + pad
     # 시가박스
@@ -367,7 +373,6 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
         ax.vlines(i, c["l"], c["h"], color=col, lw=0.8)
         ax.add_patch(Rectangle((i - 0.35, min(o, cl)), 0.7, max(abs(cl - o), (y1 - y0) * 0.0015), fc=col, ec=col, lw=0.4))
     # 볼린저 · 이평
-    ind = ind if ind is not None else indicators(cs)
     for k, col, lw, al in (("bb20u", C_BB20, 0.9, 0.75), ("bb20l", C_BB20, 0.9, 0.75), ("bb4u", C_BB4, 0.9, 0.85),
                            ("bb4l", C_BB4, 0.9, 0.85), ("ma120", C_MA120, 1.5, 0.9), ("ma20", C_MA, 1.4, 0.85)):
         v = [ind[k].get(c["t"]) for c in cs]
@@ -537,7 +542,8 @@ async def build_session(aid: int, group: str, sess: list[dict]) -> tuple[bytes, 
     t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
     d0 = datetime.fromtimestamp(t0, KST)
     end = datetime.fromtimestamp(min(time.time(), t1 + 10 * 3600), KST)
-    c5 = await grid._candles(aid, group, "mt5", "5m", datetime.fromtimestamp(t0 - 4 * 3600, KST), end)
+    # 5분봉: 차트 시작(첫 진입 3시간 전)보다 120봉 더 앞부터 - 120 이평이 처음부터 보이게
+    c5 = await grid._candles(aid, group, "mt5", "5m", datetime.fromtimestamp(t0 - 3 * 3600 - 125 * 300, KST), end)
     c1h = await grid._candles(aid, group, "mt5", "1h", d0 - timedelta(days=12), end)
     try:
         m1 = await _m1(aid, group, t0 - 120, t1 + 60)
@@ -628,12 +634,19 @@ async def _make(key: str) -> None:
         fp.write(msg)
 
 
-def png_status(key: str) -> dict:
-    """{ready, path} 또는 그리는 중 {pending} · 실패 {error} - 없으면 그리기 시작"""
+def png_status(key: str, redraw: bool = False) -> dict:
+    """{ready, path} 또는 그리는 중 {pending} · 실패 {error} - 없으면 그리기 시작 · redraw = 저장된 그림을 지우고 다시"""
     import re
     if not re.fullmatch(r"\d{8}_\d+_[a-z]+_\d+_\d+_\d+", key or ""):
         return {"error": "잘못된 묶음 이름"}
     path = _png_path(key)
+    if redraw and not (_jobs.get(key) and not _jobs[key].done()):
+        _jobs.pop(key, None)
+        for p in (path, os.path.join(_png_dir(), key + ".txt")):
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
     if os.path.exists(path):
         return {"ready": True, "path": path}
     job = _jobs.get(key)
