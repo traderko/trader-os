@@ -181,6 +181,9 @@
   .lvrisk.warn { background: rgba(242,54,69,.15); border: 1px solid #F23645; }
   .lvrisk b { font-size: 1.1em; }
   .lvwrap { position: relative; }
+  .lvleg { position: absolute; left: 8px; z-index: 1; pointer-events: none; font-size: .9em; font-weight: 600; color: #D1D4DC;
+           background: rgba(19,23,34,.6); padding: 1px 6px; border-radius: 4px; font-variant-numeric: tabular-nums; }
+  .lvleg[hidden] { display: none; }
   .lvload { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px;
             font-size: 1.2em; line-height: 1.6; color: #D1D4DC; background: rgba(19,23,34,.72); border-radius: 10px; z-index: 2; pointer-events: none; }
   .lvload[hidden] { display: none; }
@@ -775,11 +778,12 @@
   <div class="lvtop">
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
+    <div class="seg mini" id="lvInd" title="아래 칸 지표 켜기 · 끄기"><button data-v="rsi">RSI</button><button data-v="dmi">DI</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
-  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div></div>
+  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvleg" id="lvLegR" hidden></div><div class="lvleg" id="lvLegD" hidden></div><div class="lvload" id="lvLoad" hidden></div></div>
   <div class="lvbar">
     <button class="btn lvbuy" id="lvBuy">▲ 매수</button>
     <button class="btn lvsell" id="lvSell">▼ 매도</button>
@@ -4578,6 +4582,53 @@ function jvBb(cs, n, mult, k) {
   }
   return [up, dn];
 }
+// 트레이딩뷰 ta.rma: 처음 len 개는 단순평균, 그 뒤 alpha = 1/len 지수평균 (값이 없는 앞부분은 null)
+function tvRma(src, len) {
+  const out = new Array(src.length).fill(null); let prev = null, win = [];
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i];
+    if (prev === null) {
+      if (v == null || !isFinite(v)) { win = []; continue; }
+      win.push(v); if (win.length > len) win.shift();
+      if (win.length === len) { prev = win.reduce((a, b) => a + b, 0) / len; out[i] = prev; }
+    } else { prev = (v == null ? 0 : v) / len + prev * (1 - 1 / len); out[i] = prev; }
+  }
+  return out;
+}
+// 트레이딩뷰 ta.rsi(close, 14)
+function tvRsi(cs, len = 14) {
+  const up = cs.map((c, i) => i ? Math.max(c.close - cs[i - 1].close, 0) : null);
+  const dn = cs.map((c, i) => i ? -Math.min(c.close - cs[i - 1].close, 0) : null);
+  const u = tvRma(up, len), d = tvRma(dn, len), out = [];
+  cs.forEach((c, i) => { if (u[i] == null || d[i] == null) return; out.push({ time: c.time, value: d[i] === 0 ? 100 : u[i] === 0 ? 0 : 100 - 100 / (1 + u[i] / d[i]) }); });
+  return out;
+}
+// 트레이딩뷰 내장 'DMI' (DI 길이 14 · ADX 평활 14): +DI · -DI · ADX
+function tvDmi(cs, len = 14, lensig = 14) {
+  const n = cs.length, pdm = [], mdm = [], tr = [];
+  for (let i = 0; i < n; i++) {
+    if (!i) { pdm.push(null); mdm.push(null); tr.push(null); continue; }
+    const up = cs[i].high - cs[i - 1].high, down = cs[i - 1].low - cs[i].low;
+    pdm.push(up > down && up > 0 ? up : 0); mdm.push(down > up && down > 0 ? down : 0);
+    tr.push(Math.max(cs[i].high - cs[i].low, Math.abs(cs[i].high - cs[i - 1].close), Math.abs(cs[i].low - cs[i - 1].close)));
+  }
+  const trur = tvRma(tr, len), rp = tvRma(pdm, len), rm = tvRma(mdm, len);
+  const plus = [], minus = [], dx = []; let lp = null, lm = null;     // fixnan: 0 으로 나눠 값이 없으면 앞 값
+  for (let i = 0; i < n; i++) {
+    let p = trur[i] ? 100 * rp[i] / trur[i] : null, m = trur[i] ? 100 * rm[i] / trur[i] : null;
+    if (p == null || !isFinite(p)) p = lp; else lp = p;
+    if (m == null || !isFinite(m)) m = lm; else lm = m;
+    plus.push(p); minus.push(m);
+    dx.push(p == null || m == null ? null : Math.abs(p - m) / ((p + m) === 0 ? 1 : p + m));
+  }
+  const adx = tvRma(dx, lensig), P = [], M = [], A = [];
+  cs.forEach((c, i) => {
+    if (plus[i] != null) P.push({ time: c.time, value: plus[i] });
+    if (minus[i] != null) M.push({ time: c.time, value: minus[i] });
+    if (adx[i] != null) A.push({ time: c.time, value: 100 * adx[i] });
+  });
+  return [P, M, A];
+}
 const jvFmtT = (t) => new Date(t * 1000).toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
 // 박스 (매물대 · 횡보 · AM · BOB · 시가박스) - Lightweight Charts 시리즈 프리미티브로 캔들 뒤에 그림
 const JV_BOX = { box: ['#7E8FD8', 0.20, 'solid'], range: ['#F0A030', 0.05, 'dash'], am_r: ['#FF5252', 0.20, 'solid'], am_s: ['#26C281', 0.20, 'solid'],
@@ -4605,6 +4656,10 @@ class JvBoxes {
     target.useBitmapCoordinateSpace((sc) => {
       const c = sc.context, pr = sc.horizontalPixelRatio, vr = sc.verticalPixelRatio, W = sc.bitmapSize.width;
       const used = [], hits = [], sel = this.sel;
+      // 아래 칸 지표(RSI · DI)를 켜면 박스는 위 캔들 칸 안에서만 + 경계선 (clipB = 캔들 칸 아래 끝, 높이 비율)
+      const HB = sc.bitmapSize.height, cut = this.clipB ? Math.round(this.clipB * HB) : null;
+      c.save();
+      if (cut) { c.fillStyle = '#2A2E39'; c.fillRect(0, cut, W, Math.max(1, Math.round(vr))); c.beginPath(); c.rect(0, 0, W, cut); c.clip(); }
       const fs = this.fs || 12; c.font = `${Math.round(fs * pr)}px sans-serif`; c.textBaseline = 'middle';
       const order = sel == null ? this.boxes.map((_, i) => i) : [...this.boxes.map((_, i) => i).filter((i) => i !== sel), sel];   // 고른 박스는 맨 위에
       for (const bi of order) {
@@ -4641,7 +4696,8 @@ class JvBoxes {
         c.font = `${Math.round(fs * pr)}px sans-serif`;
         hits.push({ i: bi, x: rx / pr, y: ry / vr, w: rw / pr, h: rh / vr });
       }
-      this.hits = hits;
+      c.restore();
+      this.hits = cut ? hits.filter((h) => h.y + h.h <= cut / vr) : hits;
     });
   }
 }
@@ -4784,7 +4840,42 @@ function lvSegs() {
   document.querySelectorAll('#lvTf button').forEach((b) => b.classList.toggle('on', b.dataset.v === lv.tf));
   document.getElementById('tab-lv').style.setProperty('--lvfs', (lv.fs + 1) + 'px');
 }
+// 아래 칸 지표 (RSI · DI) - 같은 차트 안에 가격 축을 따로 두고 아래쪽 높이만 나눠 씀
+const LV_OSC = { rsi: '#7E57C2', pdi: '#2962FF', mdi: '#FF6D00', adx: '#F50057' };     // 트레이딩뷰 기본 색
+function lvInd() { const v = store.get('lvInd', null); return v && typeof v === 'object' ? v : { rsi: false, dmi: false }; }
+function lvPanes() {
+  if (!lv.chart) return;
+  const I = lvInd(), k = (I.rsi ? 1 : 0) + (I.dmi ? 1 : 0), ch = lv.chart, H = $('lvChart').clientHeight;
+  const main = k === 2 ? { top: 0.06, bottom: 0.44 } : k === 1 ? { top: 0.06, bottom: 0.27 } : { top: 0.1, bottom: 0.08 };
+  ch.priceScale('right').applyOptions({ scaleMargins: main });
+  lv.clipB = k ? 1 - main.bottom + 0.01 : null;
+  if (lv.prim) { lv.prim.clipB = lv.clipB; if (lv.prim.req) lv.prim.req(); }
+  let top = 1 - main.bottom + 0.02;
+  const place = (id, on, leg) => {
+    lv.osc[id].forEach((x) => x.applyOptions({ visible: on }));
+    $(leg).hidden = !on;
+    if (!on) return;
+    const h = k === 2 ? 0.2 : 0.23;
+    ch.priceScale(id).applyOptions({ scaleMargins: { top, bottom: Math.max(0.01, 1 - top - h) } });
+    $(leg).style.top = Math.round(top * H) + 'px';
+    top += h + 0.02;
+  };
+  place('rsi', !!I.rsi, 'lvLegR'); place('dmi', !!I.dmi, 'lvLegD');
+  document.querySelectorAll('#lvInd button').forEach((b) => b.classList.toggle('on', !!I[b.dataset.v]));
+}
+function lvOsc() {
+  const I = lvInd(), cs = lv.cs, f = (v) => v == null ? '-' : v.toFixed(1), last = (a) => a.length ? a[a.length - 1].value : null;
+  if (I.rsi) {
+    const r = tvRsi(cs, 14); lv.osc.rsi[0].setData(r);
+    $('lvLegR').innerHTML = `<span style="color:${LV_OSC.rsi}">RSI 14 ${f(last(r))}</span>`;
+  }
+  if (I.dmi) {
+    const [P, M, A] = tvDmi(cs, 14, 14); lv.osc.dmi[0].setData(P); lv.osc.dmi[1].setData(M); lv.osc.dmi[2].setData(A);
+    $('lvLegD').innerHTML = `<span style="color:${LV_OSC.pdi}">+DI ${f(last(P))}</span> · <span style="color:${LV_OSC.mdi}">−DI ${f(last(M))}</span> · <span style="color:${LV_OSC.adx}">ADX ${f(last(A))}</span>`;
+  }
+}
 function lvIndicators() {
+  lvOsc();
   const cs = lv.cs, L = lv.lines;
   const [b20u, b20l] = jvBb(cs, 20, 2, 'close'), [b4u, b4l] = jvBb(cs, 4, 4, 'open');
   L.b20u.setData(b20u); L.b20l.setData(b20l); L.b4u.setData(b4u); L.b4l.setData(b4l);
@@ -4816,6 +4907,9 @@ async function lvEnter() {
   lv.chart = ch; lv.dg = dg;
   const line = (color, w) => ch.addLineSeries({ color, lineWidth: w, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
   lv.lines = { b20u: line('#B8B8B8', 1), b20l: line('#B8B8B8', 1), b4u: line('#B22833', 1), b4l: line('#B22833', 1), ma120: line('#FF9800', 2), ma20: line('#7CFC00', 2) };
+  const osc = (id, color, w) => ch.addLineSeries({ priceScaleId: id, color, lineWidth: w, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false });
+  lv.osc = { rsi: [osc('rsi', LV_OSC.rsi, 2)], dmi: [osc('dmi', LV_OSC.pdi, 2), osc('dmi', LV_OSC.mdi, 2), osc('dmi', LV_OSC.adx, 2)] };
+  [[70, 2], [50, 3], [30, 2]].forEach(([v, st]) => lv.osc.rsi[0].createPriceLine({ price: v, color: '#787B86', lineWidth: 1, lineStyle: st, axisLabelVisible: false, title: '' }));
   lv.cand = ch.addCandlestickSeries({ upColor: '#00FF00', downColor: '#F23645', wickUpColor: '#00FF00', wickDownColor: '#F23645', borderVisible: false,
     priceFormat: { type: 'price', precision: dg, minMove: 1 / 10 ** dg } });
   ch.subscribeClick((p) => {
@@ -4824,8 +4918,9 @@ async function lvEnter() {
     const pr = lv.cand.coordinateToPrice(p.point.y); if (pr == null) return;
     $('lvStop').value = pr.toFixed(dg); lvPlanSoon();
   });
+  lvPanes();
   if (lv.ro) lv.ro.disconnect();
-  lv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); lv.ro.observe(el);
+  lv.ro = new ResizeObserver(() => { ch.applyOptions({ width: el.clientWidth, height: el.clientHeight }); lvPanes(); }); lv.ro.observe(el);
   await lvTick(true);
   lvBoxes();
 }
@@ -4925,7 +5020,7 @@ async function lvBoxes() {
   const order = { am_r: 0, am_s: 0, bob_u: 1, bob_d: 1, box: 2, range: 3, ob: 4 };
   const bx = b.boxes.map((x) => ({ ...x, t0: x.t0 + KST_SEC, t1: x.t1 ? x.t1 + KST_SEC : null })).sort((a, c) => (order[a.kind] ?? 9) - (order[c.kind] ?? 9));
   if (lv.cand.attachPrimitive) {
-    lv.prim = new JvBoxes(bx, lv.times); lv.prim.fs = lv.fs - 1;
+    lv.prim = new JvBoxes(bx, lv.times); lv.prim.fs = lv.fs - 1; lv.prim.clipB = lv.clipB;
     const si = lv.selKey ? bx.findIndex((x) => x.kind + x.t0 + x.lo === lv.selKey) : -1; if (si >= 0) lv.prim.sel = si;   // 3분마다 새로 받아도 고른 박스 유지
     lv.cand.attachPrimitive(lv.prim);
   }
@@ -5114,6 +5209,11 @@ window.addEventListener('pagehide', () => lvYSave());
 $('lvSyms').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.sym) return; lv.sym = b.dataset.v; store.set('lvSym', lv.sym); $('lvOrder').hidden = true; lvEnter(); };
 $('lvTf').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.tf) return; lv.tf = b.dataset.v; store.set('lvTf', lv.tf); lvEnter(); };
 $('lvFs').onclick = (e) => { const b = e.target.closest('button[data-d]'); if (!b) return; lv.fs = Math.max(11, Math.min(24, lv.fs + Number(b.dataset.d) * 2)); store.set('lvFs', lv.fs); lvEnter(); };
+$('lvInd').onclick = (e) => {
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  const I = lvInd(); I[b.dataset.v] = !I[b.dataset.v]; store.set('lvInd', I);
+  lvPanes(); if (lv.cs.length) lvOsc();
+};
 $('lvNow').onclick = () => {
   if (!lv.chart) return;
   const n = lv.cs.length;    // 지금 · 기본 줌으로 (기억한 위치도 이걸로)
