@@ -4366,7 +4366,7 @@ async function jrImg(img, key, tok, redraw) {
   for (let i = 0; i < 40 && tok === jrToken; i++) {
     try {
       const r = await fetch(BASE + '/journal/png/' + key + (redraw && i === 0 ? '?redraw=1' : ''), { cache: 'no-store' });
-      if (r.status === 200) { const u = URL.createObjectURL(await r.blob()); img.src = u; img.onclick = () => window.open(u, '_blank'); img.nextElementSibling.hidden = true; return; }
+      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img.onclick = () => window.open(u, '_blank'); img.nextElementSibling.hidden = true; return; }
       if (r.status !== 202) { img.nextElementSibling.textContent = '그림 실패: ' + ((await r.json().catch(() => ({}))).detail || r.status); return; }
     } catch (e) { img.nextElementSibling.textContent = '그림 실패: ' + e.message; return; }
     await new Promise((ok) => setTimeout(ok, 3000));
@@ -4382,12 +4382,28 @@ async function loadJournal() {
   const t = (x) => new Date(x * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
   $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · <span style="color:${s.pnl >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${s.pnl >= 0 ? '+' : ''}${s.pnl.toFixed(2)}$</span></h3>`
     + `<img data-key="${esc(s.key)}" alt=""><p class="hint2">그리는 중…</p>`
-    + `<button class="btn small ghost jrre" data-key="${esc(s.key)}">🔄 다시 그리기</button></div>`).join('');
+    + `<div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small ghost jrcp">📋 그림 복사 (카페 붙여넣기)</button>`
+    + `<button class="btn small ghost jrdl" data-name="일지_${esc(s.label)}_${esc(d.day)}_${t(s.t0).replace(':', '')}.png">⬇ 저장</button>`
+    + `<button class="btn small ghost jrre" data-key="${esc(s.key)}">🔄 다시 그리기</button></div></div>`).join('');
   for (const img of $('jrBody').querySelectorAll('img[data-key]')) { await jrImg(img, img.dataset.key, tok); if (tok !== jrToken) return; }
 }
-$('jrBody').addEventListener('click', (e) => {
+$('jrBody').addEventListener('click', async (e) => {
+  const card = e.target.closest('.jrcard'); if (!card) return;
+  const cimg = card.querySelector('img');
+  // 복사: 그림 데이터를 그대로 클립보드에 (오른쪽 클릭 '이미지 복사'는 blob: 주소가 같이 가서 카페 편집기가 못 읽음)
+  if (e.target.closest('.jrcp')) {
+    if (!cimg._blob) return toast('그림이 아직 없어요');
+    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': cimg._blob })]); toast('복사했어요 - 카페 글쓰기에서 Ctrl+V'); }
+    catch (err) { toast('복사가 안 돼요 (' + err.message + ') - ⬇ 저장 후 사진으로 올리세요'); }
+    return;
+  }
+  if (e.target.closest('.jrdl')) {
+    if (!cimg._blob) return toast('그림이 아직 없어요');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(cimg._blob); a.download = e.target.closest('.jrdl').dataset.name; a.click();
+    return;
+  }
   const b = e.target.closest('.jrre'); if (!b) return;
-  const img = b.parentElement.querySelector('img'), p = img.nextElementSibling;
+  const img = cimg, p = img.nextElementSibling;
   img.removeAttribute('src'); p.hidden = false; p.textContent = '다시 그리는 중…';
   jrImg(img, b.dataset.key, jrToken, true);
 });
