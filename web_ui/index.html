@@ -169,7 +169,7 @@
   .pos .pl strong { display: block; font-size: 15px; }
   .pos .pl small { font-size: 11.5px; }
   .empty { padding: 28px 14px; text-align: center; color: var(--muted); }
-  .jrnav { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; }
+  .jrnav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
   .jrnav input { font-size: 16px; padding: 6px 8px; }
   .jrcard { margin: 0 0 18px; }
   .jrcard h3 { font-size: 16px; margin: 0 0 6px; }
@@ -866,6 +866,7 @@
     <input type="date" id="jrDay">
     <button class="btn small ghost" id="jrNext">▶</button>
     <button class="btn small ghost" id="jrToday">오늘</button>
+    <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림">🔄 전부 다시 그리기</button>
   </div>
   <p class="hint2">거래 묶음마다 5분 · 1시간 차트 + 거래 표 + 규칙 점검 (한국 07:00 기준 하루 · 처음 여는 그림은 10~30초). 텔레그램 <code>/일지</code> 와 같은 그림</p>
   <div id="jrBody"><div class="empty">불러오는 중…</div></div>
@@ -4417,6 +4418,25 @@ $('jrBody').addEventListener('click', async (e) => {
   img.removeAttribute('src'); p.hidden = false; p.textContent = '다시 그리는 중…';
   jrImg(img, b.dataset.key, jrToken, true);
 });
+$('jrAll').onclick = async () => {
+  const cards = [...$('jrBody').querySelectorAll('.jrcard')];
+  if (!cards.length) return;
+  const tok = jrToken, btn = $('jrAll');
+  btn.disabled = true;
+  for (const c of cards) {
+    const img = c.querySelector('img'), p = img.nextElementSibling;
+    img.removeAttribute('src'); img._blob = null; p.hidden = false; p.textContent = '다시 그리기를 기다리는 중…';
+  }
+  let i = 0;
+  for (const c of cards) {
+    if (tok !== jrToken) break;
+    const img = c.querySelector('img');
+    btn.textContent = `🔄 다시 그리는 중 ${++i}/${cards.length}`;
+    img.nextElementSibling.textContent = '다시 그리는 중…';
+    await jrImg(img, c.querySelector('.jrre').dataset.key, tok, true);
+  }
+  btn.disabled = false; btn.textContent = '🔄 전부 다시 그리기';
+};
 $('jrPrev').onclick = () => jrShift(-1);
 $('jrNext').onclick = () => jrShift(1);
 $('jrToday').onclick = () => { jrDay = null; loadJournal(); };
