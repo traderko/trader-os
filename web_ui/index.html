@@ -771,7 +771,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
-    <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌으로">⇥ 지금</button>
+    <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
   <div class="lvchart" id="lvChart"></div>
@@ -4786,6 +4786,7 @@ async function lvEnter() {
   if (viewOnly()) { $('lvRisk').textContent = 'MT5 가 연결된 계좌에서만 쓸 수 있어요.'; return; }
   const key = acc.account_number + lv.sym + lv.tf + lv.fs;
   if (lv.chart && lv.key === key) { lvTick(); lvBoxes(); return; }
+  lvYSave();
   lv.key = key; clearTimeout(lv.timer);
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
   lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0;
@@ -4836,6 +4837,7 @@ async function lvTick(first) {
         const v = store.get('lvView.' + lv.sym + '.' + lv.tf, null), last = n - 1;
         lv.chart.timeScale().setVisibleLogicalRange(v && isFinite(v.a) && isFinite(v.b) && v.b > v.a
           ? { from: last + v.a, to: last + v.b } : { from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
+        lvYLoad();
         const vk = 'lvView.' + lv.sym + '.' + lv.tf, ch = lv.chart;
         let vt = 0;
         ch.timeScale().subscribeVisibleLogicalRangeChange((r) => {
@@ -4852,7 +4854,7 @@ async function lvTick(first) {
         lv.cand.update(c);
       }
     }
-    lvIndicators(); lvPositions(d); lvRiskBar(d.risk);
+    lvIndicators(); lvPositions(d); lvRiskBar(d.risk); lvYSave();
     const lc = lv.cs[lv.cs.length - 1];
     $('lvPx').textContent = lc ? lc.close.toFixed(lv.dg) : '';
     const age = lc ? d.now - (lc.time - KST_SEC) : 1e9;
@@ -4861,6 +4863,31 @@ async function lvTick(first) {
   finally { lv.busy = false; }
   if (Date.now() - lv.boxT > 180000) lvBoxes();
   lv.timer = setTimeout(lvTick, 2000);
+}
+// 가격 축을 위아래로 끌어 늘린 것 (자동 맞춤 꺼짐) - 지금 가격 기준 위 · 아래 폭으로 종목 · 봉 간격마다 기억
+function lvYKey() { return 'lvY.' + lv.sym + '.' + lv.tf; }
+function lvYSave() {
+  if (!lv.chart || !lv.cand || !lv.cs.length || lv.yLoading) return;
+  const k = lv.yKey || lvYKey();
+  if (lv.chart.priceScale('right').options().autoScale) { if (store.get(k, null)) store.set(k, null); return; }
+  const h = lv.chart.paneSize().height, top = lv.cand.coordinateToPrice(0), bot = lv.cand.coordinateToPrice(h), c = lv.cs[lv.cs.length - 1].close;
+  if (top == null || bot == null || !(top > bot)) return;
+  store.set(k, { hi: top - c, lo: bot - c });
+}
+function lvYLoad() {
+  lv.yKey = lvYKey();
+  const y = store.get(lv.yKey, null), c = lv.cs.length ? lv.cs[lv.cs.length - 1].close : null;
+  if (!y || c == null || !(y.hi > y.lo)) return;
+  const cand = lv.cand, ch = lv.chart, m = ch.priceScale('right').options().scaleMargins || { top: 0.2, bottom: 0.1 };
+  const V = y.hi - y.lo, hi = c + y.hi - V * m.top, lo = c + y.lo + V * m.bottom;   // 위 · 아래 여백만큼 빼야 보이는 범위가 그대로
+  lv.yLoading = true;
+  cand.applyOptions({ autoscaleInfoProvider: () => ({ priceRange: { minValue: lo, maxValue: hi } }) });
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (ch !== lv.chart) return;
+    ch.priceScale('right').applyOptions({ autoScale: false });            // 그 범위에 고정 (트레이딩뷰처럼)
+    cand.applyOptions({ autoscaleInfoProvider: (orig) => orig() });
+    lv.yLoading = false;
+  }));
 }
 async function lvBoxes() {
   if (!lv.cand) return;
@@ -5056,6 +5083,7 @@ $('lvGo').onclick = async () => {
     $('lvOrder').hidden = true; lv.plan = null; lvClearPlan(); lvTick();
   } catch (e) { toast(e.message, true); $('lvGo').disabled = false; }
 };
+window.addEventListener('pagehide', () => lvYSave());
 $('lvSyms').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.sym) return; lv.sym = b.dataset.v; store.set('lvSym', lv.sym); $('lvOrder').hidden = true; lvEnter(); };
 $('lvTf').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.tf) return; lv.tf = b.dataset.v; store.set('lvTf', lv.tf); lvEnter(); };
 $('lvFs').onclick = (e) => { const b = e.target.closest('button[data-d]'); if (!b) return; lv.fs = Math.max(11, Math.min(24, lv.fs + Number(b.dataset.d) * 2)); store.set('lvFs', lv.fs); lvEnter(); };
@@ -5063,6 +5091,7 @@ $('lvNow').onclick = () => {
   if (!lv.chart) return;
   const n = lv.cs.length;    // 지금 · 기본 줌으로 (기억한 위치도 이걸로)
   lv.chart.timeScale().setVisibleLogicalRange({ from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
+  lv.chart.priceScale('right').applyOptions({ autoScale: true }); store.set(lvYKey(), null);   // 세로도 자동 맞춤으로
 };
 
 // ── 카페 글 (api/journal_router.py /journal/post · services/cafe_post.py) ──
