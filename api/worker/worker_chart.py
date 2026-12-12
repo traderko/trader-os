@@ -58,13 +58,17 @@ def _broker_epoch_to_utc(t: int) -> datetime:
     return fake_utc - timedelta(hours=Mt5Client._get_broker_offset(fake_utc))
 
 
-def _fetch_rates(mt5, symbol: str, tf_const: int, from_utc: datetime, to_utc: datetime):
+def _fetch_rates(mt5, symbol: str, tf_const: int, from_utc: datetime, to_utc: datetime, count: int = 0):
     if not mt5.symbol_select(symbol, True):
         raise HTTPException(404, f"심볼을 찾을 수 없음: {symbol} ({mt5.last_error()})")
 
-    rates = mt5.copy_rates_range(symbol, tf_const, _utc_to_broker(from_utc), _utc_to_broker(to_utc))
+    if count > 0:
+        # 최근 count 개 - 기간으로 받으면 터미널에 아직 없는 오래된 일 · 주 · 월봉이 빠질 수 있어서 (실시간 차트 첫 화면)
+        rates = mt5.copy_rates_from_pos(symbol, tf_const, 0, min(count, MAX_BARS))
+    else:
+        rates = mt5.copy_rates_range(symbol, tf_const, _utc_to_broker(from_utc), _utc_to_broker(to_utc))
     if rates is None:
-        raise HTTPException(502, f"copy_rates_range 실패: {mt5.last_error()}")
+        raise HTTPException(502, f"봉 받기 실패: {mt5.last_error()}")
 
     out = []
     for r in rates[-MAX_BARS:]:
@@ -89,6 +93,7 @@ async def get_rates(
     from_ts: str,
     to_ts: str,
     is_kst: bool = False,
+    count: int = 0,
 ):
     mt5 = getattr(request.app.state, "mt5", None)
     if mt5 is None:
@@ -108,7 +113,7 @@ async def get_rates(
         # 종목 묶음 key(gold, nasdaq …)로 와도 이 브로커 심볼로 (구간매매 KTR 계산)
         from api.worker.worker_account_router import _resolve_symbol
         name = symbol if mt5.symbol_info(symbol) is not None else (_resolve_symbol(mt5, symbol) or symbol)
-        return _fetch_rates(mt5, name, tf_const, from_utc, to_utc)
+        return _fetch_rates(mt5, name, tf_const, from_utc, to_utc, count)
 
     return await asyncio.to_thread(run)
 

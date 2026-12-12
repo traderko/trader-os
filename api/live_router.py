@@ -42,13 +42,16 @@ def _err(e: Exception) -> str:
     return _detail(e)            # 워커 오류 {"detail": …} 이면 그 문장만
 
 
-async def _rates(aid: int, group: str, tf: str, start: float, end: float) -> list[dict]:
+async def _rates(aid: int, group: str, tf: str, start: float, end: float, count: int = 0) -> list[dict]:
+    """start ~ end 봉 · count 를 주면 최근 count 개 (start 는 무시)"""
     from services.worker_client import worker_get
     start = max(start, OLDEST)
-    rows = await worker_get(aid, "/rates", {
-        "symbol": group, "timeframe": TF[tf][0],
-        "from_ts": datetime.fromtimestamp(start, timezone.utc).isoformat(),
-        "to_ts": datetime.fromtimestamp(end, timezone.utc).isoformat()})
+    q = {"symbol": group, "timeframe": TF[tf][0],
+         "from_ts": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+         "to_ts": datetime.fromtimestamp(end, timezone.utc).isoformat()}
+    if count:
+        q["count"] = count
+    rows = await worker_get(aid, "/rates", q, timeout=20.0)
     out = []
     for r in rows:
         c = float(r.get("close") or 0)
@@ -105,15 +108,16 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
         if since:
             cs = await _rates(acc.id, group, tf, since - sec, now + 60)
         else:
-            cs = await journal._lead(lambda f: _rates(acc.id, group, tf, f, now + 60), now, sec, FIRST, FIRST * sec * 1.4)
-            cs = cs[-(FIRST + 200):]
+            cs = await _rates(acc.id, group, tf, now - sec, now + 60, count=FIRST)
     except Exception as e:
         raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
-    pos = []
+    pos, csize = [], None
     try:
-        for p in await worker_get(acc.id, "/positions", timeout=5.0) or []:
+        for p in await worker_get(acc.id, "/positions-all", timeout=5.0) or []:   # /positions 는 종목을 꼭 받아야 해서 (422)
             gi = symbols.group_of(p.get("symbol") or "")
             if gi and gi.get("key") == group:
+                if p.get("contract_size"):
+                    csize = float(p["contract_size"])
                 pos.append({"ticket": p["ticket"], "symbol": p["symbol"], "side": "BUY" if p.get("type") == 0 else "SELL",
                             "vol": float(p.get("volume") or 0), "open": float(p.get("price_open") or 0),
                             "sl": float(p.get("sl") or 0), "tp": float(p.get("tp") or 0), "profit": float(p.get("profit") or 0)})
@@ -121,7 +125,7 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
         print(f"[live] 포지션 실패: {_err(e)}")
     e = equity_log.latest(acc.id)
     gi = symbols.group_by_key(group) or {}
-    rk = risk(group, pos, float(e["balance"]) if e else 0.0, float(gi.get("point") or 0), size_rule.cfg()["pct"], _limit())
+    rk = risk(group, pos, float(e["balance"]) if e else 0.0, csize or float(gi.get("point") or 0), size_rule.cfg()["pct"], _limit())
     return {"group": group, "label": journal.LABEL.get(group, group), "tf": tf, "now": int(now),
             "digits": 2 if group in ("gold", "oil") else 1, "candles": cs, "positions": pos, "risk": rk}
 
