@@ -676,8 +676,14 @@ class _WebAppMiddleware:
             return await RedirectResponse(self.prefix + "/")(scope, receive, send)
         if path.startswith(self.prefix + "/"):
             sub = dict(scope, root_path="", path=path[len(self.prefix):])
+            snd = send
+            if sub["path"].endswith("/") or sub["path"].endswith(".html"):
+                async def snd(msg):          # 화면(html)은 늘 새로 받게 - 배포한 뒤 예전 화면이 남지 않게
+                    if msg.get("type") == "http.response.start":
+                        msg["headers"] = [h for h in msg.get("headers", []) if h[0].lower() != b"cache-control"] + [(b"cache-control", b"no-cache")]
+                    await send(msg)
             try:
-                return await self.static(sub, receive, send)
+                return await self.static(sub, receive, snd)
             except StarletteHTTPException as e:   # 없는 파일 → 404 (그냥 두면 500)
                 return await PlainTextResponse(e.detail, status_code=e.status_code)(scope, receive, send)
         return await self.app(scope, receive, send)

@@ -1124,6 +1124,9 @@ const cls = (v) => v > 0 ? 'up' : v < 0 ? 'down' : '';
 const kindOfMagic = (m) => (m >= 71700000 && m < 71800000) ? (m >= 71750000 ? 'avg' : 'ktr') : null;
 const GRID_KR = { ktr: 'KTR 거래', avg: '고정 랏 분할' }, GRID_SHORT = { ktr: 'KTR', avg: '고정랏' };
 const hm = (sec) => { sec = Math.max(0, sec | 0); const h = sec / 3600 | 0, m = (sec % 3600) / 60 | 0; return h ? `${h}시간 ${m}분` : `${m}분 ${sec % 60}초`; };
+// 새로고침해도 보던 날짜 · 달을 그대로 (이 탭 안에서만 - 새 탭 · 다음 방문은 오늘부터)
+const ss = { get(k, d) { try { return JSON.parse(sessionStorage.getItem('traderos.v.' + k)) ?? d; } catch { return d; } },
+             set(k, v) { try { sessionStorage.setItem('traderos.v.' + k, JSON.stringify(v)); } catch {} } };
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('traderos.' + k)) ?? d; } catch { return d; } },
                 set(k, v) { try { localStorage.setItem('traderos.' + k, JSON.stringify(v)); } catch {} } };
 
@@ -1969,7 +1972,7 @@ let tSel = null;   // 거래 선택 모드 (아래 '거래 골라서 랏 배수 
 const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 let tPick = lsGet('traderos:tpick', 'chain'), tGap = Number(lsGet('traderos:tgap', '10')), tAnchor = null, tChainMap = null;
-let tYm = (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() + 1 }; })();
+let tYm = ss.get('tYm', null) || (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() + 1 }; })();
 let tSym = 'all';
 let tOrigin = 'all';     // 거래내역 보기: all | manual(직접) | grid(구간매매)
 // 근거 태그가 빠진 거래: 진입 근거 없음 / 청산했는데 청산·손실 근거 없음
@@ -3098,8 +3101,8 @@ $('dSave').onclick = async () => {
 //  - 거래는 청산 시각 기준. 하루는 오전 6시에 바뀜(그 전 새벽 거래는 전날로).
 //  - 평가금 = 이월자본 + 누적 손익 - 누적 수수료 + 입금 - 출금
 //  - 월간 수익률: 일별 Modified Dietz 수익률을 곱해서(입출금 시각 가중). 이월자본이 0이면 입금액 대비.
-let pMode = 'month';
-let pYm = (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() + 1 }; })();
+let pMode = ss.get('pMode', 'month');
+let pYm = ss.get('pYm', null) || (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() + 1 }; })();
 const tradingDay = (d) => { const x = tdDate(d); return `${x.getFullYear()}.${pad2(x.getMonth() + 1)}.${pad2(x.getDate())}`; };
 const monthKey = (d) => `${d.getFullYear()}.${pad2(d.getMonth() + 1)}`;
 const dayWeight = (d) => {   // 그 거래일에서 이 시각 이후 남은 비율 (0~1)
@@ -3109,6 +3112,14 @@ const dayWeight = (d) => {   // 그 거래일에서 이 시각 이후 남은 비
 };
 const pct = (v) => v == null || !isFinite(v) ? '-' : (v > 0 ? '+' : '') + (v * 100).toFixed(2) + '%';
 
+$('pMode').querySelectorAll('button[data-mode]').forEach((x) => x.classList.toggle('on', x.dataset.mode === pMode));
+function saveView() {    // 지금 달 · 올해 · 오늘이면 저장하지 않음 (탭을 하루 넘게 열어 두면 새 날짜로)
+  const n = new Date(), nowYm = (v) => v && v.y === n.getFullYear() && v.m === n.getMonth() + 1;
+  ss.set('tYm', nowYm(tYm) ? null : tYm); ss.set('pYm', nowYm(pYm) ? null : pYm); ss.set('pMode', pMode);
+  ss.set('stYear', stYear === n.getFullYear() ? null : stYear); ss.set('jrDay', jrDay && jrDay !== jrToday ? jrDay : null);
+}
+addEventListener('pagehide', saveView);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveView(); });
 $('pMode').onclick = (e) => {
   const b = e.target.closest('button[data-mode]'); if (!b || b.dataset.mode === pMode) return;
   pMode = b.dataset.mode;
@@ -3341,7 +3352,7 @@ const BE_EPS = 0.5;                 // |순손익| <= 0.5 이면 무승부 (승�
 const ENTRY_WINDOW_MS = 2 * 60e3;   // 분할 진입으로 묶는 시간 폭
 const POINT_VALUE = { gold: 100, nasdaq: 1, oil: 100, btc: 1 };
 const SYMBOL_NAME = { gold: '🧈Gold', nasdaq: '🗽Nasdaq', oil: '🛢️Oil', btc: '₿Bitcoin' };
-let stYear = new Date().getFullYear();
+let stYear = ss.get('stYear', null) || new Date().getFullYear();
 let stRaw = null;        // { trades, report }
 let stEqDD = null;       // 평가금 기준 최대 낙폭 (/accounts/{n}/equity-drawdown)
 let stMode = 'symbol';
@@ -4389,7 +4400,7 @@ new ResizeObserver(setStickyVars).observe($('tBar'));
 // ── 이번 주 지표 (서버 /events/week = 관리 화면 대시보드와 같음) ──
 let EV = null;
 // ── 일지 탭 (api/journal_router.py) - 묶음마다 그림, 없으면 서버가 그리는 동안 3초마다 다시 물어봄 ──
-let jrDay = null, jrToken = 0;
+let jrDay = ss.get('jrDay', null), jrToken = 0, jrToday = null;
 function jrShift(n) {
   const d = new Date((jrDay || $('jrDay').value) + 'T00:00:00'); d.setDate(d.getDate() + n);
   jrDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; loadJournal();
@@ -4409,7 +4420,7 @@ async function loadJournal() {
   const q = new URLSearchParams(); if (jrDay) q.set('day', jrDay); if (acc) q.set('account_number', acc.account_number);
   let d; try { d = await api('/journal?' + q); } catch (e) { $('jrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   if (tok !== jrToken) return;
-  jrDay = d.day; $('jrDay').value = d.day; $('jrNext').disabled = d.day >= d.today;
+  jrDay = d.day; jrToday = d.today; $('jrDay').value = d.day; $('jrNext').disabled = d.day >= d.today;
   if (!d.sessions.length) { $('jrBody').innerHTML = '<div class="empty">이 날 청산한 거래가 없어요</div>'; return; }
   const t = (x) => new Date(x * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
   $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · <span style="color:${s.pnl >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${s.pnl >= 0 ? '+' : ''}${s.pnl.toFixed(2)}$</span></h3>`
@@ -4445,7 +4456,7 @@ $('jrBody').addEventListener('click', async (e) => {
 //   확대 · 이동 · 십자선 · 1분/5분/1시간 · 진입 ▲▼ · 청산 ● · 점선 = 진입→청산 · 20/120 이평 · 볼린저 20,2(종가) · 4,4(시가) · 주요 가격선
 //   봉을 누르면 그 봉의 거래 내용 · 빈 곳을 누르면 규칙 점검
 const KST_SEC = 9 * 3600;
-let jv = { key: null, tf: '5m', chart: null, data: null, ro: null };
+let jv = { key: null, tf: store.get('jvTf', '5m'), chart: null, data: null, ro: null };
 function lwcLoad() {
   if (window.LightweightCharts) return Promise.resolve();
   return new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/lightweight-charts.js'; sc.onload = ok; sc.onerror = () => no(new Error('차트 라이브러리를 못 불러왔어요')); document.head.append(sc); });
@@ -4525,13 +4536,14 @@ async function jvLoad() {
 // 폰 뒤로가기 = 차트만 닫기 (열 때 방문 기록을 하나 넣어 둠 - 안 그러면 사이트를 나가 버림)
 function jvOpen(key, title) {
   jv.key = key; $('jvTitle').textContent = title || '차트'; $('jv').hidden = false; document.body.style.overflow = 'hidden';
-  if (!(history.state && history.state.jv)) { try { history.pushState({ jv: 1 }, ''); } catch {} }
+  if (!(history.state && history.state.jv)) { try { history.pushState({ jv: 1 }, '', '#jr/chart'); } catch {} }
   jvLoad();
 }
 function jvShut() { $('jv').hidden = true; document.body.style.overflow = ''; if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
 window.addEventListener('popstate', () => { if (!$('jv').hidden) jvShut(); });
+window.addEventListener('hashchange', () => { if (!$('jv').hidden && location.hash !== '#jr/chart') jvShut(); });
 $('jvClose').onclick = () => { if (history.state && history.state.jv) history.back(); else jvShut(); };
-$('jvTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (b && b.dataset.tf !== jv.tf) { jv.tf = b.dataset.tf; jvLoad(); } };
+$('jvTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (b && b.dataset.tf !== jv.tf) { jv.tf = b.dataset.tf; store.set('jvTf', jv.tf); jvLoad(); } };
 $('jvFit').onclick = () => { const d = jv.data; if (!d || !jv.chart) return; const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf]; jv.chart.timeScale().setVisibleRange({ from: Math.floor(d.t0 / sec) * sec + KST_SEC - sec * 30, to: Math.floor(d.t1 / sec) * sec + KST_SEC + sec * 30 }); };
 $('jvAll').onclick = () => jv.chart && jv.chart.timeScale().fitContent();
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('jv').hidden) $('jvClose').onclick(); });
@@ -4729,6 +4741,7 @@ function gridEnter() {
 
 (async () => {
   renderSyms(); renderTSyms();
+  if (location.hash === '#jr/chart') { try { history.replaceState(null, '', '#jr'); } catch {} }   // 차트를 연 채 새로고침
   const h = location.hash.slice(1); if (h === 'trades' || h === 'pnl' || h === 'stats' || h === 'ana' || h === 'jr' || h === 'grid' || h === 'events') { tab = h; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab)); document.querySelectorAll('main .tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + tab)); }
   try {
     await loadAccounts();
