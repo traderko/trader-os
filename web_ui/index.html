@@ -5409,7 +5409,7 @@ function gridEnter() {
 (async () => {
   renderSyms(); renderTSyms();
   if (location.hash === '#jr/chart') { try { history.replaceState(null, '', '#jr'); } catch {} }   // 차트를 연 채 새로고침
-  const h = location.hash.slice(1); if (h === 'trades' || h === 'pnl' || h === 'stats' || h === 'ana' || h === 'jr' || h === 'grid' || h === 'events') { tab = h; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab)); document.querySelectorAll('main .tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + tab)); }
+  const h = location.hash.slice(1); if (h && h !== 'pos' && /^[a-z]+$/.test(h) && document.getElementById('tab-' + h)) {   /* 주소의 #탭 으로 (새로 만든 탭도 목록 없이) */ tab = h; document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab)); document.querySelectorAll('main .tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + tab)); }
   try {
     await loadAccounts();
     if (!acc) { $('posList').innerHTML = '<div class="empty">등록된 계좌가 없습니다. 이 PC의 관리 화면에서 계좌를 추가하세요.</div>'; return; }
