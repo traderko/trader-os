@@ -558,7 +558,7 @@ async def _lead(fetch, t_need: float, sec: int, n: int = 125, back0: float | Non
     cs: list[dict] = []
     for _ in range(4):
         cs = await fetch(t_need - back)
-        if sum(1 for c in cs if c["t"] < t_need) >= n or back > 40 * 86400:
+        if sum(1 for c in cs if c.get("t", c.get("time", 0)) < t_need) >= n or back > 40 * 86400:
             break
         back += 3 * 86400 if sec < 3600 else 7 * 86400
     return cs
@@ -743,9 +743,24 @@ async def chart_data(key: str, tf: str) -> dict:
         o = c.get("o") if c.get("o") is not None else (prev if prev is not None else c["c"])
         candles.append({"time": int(c["t"]), "open": o, "high": c["h"], "low": c["l"], "close": c["c"]})
         prev = c["c"]
+    boxes = await zone_boxes(aid, g, t0, cache=False)
+    boxes += await ob_boxes(aid, g, (t0 - 86400) if tf == "1h" else (t0 - before), end)   # 1시간봉은 그날 것만
+    res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1, "boxes": boxes,
+           "t0": int(t0), "t1": int(t1), "candles": candles, "trades": out_rows,
+           "levels": [{"name": n, "price": p} for n, p in lv],
+           "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid)}
+    _chart_cache[(key, tf)] = (time.time(), res)
+    for k in [k for k, v in _chart_cache.items() if time.time() - v[0] > 600]:
+        _chart_cache.pop(k, None)
+    return res
+
+
+async def zone_boxes(aid: int, g: str, at: float, cache: bool = False) -> list[dict]:
+    """at 시점 매물대 · 횡보 · AM · BOB 박스 [{t0, lo, hi, kind, label, news?}] - 조작 차트 · 실시간 차트 (services/zones.py)"""
+    from services import zones
     boxes = []
     try:
-        z = await asyncio.wait_for(zones.compute(aid, g, datetime.fromtimestamp(t0, KST), cache=False), 90)
+        z = await asyncio.wait_for(zones.compute(aid, g, datetime.fromtimestamp(at, KST), cache=cache), 90)
     except Exception as e:
         print(f"[journal] 차트 매물대 실패 (빼고 보냄): {e}")
         z = None
@@ -760,18 +775,15 @@ async def chart_data(key: str, tf: str) -> dict:
                 nm = ("AM 저항" if up else "AM 지지") if k == "am" else ("BOB ▲" if up else "BOB ▼")
                 boxes.append({"t0": int(q["t"]), "lo": q["lo"], "hi": q["hi"], "kind": kind, "news": bool(q.get("news")),
                               "label": nm + (" 뉴스" if q.get("news") else "") + " " + datetime.fromtimestamp(q["t"], KST).strftime("%m/%d %H시")})
-    c1h_all = await grid._candles(aid, g, "mt5", "1h", datetime.fromtimestamp(t0 - before - 86400, KST), datetime.fromtimestamp(end, KST))
-    for nm, ot, h, l in opening_boxes(c1h_all, (t0 - 86400) if tf == "1h" else (t0 - before), end):   # 1시간봉은 그날 것만
-        boxes.append({"t0": int(ot), "t1": int(ot + 86400), "lo": l, "hi": h, "kind": "ob", "color": C_OB_SESS.get(nm, C_OB),
-                      "label": f"{nm} 시가박스"})
-    res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1, "boxes": boxes,
-           "t0": int(t0), "t1": int(t1), "candles": candles, "trades": out_rows,
-           "levels": [{"name": n, "price": p} for n, p in lv],
-           "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid)}
-    _chart_cache[(key, tf)] = (time.time(), res)
-    for k in [k for k, v in _chart_cache.items() if time.time() - v[0] > 600]:
-        _chart_cache.pop(k, None)
-    return res
+    return boxes
+
+
+async def ob_boxes(aid: int, g: str, t_from: float, end: float) -> list[dict]:
+    """t_from ~ end 사이 장마다 시가박스 [{t0, t1, lo, hi, kind:"ob", color, label}]"""
+    from services import grid
+    c1h_all = await grid._candles(aid, g, "mt5", "1h", datetime.fromtimestamp(t_from - 86400, KST), datetime.fromtimestamp(end, KST))
+    return [{"t0": int(ot), "t1": int(ot + 86400), "lo": l, "hi": h, "kind": "ob", "color": C_OB_SESS.get(nm, C_OB),
+             "label": f"{nm} 시가박스"} for nm, ot, h, l in opening_boxes(c1h_all, t_from, end)]
 
 
 def png_status(key: str, redraw: bool = False) -> dict:

@@ -1,0 +1,158 @@
+# api/live_router.py
+#
+# 실시간 차트 (웹 '⚡ 실시간' 탭)
+#   GET  /live/{계좌번호}?group=nasdaq&tf=1m&since=0   봉 (since 를 주면 그 뒤 것만) + 이 종목 포지션 + 비중 · 묶음 손실
+#   GET  /live/{계좌번호}/boxes?group=nasdaq&tf=1m     매물대 · 횡보 · AM · BOB · 시가박스 · 주요 가격선 (지금 기준, 몇 분마다)
+#   POST /live/{계좌번호}/close {tickets:[…]}           포지션 청산 (차트 아래 [청산] · [전부 청산])
+#   진입은 구간매매와 같은 길 (/accounts/{계좌번호}/grid/plan · /grid/execute - 거래 잠금 확인 · 손절 필수)
+#
+#   1% = 한 칸(골드 10 · 나스닥 100 · 오일 1 포인트) 밀리면 잔고 1% (services/size_rule.py)
+#   묶음 손실 = 이 종목 포지션 평가손익 합계 / 잔고 - 한도 10% (자동손절 '묶음' 모드면 그 %)
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from db.session import get_db
+from services import journal
+from services.account import get_account_or_default
+
+router = APIRouter(prefix="/live", tags=["live"])
+
+TF = {"1m": ("M1", 60), "5m": ("M5", 300), "15m": ("M15", 900), "1h": ("H1", 3600)}
+FIRST = 600            # 처음 보내는 봉 수 (120 이평이 앞에서부터 보이게 넉넉히)
+
+
+async def _acc(db, account_number: int):
+    try:
+        return await get_account_or_default(db, account_number)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+def _err(e: Exception) -> str:
+    return str(getattr(e, "detail", None) or e)
+
+
+async def _rates(aid: int, group: str, tf: str, start: float, end: float) -> list[dict]:
+    from services.worker_client import worker_get
+    rows = await worker_get(aid, "/rates", {
+        "symbol": group, "timeframe": TF[tf][0],
+        "from_ts": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+        "to_ts": datetime.fromtimestamp(end, timezone.utc).isoformat()})
+    out = []
+    for r in rows:
+        c = float(r.get("close") or 0)
+        o = float(r.get("open") or 0) or c
+        out.append({"time": int(r["time"]), "open": o, "high": float(r["high"]), "low": float(r["low"]), "close": c})
+    return sorted(out, key=lambda c: c["time"])
+
+
+def risk(group: str, pos: list[dict], balance: float, cs: float, pct: float, limit: float) -> dict:
+    """비중 · 묶음 손실 (순수 계산 - 테스트용). pos = [{side, vol, profit}]"""
+    from services import size_rule
+    step = size_rule.STEP.get(group)
+    out: dict = {"balance": balance, "pct": pct, "limit": limit, "step": step, "warn": []}
+    pnl = sum(p["profit"] for p in pos)
+    out["pnl"] = round(pnl, 2)
+    out["loss_pct"] = round(-pnl / balance * 100, 2) if balance > 0 and pnl < 0 else 0.0
+    if step and balance > 0 and cs > 0:
+        unit = balance * pct / 100 / (step * cs)
+        out["unit"] = round(unit, 4)
+        for side in ("BUY", "SELL"):
+            v = sum(p["vol"] for p in pos if p["side"] == side)
+            if v:
+                x = v / unit
+                out[side.lower()] = {"vol": round(v, 2), "x": round(x, 2), "step_pct": round(v * step * cs / balance * 100, 2)}
+                if x > size_rule.WARN_X:
+                    out["warn"].append(f"{'매수' if side == 'BUY' else '매도'} {v:g}lot = {pct:g}% 기준의 {x:.1f}배")
+    if out["loss_pct"] >= limit:
+        out["warn"].append(f"묶음 손실 {out['loss_pct']:.1f}% - 한도 {limit:g}% 를 넘었어요")
+    elif out["loss_pct"] >= limit * 0.8:
+        out["warn"].append(f"묶음 손실 {out['loss_pct']:.1f}% - 한도 {limit:g}% 가까이")
+    return out
+
+
+def _limit() -> float:
+    try:
+        from services import auto_sl
+        c = auto_sl.cfg()
+        if c.get("mode") == "group" and c.get("group_pct"):
+            return float(c["group_pct"])
+    except Exception:
+        pass
+    return 10.0
+
+
+@router.get("/{account_number}")
+async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, db: AsyncSession = Depends(get_db)):
+    from services import equity_log, size_rule, symbols
+    from services.worker_client import worker_get
+    if tf not in TF:
+        raise HTTPException(400, "tf 는 1m · 5m · 15m · 1h")
+    acc = await _acc(db, account_number)
+    sec, now = TF[tf][1], time.time()
+    try:
+        if since:
+            cs = await _rates(acc.id, group, tf, since - sec, now + 60)
+        else:
+            cs = await journal._lead(lambda f: _rates(acc.id, group, tf, f, now + 60), now, sec, FIRST, FIRST * sec * 1.4)
+            cs = cs[-(FIRST + 200):]
+    except Exception as e:
+        raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
+    pos = []
+    try:
+        for p in await worker_get(acc.id, "/positions", timeout=5.0) or []:
+            gi = symbols.group_of(p.get("symbol") or "")
+            if gi and gi.get("key") == group:
+                pos.append({"ticket": p["ticket"], "symbol": p["symbol"], "side": "BUY" if p.get("type") == 0 else "SELL",
+                            "vol": float(p.get("volume") or 0), "open": float(p.get("price_open") or 0),
+                            "sl": float(p.get("sl") or 0), "tp": float(p.get("tp") or 0), "profit": float(p.get("profit") or 0)})
+    except Exception as e:
+        print(f"[live] 포지션 실패: {_err(e)}")
+    e = equity_log.latest(acc.id)
+    gi = symbols.group_by_key(group) or {}
+    rk = risk(group, pos, float(e["balance"]) if e else 0.0, float(gi.get("point") or 0), size_rule.cfg()["pct"], _limit())
+    return {"group": group, "label": journal.LABEL.get(group, group), "tf": tf, "now": int(now),
+            "digits": 2 if group in ("gold", "oil") else 1, "candles": cs, "positions": pos, "risk": rk}
+
+
+@router.get("/{account_number}/boxes")
+async def boxes(account_number: int, group: str, tf: str = "1m", db: AsyncSession = Depends(get_db)):
+    from services import grid, zones
+    acc = await _acc(db, account_number)
+    now = time.time()
+    out = await journal.zone_boxes(acc.id, group, now, cache=True)
+    try:
+        out += await journal.ob_boxes(acc.id, group, now - (86400 if tf == "1h" else 2 * 86400), now)
+    except Exception as e:
+        print(f"[live] 시가박스 실패: {_err(e)}")
+    lv = []
+    try:
+        c1h = await grid._candles(acc.id, group, "mt5", "1h", datetime.fromtimestamp(now - 12 * 86400, journal.KST),
+                                  datetime.fromtimestamp(now, journal.KST))
+        lv = [{"name": n, "price": p} for n, p in zones.key_levels([c for c in c1h if c["t"] + 3600 <= now])]
+    except Exception as e:
+        print(f"[live] 주요 가격선 실패: {_err(e)}")
+    return {"group": group, "boxes": out, "levels": lv}
+
+
+@router.post("/{account_number}/close")
+async def close(account_number: int, body: dict, db: AsyncSession = Depends(get_db)):
+    from services.worker_client import worker_post
+    acc = await _acc(db, account_number)
+    tickets = [int(t) for t in body.get("tickets") or []][:50]
+    if not tickets:
+        raise HTTPException(400, "청산할 포지션이 없어요")
+    done, failed = [], []
+    for t in tickets:
+        try:
+            await worker_post(acc.id, f"/positions/{t}/close", {}, timeout=15.0)
+            done.append(t)
+        except Exception as e:
+            failed.append({"ticket": t, "error": _err(e)})
+    return {"closed": done, "failed": failed}
