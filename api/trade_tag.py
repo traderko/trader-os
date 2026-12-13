@@ -19,8 +19,8 @@ async def create_tag(data: TagCreate, db: AsyncSession = Depends(get_db)):
     name = data.name.strip()
     if not name:
         raise HTTPException(400, "근거 이름을 넣으세요.")
-    if (await db.execute(select(TradeTag.id).where(TradeTag.name == name))).first():
-        raise HTTPException(400, f"'{name}' 근거가 이미 있습니다.")
+    if (await db.execute(select(TradeTag.id).where(TradeTag.name == name, TradeTag.type == data.type))).first():
+        raise HTTPException(400, f"'{name}' 근거가 이미 있습니다.")     # 같은 종류 안에서만 (진입 · 청산은 같은 이름 가능)
     tag = TradeTag(name=name, type=data.type)
     db.add(tag)
     await db.commit()
@@ -75,7 +75,8 @@ async def update_tag(tag_id: int, data: TagCreate, db: AsyncSession = Depends(ge
     name = data.name.strip()
     if not name:
         raise HTTPException(400, "근거 이름을 넣으세요.")
-    if (await db.execute(select(TradeTag.id).where(TradeTag.name == name, TradeTag.id != tag_id))).first():
+    if (await db.execute(select(TradeTag.id).where(TradeTag.name == name, TradeTag.type == data.type,
+                                                   TradeTag.id != tag_id))).first():
         raise HTTPException(400, f"'{name}' 근거가 이미 있습니다.")
     # 이름을 바꾸면 이미 이 근거가 붙은 거래들에도 새 이름으로 보임 (거래에는 근거 번호로 연결)
     tag.name = name

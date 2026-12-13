@@ -299,7 +299,8 @@ async def text_input(live, client, token, chat_id: str, text: str) -> None:
             if tag is None:
                 await live._send(client, token, chat_id, "이미 지워진 근거입니다.")
                 return
-            dup = (await db.execute(select(TradeTag.id).where(TradeTag.name == name, TradeTag.id != tag.id))).first()
+            dup = (await db.execute(select(TradeTag.id).where(TradeTag.name == name, TradeTag.type == tag.type,
+                                                              TradeTag.id != tag.id))).first()
             if not name or dup:
                 live.pending[chat_id] = p
                 await live._send(client, token, chat_id, f"'{html.escape(name)}' 근거가 이미 있습니다. 다른 이름을 보내 주세요. (그만두려면 /cancel)"
@@ -317,12 +318,9 @@ async def text_input(live, client, token, chat_id: str, text: str) -> None:
         ids, _ = await _members(db, kind, ids)       # 묶음이면 묶음 전부에
         if p.get("act") == "new":
             name = text[:40]
-            tag = (await db.execute(select(TradeTag).where(TradeTag.name == name))).scalar_one_or_none()
-            if tag is not None and tag.type.value not in types:
-                live.pending[chat_id] = p
-                await live._send(client, token, chat_id,
-                                 f"'{html.escape(name)}' 은(는) 이미 {TYPE_KR[tag.type.value]} 근거에 있습니다. 다른 이름을 보내 주세요. (그만두려면 /cancel)")
-                return
+            # 같은 이름이 다른 종류(예: 청산 근거)에 있어도 이 종류로 따로 만듦
+            tag = next((t for t in (await db.execute(select(TradeTag).where(TradeTag.name == name))).scalars().all()
+                        if t.type.value in types), None)
             if tag is None:
                 from db.models.trade_tag import TagType
                 tag = TradeTag(name=name, type=TagType(types[0]))

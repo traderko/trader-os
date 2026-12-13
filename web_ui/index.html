@@ -2955,7 +2955,7 @@ async function renameTag(id) {
   const g = allTags.find((x) => x.id === id); if (!g) return;
   if (!name) return inp.focus();
   if (name === g.name) { tagEditId = null; return renderTagMgr(); }
-  if (allTags.some((x) => x.name === name && x.id !== id)) return toast('같은 이름의 근거가 이미 있습니다.', true);
+  if (allTags.some((x) => x.name === name && x.type === g.type && x.id !== id)) return toast('같은 이름의 근거가 이미 있습니다.', true);
   try { const r = await api('/trade-tags/' + id, { method: 'PUT', body: JSON.stringify({ name, type: g.type }) }); g.name = r.name; tagEditId = null; renderTagMgr();
     toast('이름을 바꿨습니다. 이미 이 근거가 붙은 거래에도 새 이름으로 보입니다.'); if (tab === 'trades') loadTrades(); }
   catch (e) { toast(e.message, true); }
@@ -2983,7 +2983,7 @@ $('tTags').onclick = async () => {
 async function addTag(type) {
   const inp = document.querySelector(`[data-addin="${type}"]`), name = inp.value.trim();
   if (!name) return inp.focus();
-  if ((allTags || []).some((g) => g.name === name)) return toast('같은 이름의 근거가 이미 있습니다.', true);
+  if ((allTags || []).some((g) => g.name === name && g.type === type)) return toast('같은 이름의 근거가 이미 있습니다.', true);
   try { const g = await api('/trade-tags', { method: 'POST', body: JSON.stringify({ name, type }) }); allTags.push(g); renderTagMgr();
     document.querySelector(`[data-addin="${type}"]`).focus(); } catch (e) { toast(e.message, true); }
 }
@@ -3049,8 +3049,8 @@ const tdShort = (iso) => { const d = dt(iso); return d ? `${d.getMonth() + 1}/${
 $('tTagGo').onclick = () => openTagEditor([...tSel.values()]);
 async function taNew(type) {
   const inp = document.querySelector(`[data-tanew="${type}"]`), name = inp.value.trim(); if (!name) return inp.focus();
-  const same = (allTags || []).find((g) => g.name === name);
-  if (same) { if (same.type !== type) return toast('같은 이름이 다른 종류에 있습니다.', true); TA.cur.set(same.id, 'all'); return renderTagApply(); }
+  const same = (allTags || []).find((g) => g.name === name && g.type === type);   /* 다른 종류(청산 등)의 같은 이름은 따로 만듦 */
+  if (same) { TA.cur.set(same.id, 'all'); return renderTagApply(); }
   try { const g = await api('/trade-tags', { method: 'POST', body: JSON.stringify({ name, type }) }); allTags.push(g); TA.init.set(g.id, 'none'); TA.cur.set(g.id, 'all'); renderTagApply(); }
   catch (e) { toast(e.message, true); }
 }
