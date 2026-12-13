@@ -236,6 +236,10 @@
   .jvbar button { font: inherit; font-size: 14px; padding: 5px 11px; border-radius: 7px; border: 1px solid #2A2E39; background: #1E222D; color: #D1D4DC; cursor: pointer; }
   .jvbar button.on { background: #2962FF; border-color: #2962FF; color: #fff; }
   #jvChart { flex: 1; min-height: 0; position: relative; }
+  #jvSubs { display: flex; flex-direction: column; flex: none; } #jvSubs[hidden] { display: none; }
+  .jvsub { height: 14vh; min-height: 80px; border-top: 2px solid #2A2E39; position: relative; }
+  @media (max-width: 600px) { .jvsub { height: 11vh; } }
+  .jvsub::before { content: attr(data-n); position: absolute; left: 8px; top: 4px; z-index: 3; font-size: 13px; color: #8A8F9C; pointer-events: none; }
   #jvInfo { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #2A2E39; font-size: 14px; line-height: 1.55; max-height: 30vh; overflow: auto; }
   #jvInfo .u { color: #26C281; } #jvInfo .d { color: #F23645; } #jvInfo .m { color: #8A8F9C; }
   #jvInfo { max-height: 36vh; }
@@ -1023,6 +1027,7 @@
     <button id="jvClose">✕ 닫기</button>
   </div>
   <div id="jvChart"></div>
+  <div id="jvSubs" hidden><div class="jvsub" id="jvSub_rsi"></div><div class="jvsub" id="jvSub_di"></div></div>
   <div id="jvInfo"></div>
 </div>
 </main>
@@ -4591,7 +4596,7 @@ $('jrBody').addEventListener('click', async (e) => {
 //   확대 · 이동 · 십자선 · 1분/5분/1시간 · 진입 ▲▼ · 청산 ● · 점선 = 진입→청산 · 20/120 이평 · 볼린저 20,2(종가) · 4,4(시가) · 주요 가격선
 //   봉을 누르면 그 봉의 거래 내용 · 빈 곳을 누르면 규칙 점검
 const KST_SEC = 9 * 3600;
-let jv = { key: null, tf: store.get('jvTf', '5m'), chart: null, data: null, ro: null };
+let jv = { key: null, tf: store.get('jvTf', '5m'), chart: null, data: null, ro: null, subs: {} };
 function lwcLoad() {
   if (window.LightweightCharts) return Promise.resolve();
   return new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/lightweight-charts.js'; sc.onload = ok; sc.onerror = () => no(new Error('차트 라이브러리를 못 불러왔어요')); document.head.append(sc); });
@@ -4763,6 +4768,7 @@ async function jvLoad() {
   let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf); } catch (e) { $('jvInfo').textContent = e.message; return; }
   if (tok !== jv.key + jv.tf || $('jv').hidden) return;
   jv.data = d;
+  jvSubKill();
   if (jv.chart) { jv.chart.remove(); jv.chart = null; }
   jv.prim = null;
   const el = $('jvChart'), LW = window.LightweightCharts;
@@ -4770,7 +4776,7 @@ async function jvLoad() {
     width: el.clientWidth, height: el.clientHeight,
     layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: 13 },
     grid: { vertLines: { color: '#1F2430' }, horzLines: { color: '#1F2430' } },
-    rightPriceScale: { borderColor: '#2A2E39' },
+    rightPriceScale: { borderColor: '#2A2E39', minimumWidth: 76 },      /* 아래 RSI · DI 차트와 가격 축 폭을 맞춤 */
     timeScale: { borderColor: '#2A2E39', timeVisible: true, secondsVisible: false, rightOffset: 6, tickMarkFormatter: kTick },
     crosshair: { mode: LW.CrosshairMode.Normal },
     localization: { priceFormatter: (p) => p.toFixed(d.digits), timeFormatter: (t) => kTime(t, true) },
@@ -4806,6 +4812,7 @@ async function jvLoad() {
   ch.subscribeClick((p) => { if (jv.prim && p && jv.prim.click(p.point)) return; if (p && p.time) jvTradeInfo(p.time); else jvSummary(); });
   if (jv.ro) jv.ro.disconnect();
   jv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); jv.ro.observe(el);
+  jvSubBuild(ch, cand, cs);
   jvSummary();
 }
 // 폰 뒤로가기 = 차트만 닫기 (열 때 방문 기록을 하나 넣어 둠 - 안 그러면 사이트를 나가 버림)
@@ -4814,7 +4821,7 @@ function jvOpen(key, title) {
   if (!(history.state && history.state.jv)) { try { history.pushState({ jv: 1 }, '', '#jr/chart'); } catch {} }
   jvLoad();
 }
-function jvShut() { $('jv').hidden = true; document.body.style.overflow = ''; if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
+function jvShut() { $('jv').hidden = true; document.body.style.overflow = ''; jvSubKill(); if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
 window.addEventListener('popstate', () => { if (!$('jv').hidden) jvShut(); });
 window.addEventListener('hashchange', () => { if (!$('jv').hidden && location.hash !== '#jr/chart') jvShut(); });
 $('jvClose').onclick = () => { if (history.state && history.state.jv) history.back(); else jvShut(); };
@@ -4970,7 +4977,10 @@ function lvSubBuild() {
 }
 function lvSubData() {
   const subs = lv.subs || {}; if (!Object.keys(subs).length) return;
-  const cs = lv.cs;
+  oscFill(subs, lv.cs);
+}
+// RSI · DI 계산해서 아래 차트에 넣기 (실시간 차트 · 일지 차트 같이 씀)
+function oscFill(subs, cs) {
   const ws = cs.map((c) => ({ time: c.time }));
   if (subs.rsi) {
     const { S, bg } = subs.rsi, rsi = tvRsi(cs, LVS.rsiLen);
@@ -4987,6 +4997,60 @@ function lvSubData() {
     S.ws.setData(ws); S.main.setData(di); S.bbU.setData(bbU); S.bbL.setData(bbL); S.bbM.setData(bbM); bg.set(di);
     subs.di.val = new Map(di.map((x) => [x.time, x.value]));
   }
+}
+// 일지 조작 차트 1시간봉: 아래 RSI · DI 차트 (실시간 차트와 같은 계산 · 색) - 위 캔들 차트와 좌우 · 줌 · 십자선 같이
+function jvSubKill() {
+  for (const x of Object.values(jv.subs || {})) { if (x.ro) x.ro.disconnect(); x.chart.remove(); }
+  jv.subs = {}; $('jvSubs').hidden = true;
+}
+function jvSubBuild(a, cand, cs) {
+  jvSubKill();
+  if (jv.tf !== '1h' || !cs.length) return;
+  $('jvSubs').hidden = false;
+  const LW = window.LightweightCharts;
+  for (const k of ['rsi', 'di']) {
+    const el = $('jvSub_' + k); el.dataset.n = k === 'rsi' ? 'RSI 14' : 'DI 14';
+    const b = LW.createChart(el, {
+      width: el.clientWidth, height: el.clientHeight,
+      layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: 13 },
+      grid: { vertLines: { color: '#1F2430' }, horzLines: { visible: false } },
+      rightPriceScale: { borderColor: '#2A2E39', minimumWidth: 76, scaleMargins: { top: 0.1, bottom: 0.08 } },
+      timeScale: { borderColor: '#2A2E39', timeVisible: true, secondsVisible: false, rightOffset: 6, tickMarkFormatter: kTick, visible: k === 'di' },
+      crosshair: { mode: LW.CrosshairMode.Normal },
+      localization: { priceFormatter: (p) => p.toFixed(2), timeFormatter: (t) => kTime(t, true) },
+    });
+    const line = (o) => b.addLineSeries({ priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o });
+    const S = { ws: line({ visible: false }) };
+    if (k === 'rsi') S.main = line({ color: LVS.rsi, lineWidth: 1, lastValueVisible: true });
+    else { S.bbU = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbL = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbM = line({ color: 'rgba(255,255,255,.25)', lineWidth: 1 }); S.main = line({ lineWidth: 2, lastValueVisible: true }); }
+    const bg = new LvOscBg(k); S.main.attachPrimitive(bg);
+    const ro = new ResizeObserver(() => b.applyOptions({ width: el.clientWidth, height: el.clientHeight })); ro.observe(el);
+    jv.subs[k] = { chart: b, S, bg, ro, val: new Map() };
+  }
+  oscFill(jv.subs, cs);
+  const subs = jv.subs, all = () => [a, ...Object.values(subs).map((x) => x.chart)];
+  let busy = false, cbusy = false, ready = false;
+  for (const ch of all()) {
+    ch.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+      if (busy || !r || !ready || jv.subs !== subs) return; busy = true;
+      try { for (const o of all()) if (o !== ch) o.timeScale().setVisibleLogicalRange(r); } finally { busy = false; }
+    });
+    ch.subscribeCrosshairMove((p) => {
+      if (cbusy || jv.subs !== subs) return; cbusy = true;
+      try {
+        const t = p && p.time != null ? p.time : null;
+        for (const o of all()) {
+          if (o === ch) continue;
+          if (o === a) { const c = t != null ? cs.find((x) => x.time === t) : null; if (c) a.setCrosshairPosition(c.close, t, cand); else a.clearCrosshairPosition(); continue; }
+          const x = Object.values(subs).find((y) => y.chart === o), v = t != null && x ? x.val.get(t) : null;
+          if (v != null) o.setCrosshairPosition(v, t, x.S.main); else o.clearCrosshairPosition();
+        }
+      } finally { cbusy = false; }
+    });
+  }
+  const follow = () => { const r = a.timeScale().getVisibleLogicalRange(); if (r) for (const x of Object.values(subs)) x.chart.timeScale().setVisibleLogicalRange(r); };
+  follow();
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (jv.subs !== subs) return; follow(); ready = true; }));
 }
 // ── 자동 추세선 - 트뷰 zones_box.pine '추세선 (자동)' 과 같은 규칙 ──
 //   변곡 = 왼쪽 5봉 · 오른쪽 5봉 중 가장 높은 · 낮은 봉 (오른쪽 5봉이 끝나야 확정)

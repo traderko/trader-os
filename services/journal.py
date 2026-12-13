@@ -52,6 +52,7 @@ WARN_X = 1.5
 LABEL = {"gold": "골드", "nasdaq": "나스닥", "oil": "오일", "btc": "비트"}
 
 BG, FG, GRID = "#131722", "#D1D4DC", "#2A2E39"
+GRID_IN = "#1F2430"                                  # 차트 안 격자 (웹 실시간 차트와 같게)
 UP, DN = "#26A69A", "#EF5350"
 TL_RES, TL_SUP = "#F23645", "#26A69A"       # 자동 추세선 (하락 = 저항 · 상승 = 지지) - 웹 실시간 차트와 같은 색
 C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#7E8FD8", "#F0A030", "#C8B040", "#29B6F6", "#7CFC00"
@@ -59,7 +60,7 @@ C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
 C_OB_SESS = {"아시아": "#FFD54F", "유로": "#29B6F6", "미장": "#CE93D8"}   # 장마다 시가박스 색 (노랑 · 하늘 · 보라)
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 7                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 8                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -382,6 +383,94 @@ def _tl_window(full: list[dict], win: list[dict]) -> list[dict]:
     return [{**t, "i1": t["i1"] - a, "i2": t["i2"] - a} for t in auto_trendlines(full, b)]
 
 
+# 아래 RSI · DI 칸 - 웹 실시간 차트(LVS)와 같은 계산 · 색 (사용자 트뷰 'Perfect RSI + DI(Scaling) Setup V1')
+OSC = {"rsi": "#7E57C2", "plus": "#00E676", "minus": "#F23645", "gray": "#787B86", "band": "#9C27B0"}
+
+
+def osc(cs: list[dict]) -> dict:
+    """{rsi:{t:v}, di:{t:v}, bbu, bbl, bbm} - RSI 14 (ta.rsi) · DI = 100 × (종가 − SMA14) / SMA14 · DI 볼린저 20, 2"""
+    cl = [c["c"] for c in cs]
+    up = [None] + [max(cl[i] - cl[i - 1], 0) for i in range(1, len(cl))]
+    dn = [None] + [-min(cl[i] - cl[i - 1], 0) for i in range(1, len(cl))]
+    u, d = _rma(up, 14), _rma(dn, 14)
+    rsi = {}
+    for i, c in enumerate(cs):
+        if u[i] is None or d[i] is None:
+            continue
+        rsi[c["t"]] = 100.0 if d[i] == 0 else 0.0 if u[i] == 0 else 100 - 100 / (1 + u[i] / d[i])
+    sma = _sma(cs, 14)
+    dis = [{"t": c["t"], "c": 100 * (c["c"] - sma[c["t"]]) / sma[c["t"]]} for c in cs if c["t"] in sma and sma[c["t"]]]
+    bbu, bbl = _bb(dis, 20, 2, "c")
+    return {"rsi": rsi, "di": {x["t"]: x["c"] for x in dis}, "bbu": bbu, "bbl": bbl, "bbm": _sma(dis, 20)}
+
+
+def _osc_panel(ax, cs: list[dict], o: dict, kind: str, tf_sec: int, last: bool):
+    """1시간봉 아래 RSI · DI 칸 (봉 번호는 위 캔들 칸과 같게)"""
+    n = len(cs)
+    ax.set_facecolor(BG)
+    for sp in ax.spines.values():
+        sp.set_color(GRID)
+    ax.tick_params(colors=FG, labelsize=10)
+    ax.grid(axis="x", color=GRID_IN, lw=0.5)
+    ax.yaxis.tick_right()
+    ax.set_xlim(-0.5, n - 0.5)
+    v = [o[kind].get(c["t"]) for c in cs]
+    xs = [i for i in range(n) if v[i] is not None]
+    if kind == "rsi":
+        ob, os_, mid = 70, 30, 50
+        ys = [v[i] for i in xs] or [50]
+        y0, y1 = min(25, min(ys) - 3), max(75, max(ys) + 3)
+        ax.axhspan(os_, ob, color=OSC["band"], alpha=0.10, lw=0)
+        if xs:
+            ax.fill_between(xs, [max(v[i], ob) for i in xs], ob, color=OSC["minus"], alpha=0.45, lw=0)
+            ax.fill_between(xs, [min(v[i], os_) for i in xs], os_, color=OSC["plus"], alpha=0.45, lw=0)
+        for lv_, al in ((ob, 1), (mid, 0.5), (os_, 1)):
+            ax.axhline(lv_, color=OSC["gray"], lw=0.8, ls=(0, (4, 4)), alpha=al)
+        if xs:
+            ax.plot(xs, [v[i] for i in xs], color=OSC["rsi"], lw=1.3)
+        ax.set_yticks([30, 50, 70])
+        nm = "RSI 14"
+    else:
+        ys = [v[i] for i in xs] or [0]
+        bu = [o["bbu"].get(c["t"]) for c in cs]
+        bl = [o["bbl"].get(c["t"]) for c in cs]
+        bm = [o["bbm"].get(c["t"]) for c in cs]
+        allv = ys + [x for x in bu + bl if x is not None]
+        y0, y1 = min(-1.3, min(allv) * 1.08), max(1.3, max(allv) * 1.08)
+        ax.axhspan(-1, 1, color=OSC["band"], alpha=0.10, lw=0)
+        if xs:
+            ax.fill_between(xs, [max(v[i], 1) for i in xs], 1, color=OSC["minus"], alpha=0.45, lw=0)
+            ax.fill_between(xs, [min(v[i], -1) for i in xs], -1, color=OSC["plus"], alpha=0.45, lw=0)
+        for lv_, ls, al in ((1, "-", 1), (0.5, (0, (4, 4)), 1), (0, (0, (4, 4)), 0.5), (-0.5, (0, (4, 4)), 1), (-1, "-", 1)):
+            ax.axhline(lv_, color=OSC["gray"], lw=0.8, ls=ls, alpha=al)
+        for arr, col, al in ((bu, "#FFFFFF", 0.9), (bl, "#FFFFFF", 0.9), (bm, "#FFFFFF", 0.25)):
+            bx = [i for i in range(n) if arr[i] is not None]
+            if bx:
+                ax.plot(bx, [arr[i] for i in bx], color=col, lw=0.8, alpha=al)
+        # 0 위 초록 · 아래 빨강 (선 조각마다 색)
+        for a, b in zip(xs, xs[1:]):
+            if b != a + 1:
+                continue
+            ax.plot([a, b], [v[a], v[b]], color=OSC["plus"] if v[b] >= 0 else OSC["minus"], lw=1.8, solid_capstyle="round")
+        ax.set_yticks([-1, 0, 1])
+        nm = "DI 14"
+    ax.set_ylim(y0, y1)
+    if xs:
+        lv_ = v[xs[-1]]
+        col = OSC["rsi"] if kind == "rsi" else (OSC["plus"] if lv_ >= 0 else OSC["minus"])
+        ax.text(1.0, lv_, f" {lv_:.2f} ", transform=ax.get_yaxis_transform(), color="white", fontsize=10, va="center", ha="left",
+                clip_on=False, bbox={"boxstyle": "square,pad=0.2", "fc": col, "ec": "none"})
+    ax.text(0.005, 0.95, nm, transform=ax.transAxes, color="#8A8F9C", fontsize=11, va="top", ha="left")
+    ts = [c["t"] for c in cs]
+    step = max(1, n // 5)
+    ticks = list(range(0, n, step))
+    ax.set_xticks(ticks)
+    if last:
+        ax.set_xticklabels([datetime.fromtimestamp(ts[i], KST).strftime("%m/%d %H시") for i in ticks])
+    else:
+        ax.set_xticklabels([])
+
+
 def indicators(cs: list[dict]) -> dict:
     """20 · 120 이평, 볼린저 20,2(종가) · 4,4(시가)"""
     xs = []
@@ -432,17 +521,24 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
             return
         used.append(y)
         ax.text(n - 1.2, y, text, color=col, fontsize=11, ha="right", va="center", zorder=7, clip_on=True,
-                bbox={"boxstyle": "round,pad=0.15", "fc": BG, "ec": "none", "alpha": 0.7})
+                bbox={"boxstyle": "round,pad=0.15", "fc": BG, "ec": "none", "alpha": 0.75})
 
-    # 시가박스 (밝은 하늘색 점선)
+    def box(a: float, b: float, lo_: float, hi_: float, col: str, alpha: float, dash: bool, news: bool = False):
+        """웹 실시간 차트(JvBoxes)와 같게: 연한 칠 · 테두리 · 가운데 연한 실선"""
+        ax.add_patch(Rectangle((a, lo_), b - a, hi_ - lo_, fill=True, fc=col, alpha=alpha / 3 if news else alpha, lw=0, zorder=1))
+        ax.add_patch(Rectangle((a, lo_), b - a, hi_ - lo_, fill=False, ec=col, alpha=0.9, lw=1.0,
+                               ls=(0, (4, 3)) if (dash or news) else "-", zorder=1))
+        ax.plot([a, b], [(lo_ + hi_) / 2] * 2, color=col, alpha=0.4, lw=0.9, zorder=1)
+
+    # 시가박스 (장마다 색 점선)
     for nm, ot, h, l in oboxes:
         if ot < ob_from or ot > ts[-1] + tf_sec or ot + 86400 < ts[0] or h < y0 or l > y1:
             continue
         a, b = max(-0.5, xi(ot)), min(n - 0.5, xi(ot + 86400))
         co = C_OB_SESS.get(nm, C_OB)
-        ax.add_patch(Rectangle((a, l), b - a, h - l, fill=True, fc=co, alpha=0.10, ec=co, ls=(0, (4, 3)), lw=1.4, zorder=1))
-        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=co, fontsize=11, va="top" if h >= y1 else "bottom", zorder=7,
-                clip_on=True)
+        box(a, b, l, h, co, 0.10, True)
+        ax.text(a + 0.3, min(h, y1), f"{nm} 시가박스", color=co, fontsize=11, va="top", zorder=7, clip_on=True,
+                bbox={"boxstyle": "round,pad=0.15", "fc": BG, "ec": "none", "alpha": 0.75})
     # AM · BOB · 매물대 · 횡보 (테두리 + 오른쪽 이름표 - 겹치면 앞의 것 우선)
     if z:
         for k, zs in (("AM", z.get("am") or []), ("BOB", z.get("bob") or [])):
@@ -455,8 +551,7 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
                 else:
                     col, nm = (C_BOB_U, "BOB ▲") if q["side"] == 1 else (C_BOB_D, "BOB ▼")
                 news = bool(q.get("news"))
-                ax.add_patch(Rectangle((a, q["lo"]), n - 0.5 - a, q["hi"] - q["lo"], fc=col, alpha=0.06 if news else 0.20,
-                                       ec=col, lw=1.1, ls="--" if news else "-", zorder=1))
+                box(a, n - 0.5, q["lo"], q["hi"], col, 0.20, False, news)
                 tag((q["hi"] + q["lo"]) / 2, nm + (" 뉴스" if news else "") + " " + datetime.fromtimestamp(q["t"], KST).strftime("%m/%d %H시"),
                     col)
         for b in z.get("boxes") or []:
@@ -465,8 +560,7 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
             a = max(-0.5, xi(b["t0"]))
             rg = bool(b.get("range"))
             col = C_RANGE if rg else C_BOX
-            ax.add_patch(Rectangle((a, b["lo"]), n - 0.5 - a, b["hi"] - b["lo"], fc=col, alpha=0.05 if rg else 0.20,
-                                   ec=col, lw=1.3, ls="--" if rg else "-", zorder=1))
+            box(a, n - 0.5, b["lo"], b["hi"], col, 0.05 if rg else 0.20, rg)
             if rg:
                 tag(b["hi"], "횡보 위끝", col)
                 tag(b["lo"], "횡보 아래끝", col)
@@ -480,8 +574,8 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
         ax.vlines(i, c["l"], c["h"], color=col, lw=0.8)
         ax.add_patch(Rectangle((i - 0.35, min(o, cl)), 0.7, max(abs(cl - o), (y1 - y0) * 0.0015), fc=col, ec=col, lw=0.4))
     # 볼린저 · 이평
-    for k, col, lw, al in (("bb20u", C_BB20, 0.9, 0.75), ("bb20l", C_BB20, 0.9, 0.75), ("bb4u", C_BB4, 0.9, 0.85),
-                           ("bb4l", C_BB4, 0.9, 0.85), ("ma120", C_MA120, 1.5, 0.9), ("ma20", C_MA, 1.4, 0.85)):
+    for k, col, lw, al in (("bb20u", C_BB20, 0.9, 1.0), ("bb20l", C_BB20, 0.9, 1.0), ("bb4u", C_BB4, 0.9, 1.0),
+                           ("bb4l", C_BB4, 0.9, 1.0), ("ma120", C_MA120, 1.6, 1.0), ("ma20", C_MA, 1.6, 1.0)):
         v = [ind[k].get(c["t"]) for c in cs]
         xs = [i for i in range(n) if v[i] is not None]
         if xs:
@@ -489,7 +583,7 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
     # 주요 가격선
     for nm, p in levels:
         if y0 <= p <= y1:
-            ax.axhline(p, color=C_LV, lw=0.9, alpha=0.7)
+            ax.axhline(p, color=C_LV, lw=0.9, ls=(0, (3, 3)))
             if show_labels:
                 ax.text(n - 0.5, p, f" {nm} {_fmt(p, group)}", color=C_LV, fontsize=12, va="center", ha="left", clip_on=False)
     # 거래
@@ -513,7 +607,7 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
     ax.set_xlim(-0.5, n - 0.5)
     ax.set_ylim(y0, y1)
     ax.set_facecolor(BG)
-    ax.grid(color=GRID, lw=0.5)
+    ax.grid(color=GRID_IN, lw=0.6)
     ax.tick_params(colors=FG, labelsize=11)
     for s in ax.spines.values():
         s.set_color(GRID)
@@ -541,19 +635,25 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     w1 = [c for c in c1h if t0 - 4 * 86400 <= c["t"] <= t1 + 10 * 3600][-130:]
     atr = (z or {}).get("atr") or 0
     lv = _merge_levels(levels, 0.3 * atr if atr else 0)
-    fig = plt.figure(figsize=(18, 10.5), dpi=100, facecolor=BG)
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.55, 1], height_ratios=[2.3, 1.45], hspace=0.14, wspace=0.08,
-                          left=0.045, right=0.875, top=0.93, bottom=0.02)
-    a5, a1 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
+    fig = plt.figure(figsize=(18, 12.4), dpi=100, facecolor=BG)
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.55, 1], height_ratios=[3.1, 1.45], hspace=0.12, wspace=0.08,
+                          left=0.045, right=0.875, top=0.94, bottom=0.02)
+    a5 = fig.add_subplot(gs[0, 0])
+    g1 = gs[0, 1].subgridspec(3, 1, height_ratios=[3.3, 1, 1], hspace=0.06)      # 1시간봉 + 아래 RSI · DI
+    a1, ar1, ad1 = fig.add_subplot(g1[0]), fig.add_subplot(g1[1]), fig.add_subplot(g1[2])
     d0, d1 = datetime.fromtimestamp(t0, KST), datetime.fromtimestamp(t1, KST)
     lab = LABEL.get(group, group)
     _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ind=indicators(c5), tl=_tl_window(c5, w5))
     _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ind=indicators(c1h), tl=_tl_window(c1h, w1))
+    a1.set_xticklabels([])
+    o1 = osc(c1h)
+    _osc_panel(ar1, w1, o1, "rsi", 3600, False)
+    _osc_panel(ad1, w1, o1, "di", 3600, True)
     pnl = rv["pnl"]
     wd = "월화수목금토일"[d0.weekday()]
     fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl:+,.2f}$"
                  + (f" ({pnl / rv['bal'] * 100:+.1f}%)" if rv["bal"] else ""),
-                 color=UP if pnl >= 0 else DN, fontsize=16, x=0.02, ha="left", y=0.985)
+                 color=UP if pnl >= 0 else DN, fontsize=16, x=0.02, ha="left", y=0.99)
     # 표
     at = fig.add_subplot(gs[1, 0])
     at.axis("off")
