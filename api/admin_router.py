@@ -509,6 +509,22 @@ async def write_admin_remote(body: AdminRemoteIn, request: Request):
     return out
 
 
+# ── 물타기 차단 켜기 · 끄기 (services/no_avg.py - 텔레그램 /물타기 와 같은 설정) ──────
+@router.get("/api/no-avg")
+async def read_no_avg():
+    from services import no_avg
+    return no_avg.cfg()
+
+
+@router.put("/api/no-avg")
+async def write_no_avg(body: dict):
+    from services import no_avg
+    try:
+        return no_avg.save_cfg({"enabled": bool(body.get("enabled"))})
+    except SettingsError as e:
+        raise HTTPException(400, str(e))
+
+
 # ── 이번 주 경제지표 (지표일 잠금 확인용) ─────────────────────────────
 @router.get("/api/events")
 async def week_events(db: AsyncSession = Depends(get_db)):
