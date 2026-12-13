@@ -358,6 +358,8 @@
   .month .btn.small { padding-left: 9px; padding-right: 9px; white-space: nowrap; flex-shrink: 0; }
   @media (max-width: 420px) { .month { gap: 4px; } .month strong { font-size: 15px; } }
   .month strong { font-size: 16px; min-width: 96px; text-align: center; }
+  .month .tunit { flex-shrink: 0; margin: 0; }
+  .month .tunit button { padding: 5px 10px; font-size: 14px; }
   .month .btn { padding: 6px 11px; }
   .month .sp { flex: 1; }
   /* 거래내역 도구 버튼: 폰에서 넘치면 옆으로 스크롤 (달 이동 ‹ › 은 그대로) */
@@ -848,6 +850,7 @@
     <button class="btn" id="mPrev" aria-label="이전 달">‹</button>
     <strong class="num" id="mLabel" role="button" tabindex="0" title="날짜로 이동 (달력)"></strong>
     <button class="btn" id="mNext" aria-label="다음 달">›</button>
+    <div class="seg mini2 tunit" id="tUnit"><button data-u="month">월</button><button data-u="day">일</button></div>
     <div class="mtools" id="tTools">
     <button class="btn small ghost" id="tSelBtn" title="거래를 골라 2·5·10배 랏으로 했다면 시뮬레이션">☑ 선택</button>
     <button class="btn small ghost" id="tTags" title="진입·청산·손실 근거 태그 미리 만들기 (텔레그램 체결 알림·거래 상세에서 고름)">🏷 근거</button>
@@ -2112,6 +2115,9 @@ const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { r
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
 let tPick = lsGet('traderos:tpick', 'chain'), tGap = Number(lsGet('traderos:tgap', '10')), tAnchor = null, tChainMap = null;
 let tYm = ss.get('tYm', null) || (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() + 1 }; })();
+// 월 · 일 보기 (일 = 거래일 하나만, 키 'YYYY.MM.DD' - 새벽 거래는 전날)
+let tUnit = lsGet('traderos:tunit', 'month') === 'day' ? 'day' : 'month';
+let tDay = ss.get('tDay', null);
 let tSym = 'all';
 let tOrigin = 'all';     // 거래내역 보기: all | manual(직접) | grid(구간매매)
 // 근거 태그가 빠진 거래: 진입 근거 없음 / 청산했는데 청산·손실 근거 없음
@@ -2120,7 +2126,8 @@ const missReason = (t) => ({ entry: !hasTagType(t, 'entry'), exit: !!t.close_tim
 const noReason = (t) => { const m = missReason(t); return m.entry || m.exit; };
 let tNoReasonOnly = false;
 let tBundleView = lsGet('traderos:tbundle', '0') === '1', tOpenB = new Set();   // 묶음으로 보기 · 펼친 묶음
-const tShow = (t) => (tSym === 'all' || symKeyOf(t.symbol) === tSym)
+const tShow = (t) => (tUnit !== 'day' || dayKey(tdDate(dt(t.open_time))) === tDay)
+  && (tSym === 'all' || symKeyOf(t.symbol) === tSym)
   && (tOrigin === 'all' || (tOrigin === 'grid') === !!kindOfMagic(t.magic))
   && (!tNoReasonOnly || noReason(t));
 let allTags = null;
@@ -2161,16 +2168,70 @@ $('tOrigin').onclick = (e) => {
 };
 $('tBundle').classList.toggle('on', tBundleView);
 $('tSyms').onclick = (e) => { const b = e.target.closest('button[data-sym]'); if (!b) return; tSym = b.dataset.sym; renderTSyms(); renderTrades(); };
-$('mPrev').onclick = () => { tYm = tYm.m === 1 ? { y: tYm.y - 1, m: 12 } : { y: tYm.y, m: tYm.m - 1 }; loadTrades(); };
-$('mNext').onclick = () => { tYm = tYm.m === 12 ? { y: tYm.y + 1, m: 1 } : { y: tYm.y, m: tYm.m + 1 }; loadTrades(); };
+$('mPrev').onclick = () => { if (tUnit === 'day') return tDayStep(-1); tYm = tYm.m === 1 ? { y: tYm.y - 1, m: 12 } : { y: tYm.y, m: tYm.m - 1 }; loadTrades(); };
+$('mNext').onclick = () => { if (tUnit === 'day') return tDayStep(1); tYm = tYm.m === 12 ? { y: tYm.y + 1, m: 1 } : { y: tYm.y, m: tYm.m + 1 }; loadTrades(); };
+// ── 일 단위 보기 ──
+const tDayKeys = () => [...new Set(trades.map((t) => dayKey(tdDate(dt(t.open_time)))))].sort();
+const tYmOfDay = (k) => ({ y: +k.slice(0, 4), m: +k.slice(5, 7) });
+function tDayFit() {     /* 보던 날이 이 달이 아니면: 이 달의 거래가 있는 마지막 날 (없으면 오늘 · 이 달 1일) */
+  const ym = `${tYm.y}.${pad2(tYm.m)}`;
+  if (tDay && tDay.startsWith(ym)) return;
+  const ks = tDayKeys().filter((k) => k.startsWith(ym)), today = dayKey(tdDate(new Date()));
+  tDay = ks.length ? ks[ks.length - 1] : (today.startsWith(ym) ? today : `${ym}.01`);
+}
+function tUnitShow() {
+  document.querySelectorAll('#tUnit button').forEach((b) => b.classList.toggle('on', b.dataset.u === tUnit));
+  $('mPrev').setAttribute('aria-label', tUnit === 'day' ? '이전 거래일' : '이전 달');
+  $('mNext').setAttribute('aria-label', tUnit === 'day' ? '다음 거래일' : '다음 달');
+  if (tUnit === 'day' && tDay) {
+    const d = new Date(+tDay.slice(0, 4), +tDay.slice(5, 7) - 1, +tDay.slice(8));
+    $('mLabel').textContent = `${tDay.slice(2)} (${WEEK[d.getDay()]})`;
+  } else $('mLabel').textContent = `${tYm.y}. ${pad2(tYm.m)}`;
+}
+async function tDayStep(dir) {   /* 거래가 있는 앞 · 뒤 날로 (이 달에 없으면 옆 달) */
+  const ks = tDayKeys(), nx = dir < 0 ? ks.filter((k) => k < tDay).pop() : ks.find((k) => k > tDay);
+  if (nx && nx.startsWith(`${tYm.y}.${pad2(tYm.m)}`)) { tDay = nx; tUnitShow(); window.scrollTo(0, 0); return renderTrades(); }
+  tYm = dir < 0 ? (tYm.m === 1 ? { y: tYm.y - 1, m: 12 } : { y: tYm.y, m: tYm.m - 1 }) : (tYm.m === 12 ? { y: tYm.y + 1, m: 1 } : { y: tYm.y, m: tYm.m + 1 });
+  tDay = null; window.scrollTo(0, 0);
+  await loadTrades();
+  const ym = `${tYm.y}.${pad2(tYm.m)}`, ks2 = tDayKeys().filter((k) => k.startsWith(ym));
+  tDay = ks2.length ? (dir < 0 ? ks2[ks2.length - 1] : ks2[0]) : `${ym}.01`;
+  tUnitShow(); renderTrades();
+}
+tUnitShow();
+$('tUnit').onclick = (e) => {
+  const b = e.target.closest('button[data-u]'); if (!b || b.dataset.u === tUnit) return;
+  tUnit = b.dataset.u; lsSet('traderos:tunit', tUnit);
+  if (tUnit === 'day') tDayFit();
+  tUnitShow(); window.scrollTo(0, 0); tSel ? tSelChanged() : renderTrades();
+};
+// ── 다시 그려도 보던 자리 그대로 (선택 · 묶기 · 근거 저장 때 스크롤이 튀지 않게) ──
+function tKeepGet() {
+  const bar = $('tBar'), y0 = bar ? bar.getBoundingClientRect().bottom : 0;
+  for (const el of document.querySelectorAll('#tList .trade[data-id], #tList .trade[data-bundle], #tList .day[data-day]')) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > y0 + 1) {
+      const sel = el.dataset.id ? `.trade[data-id="${el.dataset.id}"]` : el.dataset.bundle ? `.trade[data-bundle="${CSS.escape(el.dataset.bundle)}"]` : `.day[data-day="${el.dataset.day}"]`;
+      return { sel, top: r.top, sy: window.scrollY };
+    }
+  }
+  return null;
+}
+function tKeepSet(k) {
+  if (!k || window.scrollY === 0 && k.sy === 0) return;
+  const el = $('tList').querySelector(k.sel);
+  if (el) window.scrollBy(0, el.getBoundingClientRect().top - k.top);
+}
 
 async function loadTrades() {
   if (!acc) return;
-  $('mLabel').textContent = `${tYm.y}. ${pad2(tYm.m)}`;
   const want = `${acc.account_number}|${tYm.y}|${tYm.m}`;
   const cur = () => want === `${acc.account_number}|${tYm.y}|${tYm.m}`;
   const path = `/trades?year=${tYm.y}&month=${tYm.m}&account_number=${encodeURIComponent(acc.account_number)}`;
-  if (!cacheGet(path)) $('tList').innerHTML = '<div class="empty">불러오는 중…</div>';
+  if (tUnit === 'day' && !(tDay && tDay.startsWith(`${tYm.y}.${pad2(tYm.m)}`))) tDay = null;
+  tUnitShow();
+  /* 같은 달을 다시 불러올 때(묶기 · 근거 저장 뒤)는 목록을 비우지 않음 - 비우면 스크롤이 맨 위로 튐 */
+  if (!cacheGet(path) && tListKey !== want) $('tList').innerHTML = '<div class="empty">불러오는 중…</div>';
   // 거래마다 잔고 대비 % - 청산 직전 잔고는 거래 기록에 저장돼 있음 (balance_before).
   //   없는 거래가 있을 때만 서버에 한 번 물어봄 → 서버가 MT5 로 구해서 저장 (다음부터는 바로)
   tBalRep = null;
@@ -2183,7 +2244,11 @@ async function loadTrades() {
     }).catch(() => {});
   const alt = () => { if (altAsked) return; altAsked = true; altGet(0); };
   try {
-    await swr([path], ([list]) => { if (!cur()) return; trades = list; renderTrades(); }, cur);
+    await swr([path], ([list]) => {
+      if (!cur()) return; trades = list;
+      if (tUnit === 'day' && !tDay) { tDayFit(); tUnitShow(); }
+      tListKey = want; renderTrades();
+    }, cur);
     if (cur() && trades.some((t) => t.close_time && !(t.balance_before > 0) && !(tBalAlt[t.id] > 0))) alt();
   } catch (e) {
     if (!cur()) return;
@@ -2226,6 +2291,7 @@ async function jumpTo(iso) {      // 'YYYY-MM-DD' - 다른 달이면 그 달을 
   if (!y || !m || !d) return;
   if (y !== tYm.y || m !== tYm.m) { tYm = { y, m }; await loadTrades(); }
   const k = `${y}.${pad2(m)}.${pad2(d)}`;
+  if (tUnit === 'day') { tDay = k; tUnitShow(); $('jumpModal').hidden = true; window.scrollTo(0, 0); return renderTrades(); }
   if (jumpScroll(k)) { $('jumpModal').hidden = true; return; }
   // 그날 거래가 없으면 가장 가까운 날로
   const ks = [...document.querySelectorAll('#tList .day')].map((e) => e.dataset.day);
@@ -2244,6 +2310,7 @@ $('jDate').onchange = () => { if ($('jDate').value) jumpTo($('jDate').value); };
 $('jToday').onclick = () => { const t = tdDate(new Date()); jumpTo(`${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`); };
 
 let grpCount = new Map();   // 묶음 번호 → 이 달 거래 중 건수 (📦 표시)
+let tListKey = null;        // 지금 목록이 어느 계좌 · 달인지 (같은 달을 다시 부르면 목록을 비우지 않음)
 // 거래마다 청산 직전 잔고 대비 % - 그 달 시작 잔고에서 입출금 · 청산 손익을 시간 순으로 더해 감 (스왑은 빠져 약간 다를 수 있음)
 function tradePcts(list) {
   // 1) 거래 기록에 저장된 청산 직전 잔고 (청산 때 저장) 2) 그 달 리포트로 계산 3) 서버가 따로 구한 잔고
@@ -2343,6 +2410,7 @@ function tBundleRows(items, k, km, pm) {
   }).join('');
 }
 function renderTrades() {
+  const keep = tKeepGet();
   grpCount = new Map(); for (const t of trades) if (t.group_id) grpCount.set(t.group_id, (grpCount.get(t.group_id) || 0) + 1);
   const list = trades.filter(tShow)
                      .sort((a, b) => (dt(b.open_time) - dt(a.open_time)));
@@ -2353,7 +2421,7 @@ function renderTrades() {
   $('tNet').textContent = closed.length ? signed(total) : '-'; $('tNet').className = 'num ' + cls(total);
   $('tCount').textContent = closed.length ? `${closed.length}건 · ${Math.round(wins / closed.length * 100)}%` : (list.length ? `보유 ${list.length}건` : '-');
   $('tFee').textContent = fmt(fee);
-  if (!list.length) { $('tList').innerHTML = '<div class="empty">이 달 거래가 없습니다.</div>'; return; }
+  if (!list.length) { $('tList').innerHTML = `<div class="empty">${tUnit === 'day' ? '이 날' : '이 달'} 거래가 없습니다.</div>`; return; }
   tChainMap = tSel && tPick === 'chain' ? tChains() : null;
 
   const bundled = tBundleView && !tSel, km = bundled ? tBundleKeyMap() : null, bStart = new Map();
@@ -2378,6 +2446,7 @@ function renderTrades() {
     html += bundled ? tBundleRows(items, k, km, pm) : items.map((t) => tRow(t, k, pm)).join('');
   }
   $('tList').innerHTML = html;
+  tKeepSet(keep);
 }
 $('tList').onclick = (e) => {
   const gp = e.target.closest('.grp[data-grp]');
@@ -3254,7 +3323,7 @@ const pct = (v) => v == null || !isFinite(v) ? '-' : (v > 0 ? '+' : '') + (v * 1
 $('pMode').querySelectorAll('button[data-mode]').forEach((x) => x.classList.toggle('on', x.dataset.mode === pMode));
 function saveView() {    // 지금 달 · 올해 · 오늘이면 저장하지 않음 (탭을 하루 넘게 열어 두면 새 날짜로)
   const n = new Date(), nowYm = (v) => v && v.y === n.getFullYear() && v.m === n.getMonth() + 1;
-  ss.set('tYm', nowYm(tYm) ? null : tYm); ss.set('pYm', nowYm(pYm) ? null : pYm); ss.set('pMode', pMode);
+  ss.set('tYm', nowYm(tYm) ? null : tYm); ss.set('tDay', tUnit === 'day' && tDay !== dayKey(tdDate(n)) ? tDay : null); ss.set('pYm', nowYm(pYm) ? null : pYm); ss.set('pMode', pMode);
   ss.set('stYear', stYear === n.getFullYear() ? null : stYear); ss.set('jrDay', jrDay && jrDay !== jrToday ? jrDay : null);
 }
 addEventListener('pagehide', saveView);
