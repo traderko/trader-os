@@ -53,12 +53,13 @@ LABEL = {"gold": "골드", "nasdaq": "나스닥", "oil": "오일", "btc": "비�
 
 BG, FG, GRID = "#131722", "#D1D4DC", "#2A2E39"
 UP, DN = "#26A69A", "#EF5350"
+TL_RES, TL_SUP = "#F23645", "#26A69A"       # 자동 추세선 (하락 = 저항 · 상승 = 지지) - 웹 실시간 차트와 같은 색
 C_BOX, C_RANGE, C_LV, C_OB, C_MA = "#7E8FD8", "#F0A030", "#C8B040", "#29B6F6", "#7CFC00"
 C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
 C_OB_SESS = {"아시아": "#FFD54F", "유로": "#29B6F6", "미장": "#CE93D8"}   # 장마다 시가박스 색 (노랑 · 하늘 · 보라)
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 6                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 7                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -302,6 +303,85 @@ def _bb(cs: list[dict], n: int, k: float, key: str) -> tuple[dict, dict]:
     return up, dn
 
 
+def _rma(src: list, n: int) -> list:
+    """트레이딩뷰 ta.rma - 처음 n 개 단순평균, 그 뒤 1/n 지수평균"""
+    out, prev, win = [None] * len(src), None, []
+    for i, v in enumerate(src):
+        if prev is None:
+            if v is None:
+                win = []
+                continue
+            win.append(v)
+            win = win[-n:]
+            if len(win) == n:
+                prev = sum(win) / n
+                out[i] = prev
+        else:
+            prev = (v or 0) / n + prev * (1 - 1 / n)
+            out[i] = prev
+    return out
+
+
+TL = {"L": 5, "R": 5, "max": 2, "brk": 0.15}
+
+
+def auto_trendlines(cs: list[dict], upto: int | None = None) -> list[dict]:
+    """자동 추세선 - 트뷰 zones_box.pine '추세선 (자동)' · 웹 실시간 차트와 같은 규칙
+    변곡(왼쪽 · 오른쪽 5봉) 고점이 바로 전 고점보다 낮으면 이은 하락 추세선(side 1, 저항) · 저점이 높아지면 상승 추세선(-1, 지지)
+    끝난 봉 종가가 선을 ATR(14) × 0.15 넘게 넘으면 지움 · 방향마다 최근 2개. upto = 이 봉 번호까지만 보고 (그 시점 기준)
+    → [{side, i1, p1, i2, p2}] (봉 번호는 cs 기준)"""
+    n = len(cs) if upto is None else min(len(cs), upto + 1)
+    L, R, mx, brk = TL["L"], TL["R"], TL["max"], TL["brk"]
+    tr = [None] + [max(cs[i]["h"] - cs[i]["l"], abs(cs[i]["h"] - cs[i - 1]["c"]), abs(cs[i]["l"] - cs[i - 1]["c"])) for i in range(1, n)]
+    atr = _rma(tr, 14)
+    out: list[dict] = []
+    ph = pl = None
+
+    def is_ph(i):
+        h = cs[i]["h"]
+        return all((cs[k]["h"] < h) if k < i else (cs[k]["h"] <= h) for k in range(i - L, i + R + 1) if k != i)
+
+    def is_pl(i):
+        lo = cs[i]["l"]
+        return all((cs[k]["l"] > lo) if k < i else (cs[k]["l"] >= lo) for k in range(i - L, i + R + 1) if k != i)
+
+    def add(side, a, b):
+        out.append({"side": side, "i1": a[0], "p1": a[1], "i2": b[0], "p2": b[1]})
+        same = [x for x in out if x["side"] == side]
+        if len(same) > mx:
+            out.remove(same[0])
+
+    for j in range(L + R, n):
+        i = j - R
+        if is_ph(i):
+            p = (i, cs[i]["h"])
+            if ph and p[1] < ph[1]:
+                add(1, ph, p)
+            ph = p
+        if is_pl(i):
+            p = (i, cs[i]["l"])
+            if pl and p[1] > pl[1]:
+                add(-1, pl, p)
+            pl = p
+        gap = brk * (atr[j] or 0)
+        for t in list(out):
+            y = t["p1"] + (t["p2"] - t["p1"]) * (j - t["i1"]) / (t["i2"] - t["i1"])
+            if (t["side"] == 1 and cs[j]["c"] > y + gap) or (t["side"] == -1 and cs[j]["c"] < y - gap):
+                out.remove(t)
+    return out
+
+
+def _tl_window(full: list[dict], win: list[dict]) -> list[dict]:
+    """그림 구간(win)의 마지막 봉 기준 자동 추세선 → win 봉 번호로"""
+    if not win:
+        return []
+    idx = {c["t"]: i for i, c in enumerate(full)}
+    a, b = idx.get(win[0]["t"]), idx.get(win[-1]["t"])
+    if a is None or b is None:
+        return []
+    return [{**t, "i1": t["i1"] - a, "i2": t["i2"] - a} for t in auto_trendlines(full, b)]
+
+
 def indicators(cs: list[dict]) -> dict:
     """20 · 120 이평, 볼린저 20,2(종가) · 4,4(시가)"""
     xs = []
@@ -314,7 +394,7 @@ def indicators(cs: list[dict]) -> dict:
 
 
 def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: list[dict], group: str, title: str,
-           show_labels: bool, ob_from: float = 0.0, ind: dict | None = None):
+           show_labels: bool, ob_from: float = 0.0, ind: dict | None = None, tl: list[dict] | None = None):
     from matplotlib.patches import Rectangle
     n = len(cs)
     if n == 0:
@@ -424,6 +504,12 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
         ax.scatter([xb], [r["pc"]], marker="o", s=55, color="white", zorder=5)
         if not show_labels:                          # 번호는 5분봉에만 (1시간봉은 겹쳐서)
             ax.text(xa, r["po"], f" #{k}", color="white", fontsize=12, va="bottom" if r["side"] == "BUY" else "top", zorder=6)
+    # 자동 추세선 (오른쪽 끝까지 늘림)
+    for t in tl or []:
+        k = (t["p2"] - t["p1"]) / (t["i2"] - t["i1"])
+        xe = n - 0.5
+        ax.plot([t["i1"], xe], [t["p1"], t["p1"] + k * (xe - t["i1"])], color=TL_RES if t["side"] == 1 else TL_SUP, lw=2, alpha=0.95, zorder=4,
+                solid_capstyle="round")
     ax.set_xlim(-0.5, n - 0.5)
     ax.set_ylim(y0, y1)
     ax.set_facecolor(BG)
@@ -461,8 +547,8 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     a5, a1 = fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])
     d0, d1 = datetime.fromtimestamp(t0, KST), datetime.fromtimestamp(t1, KST)
     lab = LABEL.get(group, group)
-    _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ind=indicators(c5))
-    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ind=indicators(c1h))
+    _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ind=indicators(c5), tl=_tl_window(c5, w5))
+    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ind=indicators(c1h), tl=_tl_window(c1h, w1))
     pnl = rv["pnl"]
     wd = "월화수목금토일"[d0.weekday()]
     fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl:+,.2f}$"
@@ -576,6 +662,18 @@ async def _acc_name(aid: int) -> str:
         return str(aid)
 
 
+async def _acc_label(aid: int) -> str:
+    """계좌번호 없이 이름만 (그림용)"""
+    try:
+        from db.session import AsyncSessionLocal
+        from db.models.account import Account
+        async with AsyncSessionLocal() as db:
+            a = await db.get(Account, aid)
+        return (getattr(a, "label", None) or "계좌") if a else "계좌"
+    except Exception:
+        return "계좌"
+
+
 async def build_session(aid: int, group: str, sess: list[dict], out: dict | None = None) -> tuple[bytes, str]:
     """묶음 하나 → (그림 PNG, 메시지) · out 을 주면 규칙 점검 요약을 채움 (카페 글 - services/cafe_post.py)"""
     from services import grid, zones, symbols
@@ -605,7 +703,8 @@ async def build_session(aid: int, group: str, sess: list[dict], out: dict | None
     rs = rows(sess)
     rv = review(group, sess, rs, m1, cs, z)
     name = await _acc_name(aid)
-    png = await asyncio.to_thread(render, group, sess, rs, c5, c1h, z, levels, oboxes, rv, name, m1)
+    # 그림에는 계좌번호를 넣지 않음 (카페 글 등에 올림) - 계좌 이름만, 없으면 '계좌'
+    png = await asyncio.to_thread(render, group, sess, rs, c5, c1h, z, levels, oboxes, rv, await _acc_label(aid), m1)
     lab = LABEL.get(group, group)
     msg = (f"📒 매매일지 · {name} · {lab} {d0:%m/%d %H:%M}~{datetime.fromtimestamp(t1, KST):%H:%M}\n"
            + "\n".join("· " + s for s in rv["lines"])
