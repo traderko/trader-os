@@ -790,8 +790,8 @@
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
   <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div></div>
-  <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div><div class="lvtbl" id="lvTbl_rsi"></div></div>
-  <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div><div class="lvtbl" id="lvTbl_di"></div></div>
+  <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div></div>
+  <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div></div>
   <div class="lvbar">
     <button class="btn lvbuy" id="lvBuy">▲ 매수</button>
     <button class="btn lvsell" id="lvSell">▼ 매도</button>
@@ -4904,7 +4904,6 @@ function lvSubBuild() {
   ['rsi', 'di'].forEach((k) => { $('lvSubW_' + k).hidden = !keys.includes(k); });
   if (!keys.length) return;
   const LW = window.LightweightCharts, a = lv.chart;
-  a.applyOptions({ rightPriceScale: { minimumWidth: 76 } });          // 차트끼리 가격 축 폭을 맞춰야 봉 위치가 같음
   for (const k of keys) {
     const el = $('lvSub_' + k);
     const b = LW.createChart(el, {
@@ -4919,7 +4918,7 @@ function lvSubBuild() {
     const line = (o) => b.addLineSeries({ priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, ...o });
     const S = { ws: line({ visible: false }) };          // 봉 자리를 위 차트와 똑같이 (지표가 늦게 시작해도 칸이 안 밀리게)
     if (k === 'rsi') S.main = line({ color: LVS.rsi, lineWidth: 1, lastValueVisible: true });
-    else { S.bbU = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbL = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbM = line({ color: 'rgba(255,255,255,.25)', lineWidth: 1 }); S.main = line({ lineWidth: 2 }); }
+    else { S.bbU = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbL = line({ color: '#FFFFFF', lineWidth: 1 }); S.bbM = line({ color: 'rgba(255,255,255,.25)', lineWidth: 1 }); S.main = line({ lineWidth: 2, lastValueVisible: true }); }
     const bg = new LvOscBg(k); S.main.attachPrimitive(bg);    // 숨긴 시리즈에 붙이면 안 그려짐
     const ro = new ResizeObserver(() => b.applyOptions({ width: el.clientWidth, height: el.clientHeight })); ro.observe(el);
     lv.subs[k] = { chart: b, S, bg, ro, val: new Map() };
@@ -4928,9 +4927,10 @@ function lvSubBuild() {
   const all = () => [a, ...Object.values(lv.subs).map((x) => x.chart)];
   let busy = false, cbusy = false;
   const gen = lv.subGen = (lv.subGen || 0) + 1;
+  let ready = false;      // 아래 차트가 처음 데이터를 받을 때 생기는 기본 위치를 위 차트로 보내지 않게 (기억한 위치가 덮이던 것)
   for (const ch of all()) {
     ch.timeScale().subscribeVisibleLogicalRangeChange((r) => {
-      if (busy || !r || gen !== lv.subGen) return; busy = true;
+      if (busy || !r || gen !== lv.subGen || !ready) return; busy = true;
       try { for (const o of all()) if (o !== ch) o.timeScale().setVisibleLogicalRange(r); } finally { busy = false; }
     });
     ch.subscribeCrosshairMove((p) => {
@@ -4947,17 +4947,18 @@ function lvSubBuild() {
     });
   }
   lvSubData();
-  const r = a.timeScale().getVisibleLogicalRange(); if (r) for (const x of Object.values(lv.subs)) x.chart.timeScale().setVisibleLogicalRange(r);
+  const follow = () => { const r = a.timeScale().getVisibleLogicalRange(); if (r) for (const x of Object.values(lv.subs)) x.chart.timeScale().setVisibleLogicalRange(r); };
+  follow();
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (gen !== lv.subGen) return; follow(); ready = true; }));
 }
 function lvSubData() {
   const subs = lv.subs || {}; if (!Object.keys(subs).length) return;
-  const cs = lv.cs, f = (v) => v == null ? '-' : v.toFixed(2), last = (a) => a.length ? a[a.length - 1].value : null;
+  const cs = lv.cs;
   const ws = cs.map((c) => ({ time: c.time }));
   if (subs.rsi) {
     const { S, bg } = subs.rsi, rsi = tvRsi(cs, LVS.rsiLen);
     S.ws.setData(ws); S.main.setData(rsi); bg.set(rsi);
     subs.rsi.val = new Map(rsi.map((x) => [x.time, x.value]));
-    $('lvTbl_rsi').innerHTML = `<b>RSI</b><span>${f(last(rsi))}</span>`;
   }
   if (subs.di) {
     const { S, bg } = subs.di, m = LVS.mult;
@@ -4968,7 +4969,6 @@ function lvSubData() {
     const [bbU, bbL] = jvBb(diC, LVS.bbLen, LVS.bbMult, 'close'), bbM = jvSma(diC, LVS.bbLen, 'close');
     S.ws.setData(ws); S.main.setData(di); S.bbU.setData(bbU); S.bbL.setData(bbL); S.bbM.setData(bbM); bg.set(di);
     subs.di.val = new Map(di.map((x) => [x.time, x.value]));
-    $('lvTbl_di').innerHTML = `<b>DI</b><span>${f(last(raw))}</span>`;
   }
 }
 function lvIndicators() {
@@ -4997,7 +4997,7 @@ async function lvEnter() {
     width: el.clientWidth, height: el.clientHeight,
     layout: { background: { type: 'solid', color: '#131722' }, textColor: '#D1D4DC', fontSize: lv.fs },
     grid: { vertLines: { color: '#1F2430' }, horzLines: { color: '#1F2430' } },
-    rightPriceScale: { borderColor: '#2A2E39' },
+    rightPriceScale: { borderColor: '#2A2E39', minimumWidth: 76 },      /* 아래 RSI · DI 차트와 가격 축 폭을 맞춰야 봉 위치가 같음 */
     timeScale: { borderColor: '#2A2E39', timeVisible: LV_SEC[lv.tf] < 86400, secondsVisible: false, rightOffset: 8, tickMarkFormatter: kTick },   /* 일 · 주 · 월봉은 날짜만 · 날짜에 요일 */
     crosshair: { mode: LW.CrosshairMode.Normal },
     localization: { priceFormatter: (p) => p.toFixed(dg), timeFormatter: (t) => kTime(t, LV_SEC[lv.tf] < 86400) },
