@@ -797,6 +797,7 @@
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvDraw" title="차트에서 두 점을 눌러 추세선 · 선을 누르면 연장 · 삭제">✏️ 추세선</button>
+    <button class="btn small ghost" id="lvPine" title="트레이딩뷰 'TOS 박스' 지표 (매물대 · AM · BOB · 추세선) 코드를 그대로 복사 - Pine 편집기에 붙여 넣기">📋 트뷰 지표 복사</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
   <div class="lvdbar" id="lvDBar" hidden><span id="lvDMsg"></span>
@@ -5421,6 +5422,16 @@ function lvDrawClick(p) {
     if (lv.chart && x <= lv.chart.timeScale().width() && lvDrawClick({ point: { x, y } })) lv.dIgnore = Date.now() + 500;
   }, true);
 })();
+// 트뷰 지표 코드 복사 - 폰에서 파일을 열어 복사하면 긴 줄이 접혀서 Pine 이 '따옴표가 안 닫힘' 오류를 냄
+$('lvPine').onclick = async () => {
+  try {
+    const r = await fetch('zones_box.pine', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const txt = (await r.text()).replace(/\r\n/g, '\n');
+    await navigator.clipboard.writeText(txt);
+    toast(`TOS 박스 지표 코드 ${txt.split('\n').length}줄 복사 - 트뷰 Pine 편집기에서 전부 지우고 붙여 넣기 → 저장`);
+  } catch (e) { toast('복사가 안 돼요 (' + e.message + ')', true); }
+};
 $('lvDraw').onclick = () => { lv.dmode = !lv.dmode; lv.dpend = null; lv.dsel = null; lvDrawRedraw(); };
 $('lvDDone').onclick = () => { lv.dmode = false; lv.dpend = null; lv.dsel = null; lvDrawRedraw(); };
 $('lvDExt').onclick = () => { const d = lv.draws.find((x) => x.id === lv.dsel); if (!d) return; d.ext = !d.ext; lvDrawSave(); lvDrawRedraw(); };
