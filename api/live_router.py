@@ -5,6 +5,7 @@
 #   GET  /live/{계좌번호}/boxes?group=nasdaq&tf=1m     매물대 · 횡보 · AM · BOB · 시가박스 · 주요 가격선 (지금 기준, 몇 분마다)
 #   POST /live/{계좌번호}/close {tickets:[…]}           포지션 청산 (차트 아래 [청산] · [전부 청산])
 #   POST /live/{계좌번호}/market {group, side, lot, sl?} 랏만 넣고 바로 시장가 (거래 잠금이면 거절)
+#   GET  /live/drawings/{종목}  ·  PUT /live/drawings/{종목} [선…]   차트에 그린 추세선 (종목마다, 폰 · PC 같이) - data/drawings.json
 #   진입은 구간매매와 같은 길 (/accounts/{계좌번호}/grid/plan · /grid/execute - 거래 잠금 확인 · 손절 필수)
 #
 #   1% = 한 칸(골드 10 · 나스닥 100 · 오일 1 포인트) 밀리면 잔고 1% (services/size_rule.py)
@@ -94,6 +95,48 @@ def _limit() -> float:
     except Exception:
         pass
     return 10.0
+
+
+def _draw_path() -> str:
+    import os
+    from db.session import DATA_DIR
+    return os.path.join(DATA_DIR, "drawings.json")
+
+
+def _draw_load() -> dict:
+    import json
+    try:
+        with open(_draw_path(), encoding="utf-8") as fp:
+            d = json.load(fp)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@router.get("/drawings/{group}")
+async def drawings(group: str):
+    return _draw_load().get(group, [])
+
+
+@router.put("/drawings/{group}")
+async def drawings_save(group: str, body: list):
+    """추세선 [{id, t1, p1, t2, p2, ext}] - t 는 UTC 초 · ext = 오른쪽으로 연장"""
+    import json
+    import os
+    out = []
+    for x in body[:200]:
+        try:
+            out.append({"id": str(x.get("id") or "")[:40], "t1": int(x["t1"]), "p1": float(x["p1"]), "t2": int(x["t2"]), "p2": float(x["p2"]),
+                        "ext": bool(x.get("ext"))})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    d = _draw_load()
+    d[group[:20]] = out
+    tmp = _draw_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
+        json.dump(d, fp, ensure_ascii=False)
+    os.replace(tmp, _draw_path())
+    return {"saved": len(out)}
 
 
 @router.get("/{account_number}")
