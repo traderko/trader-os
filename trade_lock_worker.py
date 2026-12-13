@@ -68,7 +68,7 @@ def _count_consecutive_losses_sync(mt5) -> int:
     # 잠금 강제청산(EA, magic 990099)·일일 손실 한도 청산(990098)은 직접 한 매매가 아니라서 빼고 셈.
     # 빼지 않으면 잠금 중에 들어간 포지션을 EA가 이익으로 청산했을 때 연속 손절이 끊긴 것으로 보고
     # 잠금이 저절로 풀려 버림 (풀려고 하면 '잠긴 계좌가 없습니다')
-    forced = (990099, 990098)
+    forced = (990099, 990098, 990096)            # 990096 = 물타기 차단 청산 (services/no_avg.py)
     closed = [d for d in deals if d.entry in (1, 2) and int(getattr(d, "magic", 0) or 0) not in forced]
     closed.sort(key=lambda d: d.time)
     consec = 0
@@ -229,12 +229,12 @@ def _close_all_sync(mt5) -> tuple[int, list[str]]:
     return closed, failed
 
 
-def _close_tickets_sync(mt5, tickets: list[int], magic: int, comment: str) -> tuple[int, list[str]]:
-    """정한 포지션만 시장가 청산 (SL 이 그새 걸린 것은 건너뜀). (닫은 개수, 실패 설명 목록)"""
+def _close_tickets_sync(mt5, tickets: list[int], magic: int, comment: str, skip_sl: bool = True) -> tuple[int, list[str]]:
+    """정한 포지션만 시장가 청산 (skip_sl: SL 이 그새 걸린 것은 건너뜀). (닫은 개수, 실패 설명 목록)"""
     closed, failed = 0, []
     want = set(tickets)
     for p in mt5.positions_get() or []:
-        if p.ticket not in want or p.sl:
+        if p.ticket not in want or (skip_sl and p.sl):
             continue
         tick = mt5.symbol_info_tick(p.symbol)
         if tick is None:
@@ -436,6 +436,72 @@ async def _nosl_guard_loop(mt5, account_row):
         await asyncio.sleep(LOSS_POLL_SEC)
 
 
+# ── 물타기 차단 (services/no_avg.py) ─────────────────────────────────
+NOAVG_POLL_SEC = 1
+
+
+def _no_avg_once_sync(mt5, seen: set[int], tries: dict, enabled: bool) -> list[tuple[dict, int, str | None]]:
+    """새 포지션 중 물타기를 찾아 청산 - [(물타기 정보, 자릿수, 실패 설명|None)]. 꺼져 있으면 본 것만 기억"""
+    from services import no_avg as NA
+    pos = mt5.positions_get()
+    if pos is None:
+        return []
+    now = {p.ticket for p in pos}
+    seen &= now                                          # 닫힌 건 잊음
+    new = now - seen
+    if not enabled or not new:
+        seen |= now
+        return []
+    ticks = {}
+    for sym in {p.symbol for p in pos if p.ticket in new}:
+        t = mt5.symbol_info_tick(sym)
+        if t is not None:
+            ticks[sym] = (float(t.bid), float(t.ask))
+    hits = NA.find(list(pos), new, ticks)
+    out = []
+    retry = set()
+    for h in hits:
+        n, failed = _close_tickets_sync(mt5, [h["ticket"]], NA.NOAVG_MAGIC, "no averaging down", skip_sl=False)
+        info = mt5.symbol_info(h["symbol"])
+        dg = int(getattr(info, "digits", 2) or 2)
+        if n:
+            out.append((h, dg, None))
+            tries.pop(h["ticket"], None)
+        else:
+            k = tries.get(h["ticket"], 0) + 1
+            tries[h["ticket"]] = k
+            if k < 3:
+                retry.add(h["ticket"])                   # 다음 확인 때 다시
+            else:
+                out.append((h, dg, "; ".join(failed)[:150] or "알 수 없음"))
+                tries.pop(h["ticket"], None)
+    seen |= (now - retry)
+    return out
+
+
+async def _no_avg_loop(mt5, account_row):
+    """같은 종목 · 같은 방향이 손실 중일 때 직접 한 새 진입은 바로 청산 (켜 둔 사람만)"""
+    from services import no_avg as NA
+
+    aid, number = account_row.id, account_row.account_number
+    seen: set[int] = set()
+    tries: dict = {}
+    first = True
+    while True:
+        try:
+            on = NA.cfg()["enabled"] and not first      # 워커가 막 켜졌을 때 있던 포지션은 건드리지 않음
+            res = await asyncio.to_thread(_no_avg_once_sync, mt5, seen, tries, on)
+            first = False
+            for h, dg, failed in res:
+                title, body = NA.text(number, h, dg, failed)
+                print(f"[no-avg] {number} {h['symbol']} {h['side']} {h['vol']} #{h['ticket']} "
+                      f"평균 {h['avg']} 지금 {h['cur']} → {'청산 실패 ' + failed if failed else '청산'}")
+                _fcm.send(title, body, '{"type":"no_avg","account_number":"%s"}' % number)
+        except Exception as e:
+            print(f"[no-avg] account={aid} 오류: {e}")
+        await asyncio.sleep(NOAVG_POLL_SEC)
+
+
 # ── 자동 손절 (services/auto_sl.py) ─────────────────────────────────
 def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) -> list[tuple]:
     """SL 없는 포지션에 SL 걸기 (동기 - to_thread 로 부름). 알림 목록 [(제목, 내용)] 을 돌려줌"""
@@ -585,6 +651,8 @@ def _auto_sl_group_sync(mt5, aid: int, number: str, c: dict, st: dict, now: floa
         if any(not p.sl and now - seen[str(p.ticket)] < c["delay_sec"] for p in managed):
             continue                                          # 방금 들어온 포지션 - 직접 SL 걸 시간을 줌
         budget = budget_all - fixed_risk
+        vol = sum(float(p.volume) for p in ps)
+        head = f"계좌 {number}: {sym} {side} {len(ps)}개 · {vol:g}lot"
         if budget <= 0:
             if now - warn.get(gk, 0) >= 600:
                 warn[gk] = now
@@ -596,8 +664,6 @@ def _auto_sl_group_sync(mt5, aid: int, number: str, c: dict, st: dict, now: floa
         stop = AS.group_stop(is_buy, items, budget)
         now_px = float(managed[0].price_current)
         gap = (getattr(si, "trade_stops_level", 0) or 0) * pt + 2 * pt
-        vol = sum(float(p.volume) for p in ps)
-        head = f"계좌 {number}: {sym} {side} {len(ps)}개 · {vol:g}lot"
         if stop is None or (is_buy and now_px - stop <= gap) or (not is_buy and stop - now_px <= gap):
             if now - warn.get(gk, 0) >= 600:                 # 10분에 한 번만
                 warn[gk] = now
@@ -747,7 +813,7 @@ def _recent_closes_sync(mt5, hours: int) -> list[tuple[float, str, float, str]]:
     deals = mt5.history_deals_get(to_broker(now_kst - timedelta(hours=hours)), to_broker(now_kst + timedelta(minutes=5)))
     out = []
     for d in deals or []:
-        if d.entry not in (1, 2) or int(getattr(d, "magic", 0) or 0) in (990099, 990098):
+        if d.entry not in (1, 2) or int(getattr(d, "magic", 0) or 0) in (990099, 990098, 990096):
             continue
         if d.type not in (0, 1):                      # 매수 · 매도 체결만 (입출금 등 제외)
             continue
@@ -911,6 +977,7 @@ async def lifespan(app: FastAPI):
     nosl_task = asyncio.create_task(_nosl_guard_loop(mt5, account_row))
     autosl_task = asyncio.create_task(_auto_sl_loop(mt5, account_row))
     whipsaw_task = asyncio.create_task(_whipsaw_loop(mt5, account_row))
+    noavg_task = asyncio.create_task(_no_avg_loop(mt5, account_row))
     sltp_task = asyncio.create_task(_sltp_watch_loop(mt5))
 
     yield
@@ -921,6 +988,7 @@ async def lifespan(app: FastAPI):
     nosl_task.cancel()
     autosl_task.cancel()
     whipsaw_task.cancel()
+    noavg_task.cancel()
     sltp_task.cancel()
 
     await asyncio.to_thread(mt5.shutdown)

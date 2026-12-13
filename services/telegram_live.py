@@ -1526,6 +1526,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/자동손절") or text.startswith("/autosl")):
                         from services import auto_sl              # 자동 손절 켜기 · 끄기 · 배수 · 최대 %
                         await auto_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/물타기") or text.startswith("/noavg")):
+                        from services import no_avg             # 물타기 차단 켜기 · 끄기
+                        await no_avg.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/손절없음") or text.startswith("/nosl")):
                         from services import nosl_guard         # 손절 없는 포지션 자동청산 켜기 · 끄기 · %
                         await nosl_guard.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1998,6 +2001,7 @@ class TelegramLive:
                             {"command": "krw", "description": "손익 원화 표시 켜기·끄기 (/원화)"},
                             {"command": "donate", "description": "기부 몫 - 출금한 돈의 10% (/기부 · 했음 · 켜기)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
+                            {"command": "noavg", "description": "물타기 차단 - 손실 중 같은 방향 추가 진입은 바로 청산 (/물타기 켜기 · 끄기)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},
                             {"command": "journal", "description": "매매일지 차트 - 5분 · 1시간 + 표 + 규칙 점검 (/일지 · /일지 12-10 · /일지 나쁜순)"},
