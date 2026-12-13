@@ -440,63 +440,114 @@ async def _nosl_guard_loop(mt5, account_row):
 NOAVG_POLL_SEC = 1
 
 
-def _no_avg_once_sync(mt5, seen: set[int], tries: dict, enabled: bool) -> list[tuple[dict, int, str | None]]:
-    """새 포지션 중 물타기를 찾아 청산 - [(물타기 정보, 자릿수, 실패 설명|None)]. 꺼져 있으면 본 것만 기억"""
-    from services import no_avg as NA
+_KTR_CACHE: dict = {}                                    # (종목, 시간봉) → (구한 시각, KTR)
+
+
+def _ktr_sync(mt5, symbol: str, tf: str) -> float | None:
+    """지금 장의 KTR (구간매매와 같은 계산) - 5분 동안 기억"""
+    import time as _time
+    from services import grid as G
+    from api.worker.worker_chart import _TF_NAMES, _fetch_rates
+    k = (symbol, tf)
+    hit = _KTR_CACHE.get(k)
+    if hit and _time.time() - hit[0] < 300:
+        return hit[1]
+    val = None
+    try:
+        now = datetime.now(KST)
+        sid = G.current_session(now)
+        opened = G.session_open(sid, now)
+        start, end = G._window([opened], tf, now)
+        rows = _fetch_rates(mt5, symbol, getattr(mt5, _TF_NAMES[G.TIMEFRAMES[tf][0]]),
+                            start.astimezone(timezone.utc), end.astimezone(timezone.utc))
+        cs = sorted(({"t": r["time"], "h": r["high"], "l": r["low"]} for r in rows), key=lambda c: c["t"])
+        val = float(G._ktr_from(cs, sid, opened, tf, "mt5")["ktr"]) or None
+    except Exception as e:
+        print(f"[no-avg] {symbol} KTR 못 구함: {getattr(e, 'detail', e)}")
+    _KTR_CACHE[k] = (_time.time(), val)
+    return val
+
+
+def _no_avg_once_sync(mt5, seen: set[int], st: dict, enabled: bool, now_ts: float) -> list[tuple[dict, str | None]]:
+    """새 포지션을 보고 물타기 차단 - [(할 일 정보, 청산 실패 설명|None)]. 꺼져 있으면 본 것만 기억
+    st: {"allowed", "lock"} (services/no_avg.decide) + {"pending": {티켓: 할 일}, "tries": {티켓: 횟수}} (청산 다시 시도)"""
+    from services import no_avg as NA, symbols as SY, size_rule as SR
     pos = mt5.positions_get()
     if pos is None:
         return []
-    now = {p.ticket for p in pos}
-    seen &= now                                          # 닫힌 건 잊음
-    new = now - seen
-    if not enabled or not new:
-        seen |= now
+    live = {p.ticket for p in pos}
+    seen &= live                                         # 닫힌 건 잊음
+    pend, tries = st.setdefault("pending", {}), st.setdefault("tries", {})
+    for t in [t for t in pend if t not in live]:
+        pend.pop(t, None)
+        tries.pop(t, None)
+    new = live - seen - set(pend)
+    if not enabled:
+        seen |= live
+        pend.clear()
+        tries.clear()
         return []
-    ticks = {}
-    for sym in {p.symbol for p in pos if p.ticket in new}:
-        t = mt5.symbol_info_tick(sym)
-        if t is not None:
-            ticks[sym] = (float(t.bid), float(t.ask))
-    hits = NA.find(list(pos), new, ticks)
+    rows: list[dict] = list(pend.values())
+    if new:
+        c = NA.cfg()
+        ctx: dict = {"size_pct": SR.cfg()["pct"]}
+        info = mt5.account_info()
+        ctx["balance"] = float(info.balance) if info is not None else 0.0
+        ticks = {}
+        for sym in {p.symbol for p in pos if p.ticket in new}:
+            t = mt5.symbol_info_tick(sym)
+            if t is not None:
+                ticks[sym] = (float(t.bid), float(t.ask))
+            si = mt5.symbol_info(sym)
+            g = SY.group_of(sym)
+            ctx[sym] = {"group": g["key"] if g else None, "digits": int(getattr(si, "digits", 2) or 2),
+                        "cs": float(getattr(si, "trade_contract_size", 0) or 0) or None,
+                        "ktr": _ktr_sync(mt5, sym, c["ktr_tf"]) if c["ktr_on"] else None}
+        rows += NA.decide(list(pos), new, ticks, ctx, c, st, now_ts)
+    seen |= new
     out = []
-    retry = set()
-    for h in hits:
+    for h in rows:
+        if h["act"] != "close":
+            out.append((h, None))
+            continue
         n, failed = _close_tickets_sync(mt5, [h["ticket"]], NA.NOAVG_MAGIC, "no averaging down", skip_sl=False)
-        info = mt5.symbol_info(h["symbol"])
-        dg = int(getattr(info, "digits", 2) or 2)
         if n:
-            out.append((h, dg, None))
+            out.append((h, None))
+            pend.pop(h["ticket"], None)
             tries.pop(h["ticket"], None)
         else:
             k = tries.get(h["ticket"], 0) + 1
             tries[h["ticket"]] = k
             if k < 3:
-                retry.add(h["ticket"])                   # 다음 확인 때 다시
+                pend[h["ticket"]] = h                    # 다음 확인 때 다시 (판단은 그대로)
             else:
-                out.append((h, dg, "; ".join(failed)[:150] or "알 수 없음"))
+                out.append((h, "; ".join(failed)[:150] or "알 수 없음"))
+                pend.pop(h["ticket"], None)
                 tries.pop(h["ticket"], None)
-    seen |= (now - retry)
     return out
 
 
 async def _no_avg_loop(mt5, account_row):
-    """같은 종목 · 같은 방향이 손실 중일 때 직접 한 새 진입은 바로 청산 (켜 둔 사람만)"""
+    """같은 종목 · 같은 방향이 손실 중일 때 직접 한 새 진입 막기 (켜 둔 사람만 - 세부 기준은 services/no_avg.py)"""
     from services import no_avg as NA
+    import time as _time
 
     aid, number = account_row.id, account_row.account_number
     seen: set[int] = set()
-    tries: dict = {}
+    st: dict = {}
     first = True
     while True:
         try:
             on = NA.cfg()["enabled"] and not first      # 워커가 막 켜졌을 때 있던 포지션은 건드리지 않음
-            res = await asyncio.to_thread(_no_avg_once_sync, mt5, seen, tries, on)
+            res = await asyncio.to_thread(_no_avg_once_sync, mt5, seen, st, on, _time.time())
             first = False
-            for h, dg, failed in res:
-                title, body = NA.text(number, h, dg, failed)
-                print(f"[no-avg] {number} {h['symbol']} {h['side']} {h['vol']} #{h['ticket']} "
-                      f"평균 {h['avg']} 지금 {h['cur']} → {'청산 실패 ' + failed if failed else '청산'}")
-                _fcm.send(title, body, '{"type":"no_avg","account_number":"%s"}' % number)
+            if res:
+                c = NA.cfg()
+                for h, failed in res:
+                    title, body = NA.text(number, h, c, failed)
+                    print(f"[no-avg] {number} {h['symbol']} {h['side']} {h['vol']} #{h['ticket']} {h['kind']} {h['act']}"
+                          + (f" 실패 {failed}" if failed else ""))
+                    _fcm.send(title, body, '{"type":"no_avg","account_number":"%s"}' % number)
         except Exception as e:
             print(f"[no-avg] account={aid} 오류: {e}")
         await asyncio.sleep(NOAVG_POLL_SEC)
