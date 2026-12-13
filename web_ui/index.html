@@ -184,7 +184,7 @@
   .lvdbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: rgba(41,98,255,.15); border: 1px solid #2962FF; }
   .lvdbar[hidden] { display: none; }
   .lvdbar #lvDMsg { font-weight: 600; margin-right: auto; }
-  #lvDraw.on { background: #2962FF; color: #fff; }
+  #lvDraw.on, #lvAtl.on { background: #2962FF; color: #fff; }
   /* 오른쪽 큰 스크롤 손잡이 (폰에서 차트를 끌면 페이지가 안 내려가서) */
   .lvsb { position: fixed; right: 2px; top: 64px; bottom: 76px; width: 30px; z-index: 6; }
   .lvsb[hidden] { display: none; }
@@ -797,6 +797,7 @@
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvDraw" title="차트에서 두 점을 눌러 추세선 · 선을 누르면 연장 · 삭제">✏️ 추세선</button>
+    <button class="btn small ghost" id="lvAtl" title="트뷰 TOS 박스 지표와 같은 자동 추세선 (변곡 왼쪽 · 오른쪽 5봉, 낮아지는 고점 = 빨강 저항 · 높아지는 저점 = 청록 지지)">📐 자동 추세선</button>
     <button class="btn small ghost" id="lvPine" title="트레이딩뷰 'TOS 박스' 지표 (매물대 · AM · BOB · 추세선) 코드를 그대로 복사 - Pine 편집기에 붙여 넣기">📋 트뷰 지표 복사</button>
   </div>
   <div class="lvrisk" id="lvRisk">불러오는 중…</div>
@@ -4986,8 +4987,36 @@ function lvSubData() {
     subs.di.val = new Map(di.map((x) => [x.time, x.value]));
   }
 }
+// ── 자동 추세선 - 트뷰 zones_box.pine '추세선 (자동)' 과 같은 규칙 ──
+//   변곡 = 왼쪽 5봉 · 오른쪽 5봉 중 가장 높은 · 낮은 봉 (오른쪽 5봉이 끝나야 확정)
+//   변곡 고점이 바로 전 변곡 고점보다 낮으면 두 고점을 이은 하락 추세선(저항) · 저점이 높아지면 상승 추세선(지지)
+//   끝난 봉 종가가 선을 넘으면 지움 · 방향마다 최근 2개
+const LV_TL = { L: 5, R: 5, max: 2, res: 'rgba(242,54,69,.9)', sup: 'rgba(38,166,154,.95)' };
+function lvAtlOn() { return store.get('lvAtl', true) !== false; }
+function lvAutoTL() {
+  const cs = lv.cs, n = cs.length, { L, R, max } = LV_TL, out = [];
+  let ph = null, pl = null;
+  const isPH = (i) => { const h = cs[i].high; for (let k = i - L; k <= i + R; k++) { if (k === i) continue; if (k < i ? cs[k].high >= h : cs[k].high > h) return false; } return true; };
+  const isPL = (i) => { const l = cs[i].low; for (let k = i - L; k <= i + R; k++) { if (k === i) continue; if (k < i ? cs[k].low <= l : cs[k].low < l) return false; } return true; };
+  const add = (side, a, b) => {
+    out.push({ side, i1: a.i, p1: a.p, i2: b.i, p2: b.p });
+    const same = out.filter((x) => x.side === side); if (same.length > max) out.splice(out.indexOf(same[0]), 1);
+  };
+  for (let j = L + R; j < n - 1; j++) {                 // 끝난 봉까지 (지금 움직이는 봉은 빼고)
+    const i = j - R;
+    if (isPH(i)) { const p = { i, p: cs[i].high }; if (ph && p.p < ph.p) add(1, ph, p); ph = p; }
+    if (isPL(i)) { const p = { i, p: cs[i].low }; if (pl && p.p > pl.p) add(-1, pl, p); pl = p; }
+    for (let k = out.length - 1; k >= 0; k--) {
+      const t = out[k], y = t.p1 + (t.p2 - t.p1) * (j - t.i1) / (t.i2 - t.i1);
+      if ((t.side === 1 && cs[j].close > y) || (t.side === -1 && cs[j].close < y)) out.splice(k, 1);
+    }
+  }
+  return out;
+}
 function lvIndicators() {
   lvSubData();
+  lv.atl = lvAtlOn() && lv.cs.length ? lvAutoTL() : [];
+  if (lv.drawP && lv.drawP.req) lv.drawP.req();
   const cs = lv.cs, L = lv.lines;
   const [b20u, b20l] = jvBb(cs, 20, 2, 'close'), [b4u, b4l] = jvBb(cs, 4, 4, 'open');
   L.b20u.setData(b20u); L.b20l.setData(b20l); L.b4u.setData(b4u); L.b4l.setData(b4l);
@@ -5351,6 +5380,15 @@ class LvDraw {
     if (!lv.chart || !lv.cand) return;
     target.useBitmapCoordinateSpace((sc) => {
       const c = sc.context, pr = sc.horizontalPixelRatio, vr = sc.verticalPixelRatio, W = sc.bitmapSize.width / pr;
+      const ts = lv.chart.timeScale();
+      for (const t of lv.atl || []) {                     // 자동 추세선 (오른쪽으로 늘림)
+        const x1 = ts.logicalToCoordinate(t.i1), x2 = ts.logicalToCoordinate(t.i2), y1 = lv.cand.priceToCoordinate(t.p1);
+        if (x1 == null || x2 == null || y1 == null || x2 === x1) continue;
+        const L2 = ts.coordinateToLogical(W); if (L2 == null) continue;
+        const yE = lv.cand.priceToCoordinate(t.p1 + (t.p2 - t.p1) * (L2 - t.i1) / (t.i2 - t.i1)); if (yE == null) continue;
+        c.strokeStyle = t.side === 1 ? LV_TL.res : LV_TL.sup; c.lineWidth = 2 * pr; c.lineCap = 'round';
+        c.beginPath(); c.moveTo(x1 * pr, y1 * vr); c.lineTo(W * pr, yE * vr); c.stroke();
+      }
       for (const d of lv.draws) {
         const q = lvDXY(d); if (!q) continue;
         let { x1, y1, x2, y2 } = q;
@@ -5423,6 +5461,8 @@ function lvDrawClick(p) {
   }, true);
 })();
 // 트뷰 지표 코드 복사 - 폰에서 파일을 열어 복사하면 긴 줄이 접혀서 Pine 이 '따옴표가 안 닫힘' 오류를 냄
+$('lvAtl').onclick = () => { store.set('lvAtl', !lvAtlOn()); $('lvAtl').classList.toggle('on', lvAtlOn()); if (lv.chart) lvIndicators(); };
+$('lvAtl').classList.toggle('on', lvAtlOn());
 $('lvPine').onclick = async () => {
   try {
     const r = await fetch('zones_box.pine', { cache: 'no-cache' });
