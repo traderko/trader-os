@@ -18,7 +18,8 @@
 // 추세선 (자동): 지금 차트 봉의 변곡(왼쪽 · 오른쪽 N봉 중 가장 높은 · 낮은 봉)을 이어서 그림.
 //   변곡 고점이 바로 전 변곡 고점보다 낮으면 → 두 고점을 이은 하락 추세선(저항, 빨강),
 //   변곡 저점이 바로 전 변곡 저점보다 높으면 → 두 저점을 이은 상승 추세선(지지, 청록). 오른쪽으로 늘림.
-//   종가가 선을 넘어서면(하락 추세선 위 · 상승 추세선 아래) 뚫린 것으로 보고 지움 (설정으로 흐리게 남기기).
+//   종가가 선을 'ATR(14) × 뚫림 여유' 넘게 넘어서면(하락 추세선 위 · 상승 추세선 아래) 뚫린 것으로 보고 지움 (설정으로 흐리게 남기기).
+//   여유를 두는 건 브로커마다 시세가 몇 포인트씩 달라서 한쪽에서만 선이 지워지는 일을 줄이려고 (웹 실시간 차트와 같은 규칙).
 //   AM 은 추세선이 아니라 꼬리 구간을 가로로 늘린 박스. 변곡은 오른쪽 N봉이 끝나야 확정돼서 그만큼 늦게 나타남.
 // 모양: 박스 = 실선, AM = 점선, BOB = 굵은 실선, 만드는 중인 박스 = 짧은 점선.
 // 겹침 강조: 박스 · AM · BOB 중 다른 종류와 가격대가 겹치면 진하게(세 종류 모두 겹치면 더 진하게), 혼자면 흐리게.
@@ -76,6 +77,8 @@ tlOn     = input.bool(true, "추세선 보기", group = grpT2)
 tlL      = input.int(5, "변곡 왼쪽 봉 수", minval = 1, group = grpT2)
 tlR      = input.int(5, "변곡 오른쪽 봉 수", minval = 1, group = grpT2, tooltip = "이만큼 봉이 더 끝나야 변곡으로 확정 (그만큼 늦게 나타남)")
 tlMax    = input.int(2, "방향마다 최대 개수", minval = 1, maxval = 10, group = grpT2)
+tlBrk    = input.float(0.15, "뚫림 여유 (ATR 배수)", minval = 0, step = 0.05, group = grpT2,
+     tooltip = "종가가 선을 ATR(14) 의 이만큼 넘게 넘어야 뚫린 것으로 봄 (0 = 조금만 넘어도). 브로커마다 시세가 조금씩 달라 생기는 차이를 줄임")
 tlBroken = input.bool(false, "뚫린 추세선도 흐리게 남기기", group = grpT2)
 tlW      = input.int(2, "굵기", minval = 1, maxval = 5, group = grpT2)
 colTlR   = input.color(color.new(color.red, 10), "하락 추세선 색 (고점 이음 · 저항)", group = grpT2)
@@ -792,6 +795,7 @@ f_tlAdd(int side, int i1, float p1, int i2, float p2) =>
                 line.delete(array.get(tlLn, j))
                 array.remove(tlLn, j), array.remove(tlSide, j), array.remove(tlLive, j)
 
+tAtr = ta.atr(14)
 tPH = ta.pivothigh(high, tlL, tlR)
 tPL = ta.pivotlow(low, tlL, tlR)
 if tlOn and not na(tPH)
@@ -815,7 +819,8 @@ if tlOn and barstate.isconfirmed and array.size(tlLn) > 0
             side = array.get(tlSide, i)
             y = line.get_price(ln, bar_index)
             y1 = line.get_price(ln, bar_index - 1)
-            if (side == 1 and close > y) or (side == -1 and close < y)
+            gap = tlBrk * nz(tAtr)
+            if (side == 1 and close > y + gap) or (side == -1 and close < y - gap)
                 if alertTL
                     f_alert(syminfo.ticker + (side == 1 ? " 하락 추세선 위로 돌파 " : " 상승 추세선 아래로 이탈 ") + str.tostring(y, format.mintick) +
                          " · 지금 " + str.tostring(close, format.mintick), "trend_break", "", y, y)

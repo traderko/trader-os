@@ -4990,11 +4990,12 @@ function lvSubData() {
 // ── 자동 추세선 - 트뷰 zones_box.pine '추세선 (자동)' 과 같은 규칙 ──
 //   변곡 = 왼쪽 5봉 · 오른쪽 5봉 중 가장 높은 · 낮은 봉 (오른쪽 5봉이 끝나야 확정)
 //   변곡 고점이 바로 전 변곡 고점보다 낮으면 두 고점을 이은 하락 추세선(저항) · 저점이 높아지면 상승 추세선(지지)
-//   끝난 봉 종가가 선을 넘으면 지움 · 방향마다 최근 2개
-const LV_TL = { L: 5, R: 5, max: 2, res: 'rgba(242,54,69,.9)', sup: 'rgba(38,166,154,.95)' };
+//   끝난 봉 종가가 선을 ATR(14) × 0.15 넘게 넘으면 지움 (브로커마다 시세가 조금 달라 한쪽에서만 지워지는 것 줄임) · 방향마다 최근 2개
+const LV_TL = { L: 5, R: 5, max: 2, brk: 0.15, res: 'rgba(242,54,69,.9)', sup: 'rgba(38,166,154,.95)' };
 function lvAtlOn() { return store.get('lvAtl', true) !== false; }
 function lvAutoTL() {
-  const cs = lv.cs, n = cs.length, { L, R, max } = LV_TL, out = [];
+  const cs = lv.cs, n = cs.length, { L, R, max, brk } = LV_TL, out = [];
+  const atr = tvRma(cs.map((c, i) => i ? Math.max(c.high - c.low, Math.abs(c.high - cs[i - 1].close), Math.abs(c.low - cs[i - 1].close)) : null), 14);   // ta.atr(14)
   let ph = null, pl = null;
   const isPH = (i) => { const h = cs[i].high; for (let k = i - L; k <= i + R; k++) { if (k === i) continue; if (k < i ? cs[k].high >= h : cs[k].high > h) return false; } return true; };
   const isPL = (i) => { const l = cs[i].low; for (let k = i - L; k <= i + R; k++) { if (k === i) continue; if (k < i ? cs[k].low <= l : cs[k].low < l) return false; } return true; };
@@ -5007,8 +5008,8 @@ function lvAutoTL() {
     if (isPH(i)) { const p = { i, p: cs[i].high }; if (ph && p.p < ph.p) add(1, ph, p); ph = p; }
     if (isPL(i)) { const p = { i, p: cs[i].low }; if (pl && p.p > pl.p) add(-1, pl, p); pl = p; }
     for (let k = out.length - 1; k >= 0; k--) {
-      const t = out[k], y = t.p1 + (t.p2 - t.p1) * (j - t.i1) / (t.i2 - t.i1);
-      if ((t.side === 1 && cs[j].close > y) || (t.side === -1 && cs[j].close < y)) out.splice(k, 1);
+      const t = out[k], y = t.p1 + (t.p2 - t.p1) * (j - t.i1) / (t.i2 - t.i1), gap = brk * (atr[j] || 0);
+      if ((t.side === 1 && cs[j].close > y + gap) || (t.side === -1 && cs[j].close < y - gap)) out.splice(k, 1);
     }
   }
   return out;
