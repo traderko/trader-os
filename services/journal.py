@@ -1052,9 +1052,144 @@ def _parse_day(arg: str, now: datetime) -> date | None:
     return None
 
 
+# ── 잘못된 순 (텔레그램 /일지 나쁜순) ──
+WORST_WORDS = ("나쁜순", "나쁜", "최악", "순위", "worst")
+WORST_TOP = 10
+
+
+def badness(group: str, unit: float, vols: list[float], dd: float, flips: int, revenge: int, pnl: float, bal: float) -> tuple[float, list[str]]:
+    """잘못 점수 (클수록 나쁨) · 이유 - 규칙 점검과 같은 기준
+    묶음 손실 최대 % (10% 넘으면 +20) · 비중 1.5배 넘은 만큼 × 4 (최대 30) · 반대 진입 · 손절 5분 안 재진입 한 번에 4 · 실현 손실 %"""
+    ml = MIN_LOT.get(group, 0.01)
+    ueff = max(unit, ml) if unit else 0.0
+    maxe = max((v / ueff for v in vols), default=0.0) if ueff else 0.0
+    loss = -pnl / bal * 100 if pnl < 0 and bal > 0 else 0.0
+    sc = dd + (20 if dd > 10 else 0) + (min(30.0, (maxe - WARN_X) * 4) if maxe > WARN_X else 0) + 4 * flips + 4 * revenge + loss
+    why = []
+    if dd > 10:
+        why.append(f"묶음 손실 최대 {dd:.0f}% (한도 10%)")
+    elif dd >= 3:
+        why.append(f"묶음 손실 최대 {dd:.0f}%")
+    if maxe > WARN_X:
+        why.append(f"비중 기준의 {maxe:.1f}배")
+    if flips:
+        why.append(f"30분 안 반대 진입 {flips}번")
+    if revenge:
+        why.append(f"손절 5분 안 재진입 {revenge}번")
+    return sc, why
+
+
+async def _score(d: date, aid: int, g: str, sess: list[dict]) -> dict:
+    """묶음 하나의 잘못 점수 - 그려 둔 요약(JSON)이 있으면 그걸, 없으면 1분봉으로 규칙 점검만 (그림 없이)"""
+    from services import symbols
+    key = sess_key(d, aid, g, sess)
+    info = None
+    try:
+        with open(info_path(key), encoding="utf-8") as fp:
+            info = json.load(fp)
+    except Exception:
+        info = None
+    if not info:
+        t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
+        try:
+            m1 = await _m1(aid, g, t0 - 120, t1 + 60)
+        except Exception:
+            m1 = []
+        gi = next((x for x in symbols.groups() if x["key"] == g), None)
+        rs = rows(sess)
+        rv = review(g, sess, rs, m1, float((gi or {}).get("point") or 1), None)
+        info = {**{k: rv.get(k) for k in ("unit", "bal", "pnl", "dd", "flips", "revenge")}, "rows": [{"vol": r["vol"]} for r in rs]}
+    pnl = float(info.get("pnl") or 0)
+    bal = float(info.get("bal") or 0)
+    sc, why = badness(g, float(info.get("unit") or 0), [float(r["vol"]) for r in info.get("rows") or []], float(info.get("dd") or 0),
+                      int(info.get("flips") or 0), int(info.get("revenge") or 0), pnl, bal)
+    return {"key": key, "aid": aid, "group": g, "t0": min(t["open"] for t in sess), "n": len(sess), "pnl": pnl, "bal": bal,
+            "score": sc, "why": why}
+
+
+async def worst_cmd(live, client, token, cid: str, arg: str = "") -> None:
+    """/일지 나쁜순 [7일 · 30일 · 오늘 · 어제 · 12-10] → 잘못된 묶음부터 목록 + 번호 버튼 (누르면 그 묶음 그림)"""
+    import re
+    a = (arg or "").strip()
+    td = trading_day(datetime.now(KST))
+    m = re.fullmatch(r"(\d+)\s*일", a)
+    if not a or m:
+        n = max(1, min(60, int(m.group(1)) if m else 7))
+        d_from, d_to, span = td - timedelta(days=n - 1), td, f"최근 {n}일"
+    else:
+        d = _parse_day(a, datetime.now(KST))
+        if d is None:
+            await live._send(client, token, cid, "예: <code>/일지 나쁜순</code> (최근 7일) · <code>/일지 나쁜순 30일</code> · "
+                                                 "<code>/일지 나쁜순 오늘</code> · <code>/일지 나쁜순 12-10</code>")
+            return
+        d_from = d_to = d
+        span = f"{d:%m/%d}"
+    await live._send(client, token, cid, f"📒 {span} 묶음을 잘못된 순으로 고르는 중…")
+    items = []
+    d = d_from
+    while d <= d_to:
+        f, t = day_range(d)
+        for (aid, g), ts in sorted((await _trades(f, t)).items()):
+            for s in sessions(ts):
+                try:
+                    items.append(await _score(d, aid, g, s))
+                except Exception as e:
+                    print(f"[journal] 나쁜순 점수 실패 ({aid} {g}): {e}")
+        d += timedelta(days=1)
+    if not items:
+        await live._send(client, token, cid, f"📒 {span} 에 청산한 거래가 없어요.")
+        return
+    items.sort(key=lambda x: (-x["score"], x["pnl"]))
+    top = items[:WORST_TOP]
+    accs = {x["aid"] for x in items}
+    names = {aid: await _acc_label(aid) for aid in accs} if len(accs) > 1 else {}
+    lines = [f"📒 <b>잘못된 순 · {span}</b> · 묶음 {len(items)}개" + (f" 중 {len(top)}개" if len(items) > len(top) else ""), ""]
+    for i, x in enumerate(top, 1):
+        d0 = datetime.fromtimestamp(x["t0"], KST)
+        pct = f" ({x['pnl'] / x['bal'] * 100:+.1f}%)" if x["bal"] else ""
+        who = (names.get(x["aid"]) + " · ") if names else ""
+        lines.append(f"<b>{i}.</b> {d0:%m/%d}({'월화수목금토일'[d0.weekday()]}) {d0:%H:%M} · {who}{LABEL.get(x['group'], x['group'])} · "
+                     f"{x['n']}건 · <b>{x['pnl']:+,.2f}$</b>{pct}")
+        lines.append("   ✋ " + (" · ".join(x["why"]) if x["why"] else "큰 문제 없음"))
+    lines += ["", "<i>번호를 누르면 그 묶음 일지(그림)를 보내요 · 점수 = 묶음 손실 최대 % + 비중 초과 + 반대 진입 · 재진입 + 손실 %</i>"]
+    btns = [{"text": str(i), "callback_data": f"jr:{x['key']}"} for i, x in enumerate(top, 1) if len(f"jr:{x['key']}".encode()) <= 64]
+    kb = [btns[i:i + 5] for i in range(0, len(btns), 5)]
+    extra = {"reply_markup": {"inline_keyboard": kb}} if kb else {}
+    await live._send(client, token, cid, "\n".join(lines), **extra)
+
+
+async def send_key(live, client, token, cid: str, key: str) -> None:
+    """묶음 하나 그림 보내기 (나쁜순 번호 버튼) - 그려 둔 게 있으면 그대로, 없으면 그려서"""
+    try:
+        st = png_status(key)
+        if st.get("pending"):
+            job = _jobs.get(key)
+            if job:
+                await asyncio.wait({job})
+            st = png_status(key)
+        if st.get("error"):
+            raise ValueError(st["error"])
+        with open(st["path"], "rb") as fp:
+            png = fp.read()
+        try:
+            with open(os.path.join(_png_dir(), key + ".txt"), encoding="utf-8") as fp:
+                msg = fp.read()
+        except Exception:
+            msg = "📒 매매일지"
+        ok, why = await asyncio.to_thread(_send_photo_sync, png, msg, cid)
+        if not ok:
+            await live._send(client, token, cid, f"⚠️ 그림을 보내지 못했어요: {why}")
+    except Exception as e:
+        from services.telegram_live import command_error_text
+        await live._send(client, token, cid, command_error_text(e))
+
+
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     st = _load()
     a = (arg or "").strip()
+    if a.split()[:1] and a.split()[0] in WORST_WORDS:
+        await worst_cmd(live, client, token, cid, " ".join(a.split()[1:]))
+        return
     if a.startswith("자동"):
         w = a.split()[1:] or [""]
         if w[0] in ("켜기", "켜", "on", "끄기", "꺼", "off"):
@@ -1067,7 +1202,7 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     d = _parse_day(a, datetime.now(KST))
     if d is None:
         await live._send(client, token, cid, "예: <code>/일지</code> (오늘) · <code>/일지 어제</code> · <code>/일지 12-10</code> · "
-                                             "<code>/일지 자동 끄기</code>")
+                                             "<code>/일지 나쁜순</code> (잘못된 묶음부터) · <code>/일지 자동 끄기</code>")
         return
     f, t = day_range(d)
     data = await _trades(f, t)
