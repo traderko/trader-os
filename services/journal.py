@@ -60,7 +60,7 @@ C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
 C_OB_SESS = {"아시아": "#FFD54F", "유로": "#29B6F6", "미장": "#CE93D8"}   # 장마다 시가박스 색 (노랑 · 하늘 · 보라)
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 8                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 9                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # ── 설정 · 보낸 기록 ──
@@ -482,8 +482,32 @@ def indicators(cs: list[dict]) -> dict:
     return {"ma20": _sma(xs, 20), "ma120": _sma(xs, 120), "bb20u": u20, "bb20l": d20, "bb4u": u4, "bb4l": d4}
 
 
+def _near_ext(lo: float, hi: float, z: dict | None, levels, oboxes, t_from: float, ext: float) -> tuple[float, float]:
+    """캔들 범위 바로 위 · 아래의 가장 가까운 매물대 · 횡보 · AM · 시가박스 · 주요 가격선이 보이게 넓힘 (각 방향 ext 까지만)"""
+    spans: list[tuple[float, float]] = []
+    for q in (z or {}).get("am") or []:
+        spans.append((q["lo"], q["hi"]))
+    for b in (z or {}).get("boxes") or []:
+        spans.append((b["lo"], b["hi"]))
+    for _nm, ot, h, l in oboxes or []:
+        if ot >= t_from:
+            spans.append((l, h))
+    for _nm, p in levels or []:
+        spans.append((p, p))
+    up = [s for s in spans if s[0] > hi and s[0] - hi <= ext]
+    dn = [s for s in spans if s[1] < lo and lo - s[1] <= ext]
+    if up:
+        a, b = min(up, key=lambda s: s[0])
+        hi = min(b, hi + ext)
+    if dn:
+        a, b = max(dn, key=lambda s: s[1])
+        lo = max(a, lo - ext)
+    return lo, hi
+
+
 def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: list[dict], group: str, title: str,
-           show_labels: bool, ob_from: float = 0.0, ind: dict | None = None, tl: list[dict] | None = None):
+           show_labels: bool, ob_from: float = 0.0, ind: dict | None = None, tl: list[dict] | None = None,
+           near: bool = False):
     from matplotlib.patches import Rectangle
     n = len(cs)
     if n == 0:
@@ -506,9 +530,12 @@ def _panel(ax, cs: list[dict], tf_sec: int, z: dict | None, levels, oboxes, rs: 
     # 120 이평이 조금 벗어나 있으면 보이게 넓힘 (캔들 폭의 절반까지만 - 캔들이 납작해지지 않게)
     ind = ind if ind is not None else indicators(cs)
     m120 = [ind["ma120"][c["t"]] for c in cs if c["t"] in ind["ma120"]]
+    base = hi - lo
     if m120:
-        ext = (hi - lo) * 0.5
+        ext = base * (0.2 if near else 0.5)          # 1시간봉은 캔들이 크게 보이는 게 먼저
         lo, hi = max(min(lo, min(m120)), lo - ext), min(max(hi, max(m120)), hi + ext)
+    if near:                                         # 1시간봉: 바로 위 · 아래 매물대 · 주요 가격선이 보이게 (캔들 폭의 30%까지)
+        lo, hi = _near_ext(lo, hi, z, levels, oboxes, ob_from, base * 0.3)
     pad = (hi - lo) * 0.06 or 1.0
     y0, y1 = lo - pad, hi + pad
     # 오른쪽 안쪽 이름표 (겹치면 건너뜀)
@@ -624,6 +651,9 @@ def _fmt(p: float, group: str) -> str:
     return f"{p:,.2f}" if group in ("gold", "oil") else f"{p:,.1f}"
 
 
+H1_MIN, H1_MAX = 12, 36   # 일지 그림 1시간봉: 첫 진입 전 최소 · 최대 몇 봉 (그 사이는 거래일 시작 2봉 전부터)
+
+
 def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: list[dict], z: dict | None,
            levels: list[tuple[str, float]], oboxes, rv: dict, acc_name: str, m1: list[dict] | None = None) -> bytes:
     import matplotlib
@@ -632,11 +662,17 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     _font()
     t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
     w5 = [c for c in c5 if t0 - 3 * 3600 <= c["t"] <= t1 + 5400][-420:]
-    w1 = [c for c in c1h if t0 - 4 * 86400 <= c["t"] <= t1 + 10 * 3600][-130:]
+    # 1시간봉: 그 거래일 시작 조금 전 ~ 청산 뒤 8시간 (트레이딩뷰에서 오늘 봉이 크게 보이게 찍는 것처럼)
+    #   진입 전 최소 H1_MIN 봉 · 최대 H1_MAX 봉 (예전 4일 · 130봉은 봉이 너무 작았음)
+    i0 = next((i for i, c in enumerate(c1h) if c["t"] + 3600 > t0), len(c1h))
+    ds = day_range(trading_day(datetime.fromtimestamp(t0, KST)))[0]
+    i_ds = next((i for i, c in enumerate(c1h) if c["t"] >= ds), i0)
+    a1_ = max(0, i0 - H1_MAX, min(i_ds - 2, i0 - H1_MIN))
+    w1 = [c for c in c1h[a1_:] if c["t"] <= t1 + 8 * 3600]
     atr = (z or {}).get("atr") or 0
     lv = _merge_levels(levels, 0.3 * atr if atr else 0)
     fig = plt.figure(figsize=(18, 12.4), dpi=100, facecolor=BG)
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.55, 1], height_ratios=[3.1, 1.45], hspace=0.12, wspace=0.08,
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.3, 1], height_ratios=[3.1, 1.45], hspace=0.12, wspace=0.08,
                           left=0.045, right=0.875, top=0.94, bottom=0.02)
     a5 = fig.add_subplot(gs[0, 0])
     g1 = gs[0, 1].subgridspec(3, 1, height_ratios=[3.3, 1, 1], hspace=0.06)      # 1시간봉 + 아래 RSI · DI
@@ -644,7 +680,8 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     d0, d1 = datetime.fromtimestamp(t0, KST), datetime.fromtimestamp(t1, KST)
     lab = LABEL.get(group, group)
     _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ind=indicators(c5), tl=_tl_window(c5, w5))
-    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ind=indicators(c1h), tl=_tl_window(c1h, w1))
+    _panel(a1, w1, 3600, z, lv, oboxes, rs, group, f"{lab} · 1시간", True, ob_from=t0 - 86400, ind=indicators(c1h), tl=_tl_window(c1h, w1),
+           near=True)
     a1.set_xticklabels([])
     o1 = osc(c1h)
     _osc_panel(ar1, w1, o1, "rsi", 3600, False)
