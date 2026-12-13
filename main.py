@@ -457,6 +457,9 @@ async def lifespan(app: FastAPI):
     # 12) 장 시작 KTR 브리핑 (services/ktr_brief.py - 나스닥 · 금, 시간봉 5개, 평소 대비)
     from services import ktr_brief
     ktr_brief_task = asyncio.create_task(ktr_brief.loop())
+    # 12-1) 장 성격 (services/regime.py - 신호 · 장 시작 1시간 뒤 브리핑 · 과거 통계는 하루 한 번)
+    from services import regime
+    regime_task = asyncio.create_task(regime.loop())
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
@@ -485,6 +488,7 @@ async def lifespan(app: FastAPI):
     balance_task.cancel()
     market_task.cancel()
     ktr_brief_task.cancel()
+    regime_task.cancel()
     syminfo_task.cancel()
     weather_task.cancel()
     zones_task.cancel()

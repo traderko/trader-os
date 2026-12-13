@@ -139,6 +139,32 @@ async def drawings_save(group: str, body: list):
     return {"saved": len(out)}
 
 
+# ── 장 성격 (services/regime.py) - 웹 포지션 탭 · 실시간 차트 위 ──
+@router.get("/regime")
+async def regime_board(fresh: int = 0):
+    from services import regime
+    return await regime.board(force=bool(fresh))
+
+
+@router.put("/regime/manual")
+async def regime_manual(body: dict):
+    """내 판단 {group, state(up|down|range|vol|quiet|none), note}"""
+    import json
+    from services import regime
+    g, st = str(body.get("group") or ""), str(body.get("state") or "")
+    if st not in regime.MANUAL_STATES or not g:
+        raise HTTPException(400, "종목 · 판단을 확인하세요")
+    r = await regime.board([g])
+    auto = {tf: (x or {}).get("state") for tf, x in ((r["groups"].get(g) or {}).get("tfs") or {}).items()}
+    return regime.manual_set(g, st, str(body.get("note") or ""), auto=json.dumps(auto))
+
+
+@router.put("/regime/cfg")
+async def regime_cfg(body: dict):
+    from services import regime
+    return regime.save_cfg({k: v for k, v in (body or {}).items() if k in regime.DEFAULTS})
+
+
 @router.get("/{account_number}")
 async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, db: AsyncSession = Depends(get_db)):
     from services import equity_log, size_rule, symbols

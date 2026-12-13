@@ -76,6 +76,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("event", "지표 발표 예정", "normal", "시장"),
     ("grid", "구간매매 시작 · 추가 리밋", "normal", "체결"),
     ("ktr_brief", "장 시작 KTR 브리핑", "quiet", "시장"),
+    ("regime", "장 성격 (신호 · 1시간 뒤 브리핑)", "normal", "시장"),
     ("weather", "아침 날씨 · 컨디션 체크", "normal", "생활"),
 ]
 _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}

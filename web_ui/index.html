@@ -181,6 +181,28 @@
   .lvrisk.warn { background: rgba(242,54,69,.15); border: 1px solid #F23645; }
   .lvrisk b { font-size: 1.1em; }
   .lvwrap { position: relative; }
+  /* 장 성격 (services/regime.py) */
+  .rgbadge { position: absolute; top: 6px; left: 8px; z-index: 3; background: rgba(19,23,34,.86); color: #E6E8EE; border: 1px solid #2A2E39;
+    border-radius: 8px; padding: 4px 10px; font-size: calc(var(--lvfs, 15px) + 1px); font-weight: 700; cursor: pointer; max-width: 70%; }
+  .rgbadge small { font-weight: 400; color: #9AA0AE; margin-left: 6px; font-size: .8em; }
+  .rgbadge.up { color: #26A69A; } .rgbadge.down { color: #F23645; } .rgbadge.vol { color: #FFB74D; } .rgbadge.range { color: #90CAF9; } .rgbadge.quiet { color: #B39DDB; }
+  .rgpop .btn { color: #E6E8EE; border-color: #4A4F5C; }
+  .rgpop .muted { color: #9AA0AE; }
+  .rgpop { position: absolute; top: 44px; left: 8px; z-index: 4; background: #1E222D; color: #E6E8EE; border: 1px solid #363A45; border-radius: 10px;
+    padding: 12px 14px; width: min(440px, calc(100% - 16px)); font-size: var(--lvfs, 15px); line-height: 1.5; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+  .rggrid { display: grid; grid-template-columns: auto repeat(3, 1fr); gap: 6px; align-items: stretch; font-size: 16px; }
+  .rggrid .h { color: var(--muted); font-size: 14px; text-align: center; align-self: end; }
+  .rggrid .g { font-weight: 700; align-self: center; padding-right: 4px; }
+  .rgcell { border: 1px solid var(--line); border-radius: 8px; padding: 8px 6px; text-align: center; cursor: pointer; background: var(--card); line-height: 1.3; }
+  .rgcell.sel { outline: 2px solid var(--accent); }
+  .rgcell.up { color: var(--up); } .rgcell.down { color: var(--down); } .rgcell.vol { color: #E69A28; } .rgcell.range { color: #3D8BD9; } .rgcell.quiet { color: #8E6FD1; }
+  .rgdet { margin-top: 10px; font-size: 15px; line-height: 1.55; }
+  .rgdet .why { color: var(--muted); }
+  .rgman { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+  .rgman .btn { font-size: 15px; }
+  .rgset { display: grid; gap: 8px; margin-top: 10px; font-size: 15px; }
+  .rgset label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .rgset input[type=number] { width: 72px; }
   .lvdbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: rgba(41,98,255,.15); border: 1px solid #2962FF; }
   .lvdbar[hidden] { display: none; }
   .lvdbar #lvDMsg { font-weight: 600; margin-right: auto; }
@@ -696,6 +718,15 @@
 
 <main>
 <section class="tab on" id="tab-pos">
+  <section class="panel" id="rgPanel">
+    <h2 style="display:flex;align-items:center;gap:8px;white-space:nowrap">🧭 장 성격
+      <span style="flex:1"></span><button class="btn small ghost" id="rgSetBtn" title="알림 · 민감도 · 직접 설정">⚙ 설정</button>
+      <button class="btn small ghost" data-guide="regime" title="설명">❔</button></h2>
+    <div class="muted" id="rgSub" style="font-size:14px;margin:-4px 0 8px"></div>
+    <div id="rgBody"><div class="empty">불러오는 중…</div></div>
+    <div class="rgdet" id="rgDet"></div>
+    <div class="rgset" id="rgSet" hidden></div>
+  </section>
   <!-- 조회 전용 계좌 (관리 화면에서 MT5 실행을 끈 계좌) -->
   <section class="panel viewonly-note" id="viewOnly" hidden>
     <h2>조회 전용 계좌</h2>
@@ -811,7 +842,8 @@
     <button class="btn small ghost" id="lvDExt">→ 오른쪽 연장</button><button class="btn small ghost" id="lvDDel">🗑 삭제</button>
     <button class="btn small ghost" id="lvDAll">모두 지우기</button><button class="btn small ghost" id="lvDDone">닫기</button></div>
   <div class="lvsb" id="lvSB" hidden><div class="lvsbt" id="lvSBT"></div></div>
-  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div></div>
+  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div>
+    <div class="rgbadge" id="rgBadge" hidden title="장 성격 - 누르면 이유 · 과거 통계 · 내 판단"></div><div class="rgpop" id="rgPop" hidden></div></div>
   <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div></div>
   <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div></div>
   <div class="lvbar">
@@ -2013,10 +2045,106 @@ $('tpGo').onclick = () => applyLevel('tp');
 
 // ── 주기적 갱신: 화면이 보일 때만, 대화상자가 열려 있으면 쉼 ──
 const busy = () => document.hidden || !$('unlockModal').hidden || !$('askModal').hidden || tab !== 'pos';
-function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); if (tab === 'lv') return lvEnter(); loadLock(); loadRisk(); loadPositions(); }
+function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); if (tab === 'lv') { rgLoad(); return lvEnter(); } loadLock(); loadRisk(); loadPositions(); rgLoad(); }
 setInterval(() => { if (!busy()) loadLock(); }, 3000);
 setInterval(() => { if (!busy()) { loadPositions(); loadRisk(); } }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
+
+// ══════════════ 장 성격 (services/regime.py · /live/regime) ══════════════
+let RG = null, rgSel = null, rgBusy = false;
+const RG_TF = ['5m', '10m', '1h'];
+const rgTfOf = (tf) => tf === '5m' || tf === '1m' ? '5m' : tf === '15m' ? '10m' : tf === '10m' ? '10m' : '1h';
+async function rgLoad(fresh) {
+  if (rgBusy || document.hidden || !(tab === 'pos' || tab === 'lv')) return;
+  rgBusy = true;
+  try { RG = await api('/live/regime' + (fresh ? '?fresh=1' : '')); rgRender(); }
+  catch (e) { if (tab === 'pos') $('rgBody').innerHTML = `<div class="empty">장 성격을 못 불러왔어요: ${esc(e.message)}</div>`; }
+  finally { rgBusy = false; }
+}
+setInterval(() => rgLoad(), 30000);
+function rgStateTxt(x) { return x && x.state ? x.name : (x ? x.name : '-'); }
+function rgManTxt(m) {
+  if (!m) return '';
+  const d = new Date(m.t * 1000), lab = { up: '↗ 상승 추세', down: '↘ 하락 추세', range: '↔ 횡보', vol: '⚡ 변동성 확대', quiet: '💤 응축' }[m.state] || m.state;
+  return `${lab} <small class="muted">(${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())})</small>${m.note ? ' - ' + esc(m.note) : ''}`;
+}
+function rgManBtns(g) {
+  return `<div class="rgman"><span>✍️ 내 판단:</span>` + [['up', '↗ 상승'], ['down', '↘ 하락'], ['range', '↔ 횡보'], ['vol', '⚡ 확대'], ['quiet', '💤 응축'], ['none', '지우기']]
+    .map(([k, t]) => `<button class="btn small ghost" data-rgm="${k}" data-g="${esc(g)}">${t}</button>`).join('') + '</div>';
+}
+function rgDetail(g, tf) {
+  const G = RG && RG.groups[g], x = G && G.tfs && G.tfs[tf];
+  if (!x) return '';
+  return `<b>${esc(G.label)} · ${esc(RG.tf_kr[tf])}: ${esc(rgStateTxt(x))}</b>${x.since ? ` <small class="muted">${(() => { const d = new Date(x.since * 1000); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); })()}부터</small>` : ''}
+    <div class="why">${esc(x.why || '')}</div>${x.stat ? `<div>📊 ${esc(x.stat)}</div>` : ''}
+    ${G.manual ? `<div>✍️ 내 판단: ${rgManTxt(G.manual)}</div>` : ''}${rgManBtns(g)}
+    <div class="muted" style="font-size:13px;margin-top:4px">방향 예측이 아니라 지금까지의 모습이에요. 과거 통계를 같이 보세요.</div>`;
+}
+function rgRender() {
+  if (!RG) return;
+  const c = RG.cfg;
+  $('rgSub').textContent = `알림 ${c.enabled ? '켜짐' : '꺼짐'} · ${RG.modes[c.mode]} · 민감도 ${RG.sens_list[c.sens]}`;
+  if (RG.error) $('rgBody').innerHTML = `<div class="empty">${esc(RG.error)}</div>`;
+  else {
+    let h = '<div class="rggrid"><div></div>' + RG_TF.map((tf) => `<div class="h">${RG.tf_kr[tf]}</div>`).join('');
+    for (const [g, G] of Object.entries(RG.groups)) {
+      h += `<div class="g">${esc(G.label)}<br><small class="muted" style="font-weight:400">${esc(G.session || '')}</small></div>`;
+      for (const tf of RG_TF) {
+        const x = (G.tfs || {})[tf] || {};
+        h += `<div class="rgcell ${esc(x.state || '')}${rgSel && rgSel[0] === g && rgSel[1] === tf ? ' sel' : ''}" data-g="${esc(g)}" data-tf="${tf}">${esc(rgStateTxt(x))}</div>`;
+      }
+      if (G.manual) h += `<div></div><div style="grid-column: span 3;font-size:14px">✍️ ${rgManTxt(G.manual)}</div>`;
+    }
+    $('rgBody').innerHTML = h + '</div>';
+  }
+  $('rgDet').innerHTML = rgSel ? rgDetail(rgSel[0], rgSel[1]) : '';
+  rgBadge();
+}
+function rgBadge() {
+  const b = $('rgBadge');
+  if (!RG || !lv || !lv.sym || !RG.groups[lv.sym]) { b.hidden = true; return; }
+  const tf = rgTfOf(lv.tf), x = (RG.groups[lv.sym].tfs || {})[tf] || {}, m = RG.groups[lv.sym].manual;
+  b.hidden = false;
+  b.className = 'rgbadge ' + (x.state || '');
+  b.innerHTML = `🧭 ${esc(rgStateTxt(x))}<small>${esc(RG.tf_kr[tf])} 기준${m ? ' · ✍️ ' + esc({ up: '상승', down: '하락', range: '횡보', vol: '확대', quiet: '응축' }[m.state] || '') : ''}</small>`;
+  if (!$('rgPop').hidden) $('rgPop').innerHTML = rgDetail(lv.sym, tf);
+}
+$('rgBadge').onclick = () => { const p = $('rgPop'); p.hidden = !p.hidden; if (!p.hidden) p.innerHTML = rgDetail(lv.sym, rgTfOf(lv.tf)); };
+$('rgBody').onclick = (e) => {
+  const c = e.target.closest('.rgcell'); if (!c) return;
+  rgSel = rgSel && rgSel[0] === c.dataset.g && rgSel[1] === c.dataset.tf ? null : [c.dataset.g, c.dataset.tf]; rgRender();
+};
+async function rgManual(e) {
+  const b = e.target.closest('button[data-rgm]'); if (!b) return;
+  let note = '';
+  if (b.dataset.rgm !== 'none') { note = prompt('메모 (없으면 비워 두세요)', '') ?? null; if (note === null) return; }
+  try { await api('/live/regime/manual', { method: 'PUT', body: JSON.stringify({ group: b.dataset.g, state: b.dataset.rgm, note }) }); toast('내 판단을 저장했어요.'); rgLoad(); }
+  catch (er) { toast(er.message, true); }
+}
+$('rgDet').addEventListener('click', rgManual); $('rgPop').addEventListener('click', rgManual);
+$('rgPanel').querySelector('[data-guide]').onclick = () => openHelp('regime');
+$('rgSetBtn').onclick = () => {
+  const el = $('rgSet');
+  if (!el.hidden) { el.hidden = true; return; }
+  if (!RG) return;
+  const c = RG.cfg, cu = c.custom || {};
+  el.innerHTML = `<label><input type="checkbox" id="rgEn" ${c.enabled ? 'checked' : ''}> 텔레그램 알림</label>
+    <label>방식 <select id="rgMode">${Object.entries(RG.modes).map(([k, v]) => `<option value="${k}" ${k === c.mode ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+    <label>민감도 <select id="rgSens">${Object.entries(RG.sens_list).map(([k, v]) => `<option value="${k}" ${k === c.sens ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+    <label id="rgCu" ${c.sens === 'custom' ? '' : 'hidden'}>직접: 효율 <input type="number" step="0.05" id="rgCer" value="${cu.er}"> 순이동 <input type="number" step="0.1" id="rgCnet" value="${cu.net}">K
+      되돌림 <input type="number" step="0.1" id="rgCpb" value="${cu.pb}">K 박스 <input type="number" step="1" id="rgChold" value="${cu.hold}">봉 확인 <input type="number" step="1" id="rgCcf" value="${cu.confirm}">봉</label>
+    <label>신호 알림 시간봉 ${RG_TF.map((tf) => `<label><input type="checkbox" data-rgtf="${tf}" ${c.tfs.includes(tf) ? 'checked' : ''}> ${RG.tf_kr[tf]}</label>`).join('')}</label>
+    <div><button class="btn primary small" id="rgSave">저장</button></div>`;
+  el.hidden = false;
+  $('rgSens').onchange = () => { $('rgCu').hidden = $('rgSens').value !== 'custom'; };
+  $('rgSave').onclick = async () => {
+    const body = { enabled: $('rgEn').checked, mode: $('rgMode').value, sens: $('rgSens').value,
+      tfs: [...el.querySelectorAll('[data-rgtf]')].filter((x) => x.checked).map((x) => x.dataset.rgtf),
+      custom: { er: +$('rgCer').value, net: +$('rgCnet').value, pb: +$('rgCpb').value, hold: +$('rgChold').value, confirm: +$('rgCcf').value } };
+    try { await api('/live/regime/cfg', { method: 'PUT', body: JSON.stringify(body) }); toast('장 성격 설정을 저장했어요.'); el.hidden = true; rgLoad(true); }
+    catch (er) { toast(er.message, true); }
+  };
+};
 
 // ══════════════ 가이드 (📖) ══════════════
 // 서버 /guide 가 docs/guide/*.md 를 그대로 줌 → 여기서 간단히 HTML 로 (표 · 목록 · 코드 · 링크 · 굵게 정도)
