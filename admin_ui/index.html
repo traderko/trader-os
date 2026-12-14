@@ -763,18 +763,22 @@
     </div>
     <div class="panel">
       <h2>은행 (원화)</h2>
-      <h3 style="margin:6px 0">직접 입력 <small class="hint" style="font-weight:400">토스뱅크처럼 자동 조회가 안 되는 곳 · 텔레그램 <code>/잔고 은행 토스 1234000</code> 으로도 바꿀 수 있음</small></h3>
+      <h3 style="margin:6px 0">직접 입력 <small class="hint" style="font-weight:400">토스뱅크·카카오뱅크처럼 자동 조회가 안 되는 곳 · 텔레그램 <code>/잔고 은행 토스뱅크 1234000</code> 으로도 바꿀 수 있음</small></h3>
       <div id="bkManual"></div>
       <div class="actions"><button class="btn" id="bkAdd">+ 은행 추가</button><button class="btn primary" id="bkSave">저장</button></div>
-      <details style="margin-top:10px"><summary><b>폰 알림으로 자동 갱신 (안드로이드)</b> - 토스 알림(카드 결제 · 입출금 · 캐시백 · 토스페이)으로 위 금액을 바꿈</summary>
+      <details style="margin-top:10px"><summary><b>폰 알림으로 자동 갱신 (안드로이드)</b> - 토스 · 카카오뱅크 알림(입출금 · 카드 결제 · 캐시백 · 토스페이)으로 위 금액을 바꿈</summary>
         <p class="hint">MacroDroid 앱에서 매크로를 하나 만드세요.<br>
-          ① 트리거: <b>알림 수신</b> → 앱: <b>토스</b> (텍스트 조건 없이 모든 알림 - 관계없는 알림은 서버가 알아서 넘김)<br>
+          ① 트리거: <b>알림 수신</b> → 앱: <b>토스</b> 또는 <b>카카오뱅크</b> (은행마다 매크로를 따로 · 텍스트 조건 없이 모든 알림 - 관계없는 알림은 서버가 알아서 넘김)<br>
           ② 동작: <b>HTTP 요청</b> → 방식 <b>POST</b> · 주소는 아래 · 본문(Content body)은 <code>[notification_title] [notification]</code> · 형식 text/plain<br>
           주소의 서버 부분은 <b>폰에서 웹 화면을 열 때 쓰는 주소</b>로 바꾸세요 (예: Tailscale 주소). <code>name=</code> 은 위 직접 입력 칸의 이름과 같아야 합니다.<br>
           결제·출금은 빼고 입금·캐시백·결제 취소는 더하고, <b>'잔액 ○○원'이 찍힌 알림이 오면 그 값으로 다시 맞춥니다</b> (더하기·빼기 오차 정리).
-          처음 한 번은 위 칸에 지금 잔액을 넣어 두세요.</p>
-        <div style="display:flex;gap:6px;align-items:center"><input type="text" id="bkHook" readonly style="flex:1;font-family:monospace;font-size:12px">
+          처음 한 번은 위 칸에 지금 잔액을 넣어 두세요.<br>
+          <b>카카오뱅크</b>는 알림에 잔액이 안 찍혀서 입금은 더하고 출금은 빼기만 합니다 - 오차가 쌓이면 위 칸(또는 텔레그램)에서 잔액을 다시 넣어 맞추세요.
+          계좌가 여러 개면 주소 끝에 <code>&amp;acct=0930</code> (알림에 나오는 계좌 끝 4자리)을 붙이면 그 계좌 알림만 셉니다.</p>
+        <div style="display:flex;gap:6px;align-items:center"><span class="hint" style="width:64px">토스</span><input type="text" id="bkHook" readonly style="flex:1;font-family:monospace;font-size:12px">
           <button class="btn" id="bkHookCopy">복사</button></div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:4px"><span class="hint" style="width:64px">카카오뱅크</span><input type="text" id="bkHookKk" readonly style="flex:1;font-family:monospace;font-size:12px">
+          <button class="btn" id="bkHookKkCopy">복사</button></div>
         <p class="hint">이 주소 안의 token 은 비밀번호처럼 다루세요 (아는 사람은 잔액 숫자를 바꿀 수 있음 - 그 밖의 것은 못 함).</p>
       </details>
       <h3 style="margin:16px 0 6px">자동 조회 (CODEF) <small class="hint" style="font-weight:400">아이디: 국민·신한·하나·농협·기업·SC·iM(대구)·전북·경남·새마을금고·우체국 · 공동인증서: 위 은행 + 광주·부산·제주·산업·수협·신협 · 데모는 하루 100회라 1시간에 한 번 조회</small></h3>
@@ -2047,7 +2051,9 @@ const bkFile64 = (f) => new Promise((ok, bad) => { const r = new FileReader(); r
 function bkRender(b) {
   bkRows = (b.manual || []).map((m) => ({ ...m }));
   const host = /^(127\.|localhost)/.test(location.hostname) ? `http://폰에서-쓰는-주소:${location.port || 8000}` : location.origin;
-  $('bkHook').value = `${host}/hook/bank?token=${b.hook_token || ''}&name=${encodeURIComponent((b.manual || [])[0]?.name || '토스뱅크')}`;
+  const hookUrl = (name) => `${host}/hook/bank?token=${b.hook_token || ''}&name=${encodeURIComponent(name)}`;
+  $('bkHook').value = hookUrl((b.manual || []).find((m) => !m.name.includes('카카오'))?.name || '토스뱅크');
+  $('bkHookKk').value = hookUrl((b.manual || []).find((m) => m.name.includes('카카오'))?.name || '카카오뱅크');
   bkRenderManual();
   bkBanks = b;
   bkTypeChange();
@@ -2067,7 +2073,12 @@ function bkRenderManual() {
 $('bkManual').addEventListener('input', (e) => { const i = e.target.dataset.b; if (i != null) bkRows[i][e.target.dataset.k] = e.target.value.trim(); });
 $('bkManual').addEventListener('click', (e) => { const i = e.target.dataset.bdel; if (i != null) { bkRows.splice(Number(i), 1); bkRenderManual(); } });
 $('bkHookCopy').onclick = async () => { try { await navigator.clipboard.writeText($('bkHook').value); toast('복사했습니다.'); } catch { $('bkHook').select(); } };
-$('bkAdd').onclick = () => { bkRows.push({ name: bkRows.length ? '' : '토스뱅크', amount: '' }); bkRenderManual(); };
+$('bkHookKkCopy').onclick = async () => { try { await navigator.clipboard.writeText($('bkHookKk').value); toast('복사했습니다.'); } catch { $('bkHookKk').select(); } };
+$('bkAdd').onclick = () => {
+  const has = (n) => bkRows.some((m) => m.name === n);
+  bkRows.push({ name: !has('토스뱅크') ? '토스뱅크' : !has('카카오뱅크') ? '카카오뱅크' : '', amount: '' });
+  bkRenderManual();
+};
 $('bkSave').onclick = async () => {
   try {
     await api('wallets', { method: 'PUT', body: JSON.stringify({ manual_banks: bkRows.filter((m) => m.name).map((m) => ({ name: m.name, amount: String(m.amount).replace(/,/g, '') || '0' })) }) });

@@ -16,6 +16,11 @@
 #   그 밖(소비 분석 · 현금영수증 · 복권 …)은 넘김
 #   더하기·빼기는 오차가 쌓일 수 있어서, '잔액'이 찍힌 알림이 오면 그 값으로 다시 맞춤
 #   같은 금액이 2분 안에 또 오면(카드·토스페이 알림이 겹치는 경우) 한 번만 셈
+#
+# 카카오뱅크 알림 모양 (2026-12 실제 화면 기준) - name 에 '카카오' 가 들어 있으면 이 방식으로 읽음
+#   제목 "입금 1원" · 내용 "보낸사람 → 입출금통장(0930)"   ← 입금 더하기 (출금은 빼기)
+#   알림에 '잔액' 이 안 찍혀서 더하기·빼기만 함 → 오차가 쌓이면 관리 화면 / 텔레그램 /잔고 은행 카카오뱅크 금액 으로 다시 맞춤
+#   acct=0930 을 붙이면 내용에 (0930) 이 있는 알림만 셈 (계좌가 여러 개일 때)
 import hmac
 import re
 import time
@@ -54,18 +59,34 @@ def parse_toss(text: str) -> tuple[str, float, str] | None:
     return None
 
 
+_KK = re.compile(r"(?<![가-힣])(입금|출금)\s*" + _N)
+
+
+def parse_kakao(text: str, acct: str = "") -> tuple[str, float, str] | None:
+    """카카오뱅크 알림 → ('add', ±금액, 이유) | None  (잔액이 안 찍혀서 'set' 은 없음)"""
+    t = " ".join(text.split())
+    if acct and f"({acct})" not in t:
+        return None                                    # 다른 계좌 알림
+    mm = _KK.search(t)
+    if not mm:
+        return None
+    sign = 1 if mm.group(1) == "입금" else -1
+    return "add", sign * float(mm.group(2).replace(",", "")), mm.group(1)
+
+
 @router.post("/hook/bank")
-async def hook_bank(request: Request, token: str = "", name: str = "토스뱅크"):
+async def hook_bank(request: Request, token: str = "", name: str = "토스뱅크", acct: str = ""):
     from services import banks
     good = banks.hook_token()
     if not token or not hmac.compare_digest(token, good):
         raise HTTPException(403, "token 이 맞지 않습니다")
     body = (await request.body()).decode("utf-8", "replace")[:2000]
-    p = parse_toss(body)
+    name = (name or "토스뱅크").strip()[:20]
+    kakao = "카카오" in name
+    p = parse_kakao(body, acct.strip()) if kakao else parse_toss(body)
     if not p:
         return {"ok": False, "reason": "잔고와 관계없는 알림이라 넘김"}
     kind, v, why = p
-    name = (name or "토스뱅크").strip()[:20]
     cur = next((m for m in banks.cfg()["manual"] if m["name"] == name), None)
     if kind == "set":
         amount = v
@@ -76,12 +97,13 @@ async def hook_bank(request: Request, token: str = "", name: str = "토스뱅크
                 _recent.append((time.time(), sign, float(mm.group(1).replace(",", ""))))
                 break
     else:
-        now = time.time()
-        _recent[:] = [x for x in _recent if now - x[0] < DUP_SEC]
-        sign = 1 if v > 0 else -1
-        if any(s == sign and abs(a - abs(v)) < 0.5 for _, s, a in _recent):
-            return {"ok": False, "reason": f"{why} {abs(v):,.0f}원 - 2분 안에 같은 금액 알림이 이미 있어 한 번만 셈"}
-        _recent.append((now, sign, abs(v)))
+        if not kakao:                                  # 카카오뱅크는 알림이 겹치지 않아 같은 금액도 그대로 셈 (1원씩 두 번 등)
+            now = time.time()
+            _recent[:] = [x for x in _recent if now - x[0] < DUP_SEC]
+            sign = 1 if v > 0 else -1
+            if any(s == sign and abs(a - abs(v)) < 0.5 for _, s, a in _recent):
+                return {"ok": False, "reason": f"{why} {abs(v):,.0f}원 - 2분 안에 같은 금액 알림이 이미 있어 한 번만 셈"}
+            _recent.append((now, sign, abs(v)))
         if cur is None:
             return {"ok": False, "reason": f"'{name}' 잔액을 아직 모름 - 관리 화면에 한 번 넣거나 '잔액'이 찍힌 알림을 기다림"}
         amount = cur["amount"] + v
