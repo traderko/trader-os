@@ -1,4 +1,4 @@
-"""매매일지 자동 차트 (텔레그램 /일지) - 거래 묶음마다 '왼쪽 5분봉 · 오른쪽 1시간봉 + 아래 표 + 규칙 점검' 그림 한 장
+"""매매일지 자동 차트 (텔레그램 /일지) - 거래 묶음마다 '왼쪽 5분봉 · 오른쪽 1시간봉(5분봉과 같은 크기, 아래 RSI · DI) + 표 + 규칙 점검' 그림 한 장
 
 ── 거래 묶음 ──
   같은 계좌 · 같은 종목에서 앞 거래 청산 뒤 30분 안에 다음 진입이 있으면 한 묶음 (세션) · 4시간을 넘으면 나눔
@@ -651,7 +651,29 @@ def _fmt(p: float, group: str) -> str:
     return f"{p:,.2f}" if group in ("gold", "oil") else f"{p:,.1f}"
 
 
-H1_MIN, H1_MAX = 12, 36   # 일지 그림 1시간봉: 첫 진입 전 최소 · 최대 몇 봉 (그 사이는 거래일 시작 2봉 전부터)
+# 그림 배치 (인치) - 왼쪽 5분봉 · 오른쪽 1시간봉을 같은 크기로 (1시간봉이 5분봉만큼 크게 - 그림은 세로로 길어짐)
+#   윗줄: 5분봉 | 1시간봉  ·  가운데줄: 거래 표 | RSI · DI (1시간봉 아래)  ·  맨 아래: 규칙 점검
+FIG_W = 20.1                                 # 그림 너비 (오른쪽 끝 2.3인치 = 가격선 이름표 자리)
+AX_L, COL_W, COL_GAP = 0.81, 8.2, 0.6        # 왼쪽 여백 · 차트 너비(둘 다 같게) · 두 차트 사이
+CH_H = 7.4                                   # 5분봉 · 1시간봉 높이 (둘 다 같게)
+FIG_TOP, ROW2_H, RULES_H = 0.9, 3.6, 3.5     # 제목 자리 · 가운데줄 높이 · 규칙 점검 높이
+OSC_H, OSC_GAP = 1.4, 0.12                   # RSI · DI 높이 · 둘 사이
+
+
+def _layout() -> tuple[float, dict]:
+    """(그림 높이 인치, {이름: [왼쪽, 아래, 너비, 높이] (그림 비율)})"""
+    y2 = FIG_TOP + CH_H + 0.75                       # 가운데줄 위 (5분봉 · 1시간봉 x 축 글자 자리)
+    y3 = y2 + ROW2_H + 0.25
+    fig_h = y3 + RULES_H + 0.25
+    xr = AX_L + COL_W + COL_GAP
+    spec = {"a5": (AX_L, FIG_TOP, COL_W, CH_H), "a1": (xr, FIG_TOP, COL_W, CH_H),
+            "rsi": (xr, y2, COL_W, OSC_H), "di": (xr, y2 + OSC_H + OSC_GAP, COL_W, OSC_H),
+            "tb": (AX_L, y2, COL_W, ROW2_H), "rl": (AX_L, y3, 2 * COL_W + COL_GAP, RULES_H)}
+    return fig_h, {k: [x / FIG_W, 1 - (y + h) / fig_h, w / FIG_W, h / fig_h] for k, (x, y, w, h) in spec.items()}
+
+
+H1_MIN, H1_MAX = 12, 60   # 일지 그림 1시간봉: 첫 진입 전 최소 · 최대 몇 봉 (그 사이는 거래일 시작 2봉 전부터)
+H1_BARS = 40              # 1시간봉 차트가 넓어서 봉이 이보다 적으면 굵게 늘어나 보임 → 최소 이만큼은 보이게 앞쪽 봉을 더 넣음 (H1_MAX 까지)
 
 
 def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: list[dict], z: dict | None,
@@ -668,15 +690,14 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     ds = day_range(trading_day(datetime.fromtimestamp(t0, KST)))[0]
     i_ds = next((i for i, c in enumerate(c1h) if c["t"] >= ds), i0)
     a1_ = max(0, i0 - H1_MAX, min(i_ds - 2, i0 - H1_MIN))
-    w1 = [c for c in c1h[a1_:] if c["t"] <= t1 + 8 * 3600]
+    n_end = sum(1 for c in c1h if c["t"] <= t1 + 8 * 3600)
+    a1_ = max(0, i0 - H1_MAX, min(a1_, n_end - H1_BARS))
+    w1 = c1h[a1_:n_end]
     atr = (z or {}).get("atr") or 0
     lv = _merge_levels(levels, 0.3 * atr if atr else 0)
-    fig = plt.figure(figsize=(18, 12.4), dpi=100, facecolor=BG)
-    gs = fig.add_gridspec(2, 2, width_ratios=[1.3, 1], height_ratios=[3.1, 1.45], hspace=0.12, wspace=0.08,
-                          left=0.045, right=0.875, top=0.94, bottom=0.02)
-    a5 = fig.add_subplot(gs[0, 0])
-    g1 = gs[0, 1].subgridspec(3, 1, height_ratios=[3.3, 1, 1], hspace=0.06)      # 1시간봉 + 아래 RSI · DI
-    a1, ar1, ad1 = fig.add_subplot(g1[0]), fig.add_subplot(g1[1]), fig.add_subplot(g1[2])
+    fig_h, R = _layout()
+    fig = plt.figure(figsize=(FIG_W, fig_h), dpi=100, facecolor=BG)
+    a5, a1, ar1, ad1 = (fig.add_axes(R[k]) for k in ("a5", "a1", "rsi", "di"))     # 왼쪽 5분봉 · 오른쪽 1시간봉 (아래로 RSI · DI)
     d0, d1 = datetime.fromtimestamp(t0, KST), datetime.fromtimestamp(t1, KST)
     lab = LABEL.get(group, group)
     _panel(a5, w5, 300, z, lv, oboxes, rs, group, f"{lab} · 5분", False, ind=indicators(c5), tl=_tl_window(c5, w5))
@@ -690,9 +711,9 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     wd = "월화수목금토일"[d0.weekday()]
     fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl:+,.2f}$"
                  + (f" ({pnl / rv['bal'] * 100:+.1f}%)" if rv["bal"] else ""),
-                 color=UP if pnl >= 0 else DN, fontsize=16, x=0.02, ha="left", y=0.99)
+                 color=UP if pnl >= 0 else DN, fontsize=16, x=0.02, ha="left", y=1 - 0.13 / fig_h)
     # 표
-    at = fig.add_subplot(gs[1, 0])
+    at = fig.add_axes(R["tb"])
     at.axis("off")
     hdr = ["#", "진입 → 청산", "방향 · 랏", "손익 $", "pt", "최대 이익", "최대 손실", "1% 대비"]
     show = list(enumerate(rs, 1))
@@ -723,7 +744,7 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
         cell.set_facecolor("#1E222D" if i == 0 else BG)
         cell.get_text().set_color(FG if i == 0 else colors[i - 1][j])
     # 규칙 점검
-    ar = fig.add_subplot(gs[1, 1])
+    ar = fig.add_axes(R["rl"])
     ar.axis("off")
     txt = "규칙 점검\n" + "\n".join("· " + s for s in rv["lines"])
     ar.text(0, 1, txt, color=FG, fontsize=13, va="top", linespacing=1.6)
