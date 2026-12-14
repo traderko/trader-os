@@ -1028,7 +1028,7 @@
     <input type="date" id="jrDay">
     <button class="btn small ghost" id="jrNext">▶</button>
     <button class="btn small ghost" id="jrToday">오늘</button>
-    <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림">🔄 전부 다시 그리기</button>
+    <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림 (카페 글을 열어 둔 상태에서는 카페 글의 그림 전부)">🔄 전부 다시 그리기</button>
     <button class="btn small" id="jrPost" title="기간을 정해 네이버 카페에 올릴 글 (날짜별 사진 · 설명 · 일일 수익률 · 분석)">✍ 카페 글</button>
   </div>
   <div id="cp" hidden>
@@ -5028,6 +5028,7 @@ $('jvAll').onclick = () => jv.chart && jv.chart.timeScale().fitContent();
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('jv').hidden) $('jvClose').onclick(); });
 
 $('jrAll').onclick = async () => {
+  if (!$('cp').hidden) return cpRedraw(cp.pieces.filter((p) => p.k === 'img').map((p) => p.key));   // 카페 글을 열어 둔 상태 = 카페 글의 그림 전부
   const cards = [...$('jrBody').querySelectorAll('.jrcard')];
   if (!cards.length) return;
   const tok = jrToken, btn = $('jrAll');
@@ -5845,9 +5846,9 @@ async function cpCopy(n) {
   toast(`${n + 1}번 ${p.k === 'img' ? '사진' : '글'} 복사 - 카페 글쓰기에서 Ctrl+V`);
   const nx = $('cpBody').children[cp.i]; if (nx) nx.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
-async function cpWait(url, tok) {
+async function cpWait(url, tok, redraw) {
   for (let i = 0; i < 100 && tok === cp.tok; i++) {
-    const r = await fetch(BASE + url, { cache: 'no-store' });
+    const r = await fetch(BASE + url + (redraw && i === 0 ? '?redraw=1' : ''), { cache: 'no-store' });   // redraw 는 첫 요청에만 (다 그린 뒤 또 지우지 않게)
     if (r.status === 200) return r;
     if (r.status !== 202) throw new Error((await r.json().catch(() => ({}))).detail || ('HTTP ' + r.status));
     await new Promise((ok) => setTimeout(ok, 3000));
@@ -5870,7 +5871,8 @@ async function cpMake() {
   }
   $('cpBody').innerHTML = cp.pieces.map((p, n) => `<div class="cpp" data-n="${n}"><span class="no">${n + 1}</span>`
     + (p.k === 'img' ? `<img alt=""><p class="hint2">그리는 중…</p>` : '<pre></pre>')
-    + `<button class="btn small ghost cpc">📋 ${p.k === 'img' ? '사진' : '글'} 복사</button></div>`).join('');
+    + `<button class="btn small ghost cpc">📋 ${p.k === 'img' ? '사진' : '글'} 복사</button>`
+    + (p.k === 'img' ? ` <button class="btn small ghost cpre" title="이 사진을 지우고 다시 그림">🔄 다시 그리기</button>` : '') + `</div>`).join('');
   cpPaint();
   const imgs = cp.pieces.filter((p) => p.k === 'img');
   let n = 0;
@@ -5893,6 +5895,43 @@ async function cpMake() {
   cpPaint();
   $('cpMsg').textContent = `다 됐어요 - 조각 ${cp.pieces.length}개 (사진 ${imgs.length}장). '다음 조각 복사' → 카페에서 Ctrl+V 를 반복하세요`;
 }
+// 카페 글의 사진 다시 그리기 - 저장된 그림을 지우고 새로 그림 (사진 밑 설명 · 분석도 새 그림 기준으로 다시)
+async function cpRedraw(keys) {
+  if (cp.redrawing) return toast('이미 다시 그리는 중이에요');
+  const pcs = keys.map((k) => cp.pieces.find((p) => p.k === 'img' && p.key === k)).filter(Boolean);
+  if (!pcs.length) return;
+  const tok = cp.tok, btn = $('jrAll'), q = cp.q, elOf = (p) => $('cpBody').children[cp.pieces.indexOf(p)];
+  cp.redrawing = true; btn.disabled = true;
+  for (const p of pcs) {
+    const el = elOf(p); p.blob = null; delete cp.notes[p.key];
+    el.querySelector('img').removeAttribute('src');
+    const h = el.querySelector('.hint2'); h.hidden = false; h.textContent = '다시 그리기를 기다리는 중…';
+  }
+  cp.ana = null; cpPaint();
+  let n = 0;
+  try {
+    for (const p of pcs) {
+      if (tok !== cp.tok) return;
+      const el = elOf(p);
+      btn.textContent = `🔄 다시 그리는 중 ${++n}/${pcs.length}`;
+      $('cpMsg').textContent = `사진 다시 그리는 중 ${n}/${pcs.length}… (하나에 10~30초)`;
+      el.querySelector('.hint2').textContent = '다시 그리는 중…';
+      try {
+        const ri = await cpWait('/journal/png/' + p.key, tok, true); if (!ri) return;
+        p.blob = await ri.blob();
+        el.querySelector('img').src = URL.createObjectURL(p.blob); el.querySelector('.hint2').hidden = true;
+        const rn = await cpWait('/journal/note/' + p.key, tok); if (!rn) return;
+        cp.notes[p.key] = (await rn.json()).text;
+      } catch (e) { cp.notes[p.key] = cp.notes[p.key] ?? '(설명 없음)'; el.querySelector('.hint2').hidden = false; el.querySelector('.hint2').textContent = '그림 실패: ' + e.message; }
+      cpPaint();
+    }
+    $('cpMsg').textContent = '분석 다시 만드는 중…';
+    try { cp.ana = (await api('/journal/post/analysis?' + q)).text; } catch (e) { cp.ana = '(분석 실패: ' + e.message + ')'; }
+    if (tok !== cp.tok) return;
+    cpPaint();
+    $('cpMsg').textContent = `다시 그렸어요 - 조각 ${cp.pieces.length}개 (사진 ${cp.pieces.filter((x) => x.k === 'img').length}장). '다음 조각 복사' → 카페에서 Ctrl+V 를 반복하세요`;
+  } finally { cp.redrawing = false; btn.disabled = false; btn.textContent = '🔄 전부 다시 그리기'; }
+}
 function cpBlobUrl(b) { return new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); }); }
 $('jrPost').onclick = () => cp.started && !$('cp').hidden ? cpHide() : cpShow();
 $('cpClose').onclick = cpHide;
@@ -5903,6 +5942,7 @@ $('cpNext').onclick = () => cp.i < cp.pieces.length ? cpCopy(cp.i) : toast('끝�
 $('cpBody').addEventListener('click', (e) => {
   const el = e.target.closest('.cpp'); if (!el) return;
   if (e.target.closest('.cpc')) return cpCopy(+el.dataset.n);
+  if (e.target.closest('.cpre')) return cpRedraw([cp.pieces[+el.dataset.n].key]);
   if (e.target.tagName === 'IMG' && e.target.src) window.open(e.target.src, '_blank');
 });
 $('cpText').onclick = async () => {
