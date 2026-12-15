@@ -190,6 +190,19 @@ async def prefs_put(body: dict):
 
 
 # ── 장 성격 (services/regime.py) - 웹 포지션 탭 · 실시간 차트 위 ──
+@router.get("/retrace")
+async def retrace_get(group: str):
+    """1시간봉 되돌림 - 방금 끝난 1시간봉 기준 레벨 · 지금 % · 최대 % (services/retrace.py) · 실시간 차트"""
+    from services import retrace
+    aid = await retrace._aid()
+    if aid is None:
+        raise HTTPException(404, "잠금을 켠 계좌가 없습니다")
+    try:
+        return await retrace.measure(aid, group)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
 @router.get("/regime")
 async def regime_board(fresh: int = 0):
     from services import regime

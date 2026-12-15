@@ -80,6 +80,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("regime", "장 성격 (신호 · 1시간 뒤 브리핑)", "normal", "시장"),
     ("forecast", "오늘 장 예측 (일봉 · 주봉, 아침 한 번)", "quiet", "시장"),
     ("edge_table", "더캔이지추격깨 우위표 (1시간 · 2시간봉 마감마다)", "normal", "시장"),
+    ("retrace", "1시간봉 되돌림 (레벨에 닿을 때)", "normal", "시장"),
     ("weather", "아침 날씨 · 컨디션 체크", "normal", "생활"),
 ]
 _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}
