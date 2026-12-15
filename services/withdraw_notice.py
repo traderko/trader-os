@@ -8,7 +8,7 @@
   - /출금 (/withdraw) : 지금 바로 계좌마다 출금 가능액 + 버튼
     /출금 알림 30      : 장 바뀌기 30분 전에 알림 (10~300)
     /출금 알림 끄기|켜기
-  - 큰 수익 알림: 오늘 실현 수익(청산된 손익)이 거래일 시작 잔고의 20% · 40% · 60% … 를 넘을 때마다
+  - 큰 수익 알림: 오늘 실현 수익(청산된 손익)이 (거래일 시작 잔고 + 오늘 입금) 의 20% · 40% · 60% … 를 넘을 때마다
     바로 출금 가능액 알림 (번 돈이 다시 매매에 들어가기 전에)
     /출금 큰수익 30 : 30% 마다 · /출금 큰수익 끄기|켜기
 
@@ -202,7 +202,7 @@ async def check_once(live, client, now: datetime | None = None) -> None:
             rec = {"day": day, "sent": [], "last": None, "wd": None, "checked": 0}
             st[key] = rec
             changed = True
-        # 0) 큰 수익 알림 (오늘 실현 수익이 시작 잔고의 N% 단계를 넘을 때마다)
+        # 0) 큰 수익 알림 (오늘 실현 수익이 (시작 잔고 + 오늘 입금) 의 N% 단계를 넘을 때마다)
         if c["big_enabled"] and await _big_profit(live, client, acc, rec, c):
             changed = True
         if not c["enabled"]:
@@ -245,8 +245,14 @@ async def check_once(live, client, now: datetime | None = None) -> None:
         _save(st)
 
 
+def _base(r: dict) -> float:
+    """% 기준 = 거래일 시작 잔고 + 오늘 입금 (입금한 돈으로 번 것도 같이 나눔 - 전에는 시작 잔고만 써서
+    잔고 4.77 + 입금 202.7 인 날 +3.46 이 +73% 로 나왔음). 출금은 이미 잔고에서 빠져 있어서 안 뺌"""
+    return float(r.get("start_balance") or 0) + float(r.get("deposit_total") or 0)
+
+
 async def _big_profit(live, client, acc: Account, rec: dict, c: dict) -> bool:
-    """오늘 실현 수익이 시작 잔고의 big_pct 단계를 새로 넘었으면 알림. 기록이 바뀌었으면 True
+    """오늘 실현 수익이 (시작 잔고 + 오늘 입금) 의 big_pct 단계를 새로 넘었으면 알림. 기록이 바뀌었으면 True
     매분 잔고(/account-info)만 보고, 넘은 것 같을 때만 정확한 계산(출금 규칙 - 입출금 반영)으로 확인"""
     from services.worker_client import worker_get
     if rec.get("start") is None:
@@ -254,9 +260,9 @@ async def _big_profit(live, client, acc: Account, rec: dict, c: dict) -> bool:
             return False
         rec["big_checked"] = time.time()
         r = await _rule(acc)
-        if r is None or not r.get("start_balance"):
+        if r is None or not _base(r):
             return True
-        rec["start"] = float(r["start_balance"])
+        rec["start"] = _base(r)
         return True
     try:
         info = await asyncio.wait_for(worker_get(acc.id, "/account-info"), 5)
@@ -272,12 +278,15 @@ async def _big_profit(live, client, acc: Account, rec: dict, c: dict) -> bool:
     r = await _rule(acc)
     if r is None:
         return True
-    base = float(r.get("start_balance") or start)
+    base = _base(r) or start
+    rec["start"] = base                                 # 그새 입금이 있었으면 미리 보기 기준도 같이 (입금을 수익으로 착각해 계속 다시 재지 않게)
     real = r["net_profit"] / base * 100 if base > 0 else 0
     k2 = int(real // step)
     if k2 >= 1 and k2 > rec.get("big", 0):
         rec["big"] = k2
-        text, kb = await _message(acc, r, head=f"🎉 오늘 실현 수익 {real:+.0f}% (시작 잔고 {_f(base)}) · 출금 가능")
+        dep = float(r.get("deposit_total") or 0)
+        bt = f"시작 잔고 {_f(float(r.get('start_balance') or 0))} + 오늘 입금 {_f(dep)}" if dep > 0 else f"시작 잔고 {_f(base)}"
+        text, kb = await _message(acc, r, head=f"🎉 오늘 실현 수익 {real:+.0f}% ({bt}) · 출금 가능")
         await _send(live, client, text, kb, kind="withdraw_big")
     return True
 
@@ -333,7 +342,7 @@ async def cmd(live, client, token, cid: str, arg: str) -> None:
             save_cfg({"big_pct": float(v), "big_enabled": True})
         c = cfg()
         await live._send(client, token, cid,
-                         f"🎉 큰 수익 출금 알림 {'켜짐' if c['big_enabled'] else '꺼짐'} · 오늘 실현 수익이 시작 잔고의 "
+                         f"🎉 큰 수익 출금 알림 {'켜짐' if c['big_enabled'] else '꺼짐'} · 오늘 실현 수익이 (시작 잔고 + 오늘 입금) 의 "
                          f"{c['big_pct']:g}% · {c['big_pct'] * 2:g}% · {c['big_pct'] * 3:g}% … 넘을 때마다\n"
                          "<i>바꾸기: /출금 큰수익 30 · /출금 큰수익 끄기 · /출금 큰수익 켜기</i>")
         return
