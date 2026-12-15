@@ -23,6 +23,10 @@ SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 
 WEEKDAY_KR = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]
 
+# 주요 지표 단어 2차 (v0.18.120) - 이미 저장된 목록에도 한 번 더해 줌 (_migrate_events). 지운 뒤 저장하면 다시 안 더함
+HIGHLIGHT_V2 = ["PPI", "생산자물가", "소매판매", "Retail Sales", "ISM Manufacturing", "ISM Services", "ISM 제조업", "ISM 서비스업",
+                "JOLTS", "구인"]
+
 DEFAULTS: dict = {
     "lock": {
         # 켜기 · 끄기 (관리 화면 잠금 규칙 맨 위) - enabled 를 끄면 자동 잠금 전부 쉼 (스스로 건 수동 잠금은 그대로)
@@ -169,6 +173,7 @@ DEFAULTS: dict = {
         "highlight": [
             "FOMC", "금리", "연준 의장", "파월", "워시", "실업수당", "원유", "비농업", "실업률", "CPI", "소비자물가", "PCE", "GDP",
             "Federal Funds", "Fed Chair", "Powell", "Warsh", "Non-Farm", "Unemployment", "Crude Oil",
+            *HIGHLIGHT_V2,
         ],
     },
     # 손익 탭 일일 출금 규칙 - 오늘(거래일) 순수익의 withdraw_pct % 까지 출금 가능 (오늘 이미 뺀 출금은 차감, 06:00 리셋)
@@ -270,6 +275,17 @@ def _migrate_legacy(data: dict) -> dict:
     return data
 
 
+def _migrate_events(data: dict) -> dict:
+    """저장된 주요 지표 단어 목록에 HIGHLIGHT_V2 를 한 번 더함 - 파일을 읽을 때만 (저장할 때는 지금 설정의 hl_v2 가 같이 저장돼
+    사용자가 지운 단어를 다시 넣지 않음)"""
+    ev = data.get("events")
+    if isinstance(ev, dict) and isinstance(ev.get("highlight"), list) and not ev.get("hl_v2"):
+        have = {str(w).lower() for w in ev["highlight"]}
+        ev["highlight"] = ev["highlight"] + [w for w in HIGHLIGHT_V2 if w.lower() not in have]
+        ev["hl_v2"] = True
+    return data
+
+
 def _read_file() -> dict:
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
@@ -292,7 +308,7 @@ def get_settings() -> dict:
 
     with _lock:
         if _cache is None or mtime != _cache_mtime:
-            _cache = _deep_merge(DEFAULTS, _migrate_legacy(_read_file()))
+            _cache = _deep_merge(DEFAULTS, _migrate_events(_migrate_legacy(_read_file())))
             _cache_mtime = mtime
         return copy.deepcopy(_cache)
 
