@@ -249,7 +249,7 @@
   @media (min-width: 900px) { body.lvsplit.lvsbon #tab-lv { padding-right: 0; } body.lvsplit.lvsbon #lvMain { padding-right: 34px; } }
   @media (max-width: 899px) { #tab-lv.on.split { flex-direction: column; align-items: stretch; } #lv2 { position: static; width: 100%; height: 92vh; flex: none; } }
   html.pane2 body > header, html.pane2 #tabs, html.pane2 #tab-lv .lvbar, html.pane2 #tab-lv .panel, html.pane2 #lvRisk, html.pane2 #tab-lv > #lvMain > .hint2,
-  html.pane2 #lvSplitBtn, html.pane2 #lvPine { display: none !important; }
+  html.pane2 #lvSplitBtn, html.pane2 #lvSync, html.pane2 #lvPine { display: none !important; }
   html.pane2 main { max-width: none; padding: 6px 6px 8px; }
   html.pane2 .lvsb { top: 6px; bottom: 6px; }     /* 두 번째 차트 안의 큰 스크롤 (머리글 · 아래 탭이 없어서 위아래 끝까지) */
   html.pane2 body { padding-bottom: 0 !important; }
@@ -874,6 +874,7 @@
     <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
+    <button class="btn small ghost" id="lvSync" title="차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 어디에 저장할지 - 💾 이 브라우저만 / ☁️ 서버(폰 · PC 같이)">💾 브라우저 저장</button>
     <button class="btn small ghost" id="lvSplitBtn" title="차트 2개 나란히 (넓은 화면은 좌우 · 폰은 위아래) - 두 번째 차트는 종목 · 봉 간격 따로">◫ 2개</button>
     <button class="btn small ghost" id="lvDraw" title="차트에서 두 점을 눌러 추세선 · 선을 누르면 연장 · 삭제">✏️ 추세선</button>
     <button class="btn small ghost" id="lvMeas" title="트뷰 가격 레인지처럼 - 시작 점 · 끝 점을 누르면 가격 차 · % · 틱 · 봉 수 · 시간">📏 재기</button>
@@ -1361,6 +1362,23 @@ const hm = (sec) => { sec = Math.max(0, sec | 0); const h = sec / 3600 | 0, m = 
 // 새로고침해도 보던 날짜 · 달을 그대로 (이 탭 안에서만 - 새 탭 · 다음 방문은 오늘부터)
 const ss = { get(k, d) { try { return JSON.parse(sessionStorage.getItem('traderos.v.' + k)) ?? d; } catch { return d; } },
              set(k, v) { try { sessionStorage.setItem('traderos.v.' + k, JSON.stringify(v)); } catch {} } };
+/* 실시간 차트 설정 저장 위치 (💾 브라우저 = 이 기기만 / ☁️ 서버 = 모든 기기 같이) - 고른 것은 기기마다 (traderos.cfgSync)
+   서버일 때: traderos.lv* 키(종목 · 봉 간격 · 위치 · 세로 범위 · 박스 켜기 · 높이 · 랏 …)를 바꿀 때마다 1.5초 모아 서버로 (PUT /live/prefs),
+   앱을 열 때 서버 것을 받아 씀 (lvPrefsPull) */
+const SYNC_RE = /^traderos\.lv/;
+const cfgSync = { on: (() => { try { return localStorage.getItem('traderos.cfgSync') === 'server'; } catch { return false; } })(), pend: {}, t: 0 };
+function syncPush(fk, raw) {
+  if (!cfgSync.on || !SYNC_RE.test(fk)) return;
+  cfgSync.pend[fk] = raw; clearTimeout(cfgSync.t); cfgSync.t = setTimeout(syncFlush, 1500);
+}
+function syncFlush(keepalive) {
+  clearTimeout(cfgSync.t);
+  const p = cfgSync.pend; cfgSync.pend = {};
+  if (!Object.keys(p).length) return;
+  fetch(BASE + '/live/prefs', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ set: p }), keepalive: !!keepalive })
+    .then((r) => { if (!r.ok) throw new Error(r.status); })
+    .catch(() => { cfgSync.pend = { ...p, ...cfgSync.pend }; cfgSync.t = setTimeout(syncFlush, 10000); });   // 실패하면 10초 뒤 다시
+}
 /* 두 번째 차트(?pane=2)는 종목 · 봉 간격 · RSI/DI · 글자 · 높이를 따로 기억 (key@2), 계좌는 첫 화면이 넘겨 준 것 */
 const P2K = new Set(['lvSym', 'lvTf', 'lvSubs', 'lvFs', 'lvH', 'lvHsub', 'lvAtl', 'lvLay']);
 const P2ACC = window.PANE2 ? new URLSearchParams(location.search).get('acc') : null;
@@ -1378,7 +1396,9 @@ const store = { get(k, d) {
                   } catch { return d; } },
                 set(k, v) {
                   if (window.PANE2 && k === 'acc') return;
-                  try { localStorage.setItem('traderos.' + (window.PANE2 && P2K.has(k) ? k + '@2' : k), JSON.stringify(v)); } catch {} } };
+                  const fk = 'traderos.' + (window.PANE2 && P2K.has(k) ? k + '@2' : k), raw = JSON.stringify(v);
+                  try { localStorage.setItem(fk, raw); } catch {}
+                  syncPush(fk, raw); } };
 
 async function apiRaw(path, opt = {}) {
   const res = await fetch(BASE + path, { ...opt, headers: opt.body ? { 'Content-Type': 'application/json' } : undefined });
@@ -5569,12 +5589,13 @@ async function lvTick(first) {
 // 가격 축을 위아래로 끌어 늘린 것 (자동 맞춤 꺼짐) - 지금 가격 기준 위 · 아래 폭으로 종목 · 봉 간격마다 기억
 function lvViewFlush() {
   clearTimeout(lv.viewT);
+  if (lv.noSave) { lv.viewPend = null; return; }
   const p = lv.viewPend; lv.viewPend = null;
   if (p) store.set(p.k, p.v);
 }
 function lvYKey() { return 'lvY.' + lv.sym + '.' + lv.tf; }
 function lvYSave() {
-  if (!lv.chart || !lv.cand || !lv.cs.length || lv.yLoading) return;
+  if (!lv.chart || !lv.cand || !lv.cs.length || lv.yLoading || lv.noSave) return;
   const k = lv.yKey || lvYKey();
   if (lv.chart.priceScale('right').options().autoScale) { if (store.get(k, null)) store.set(k, null); return; }
   const h = lv.chart.paneSize().height, top = lv.cand.coordinateToPrice(0), bot = lv.cand.coordinateToPrice(h), c = lv.cs[lv.cs.length - 1].close;
@@ -6060,6 +6081,51 @@ function lvSplitApply() {
   if (!f) { f = document.createElement('iframe'); f.id = 'lv2'; f.title = '두 번째 차트'; $('tab-lv').append(f); }
   if (f.dataset.src !== src) { f.dataset.src = src; f.src = src; }
 }
+// ── 💾 브라우저 / ☁️ 서버 저장 ──
+function lvSyncBtn() { const b = $('lvSync'); b.textContent = cfgSync.on ? '☁️ 서버 저장' : '💾 브라우저 저장'; b.classList.toggle('on', cfgSync.on); }
+function lvPrefsApply(r) {                  // 서버 설정을 이 브라우저에 쓰고 차트를 그 설정으로 다시
+  let n = 0;
+  for (const [k, v] of Object.entries(r || {})) {
+    if (!SYNC_RE.test(k) || typeof v !== 'string') continue;
+    try { if (localStorage.getItem(k) !== v) { localStorage.setItem(k, v); n++; } } catch {}
+  }
+  if (!n) return 0;
+  lv.sym = store.get('lvSym', lv.sym); lv.tf = store.get('lvTf', lv.tf); lv.fs = Number(store.get('lvFs', lv.fs));
+  LVH.main = store.get('lvH', null); LVH.sub = store.get('lvHsub', null); lvHApply(); lvLayBtns();
+  $('lvAtl').classList.toggle('on', lvAtlOn()); lvSegs();
+  if (tab === 'lv' && acc) { lv.noSave = true; lv.viewPend = null; clearTimeout(lv.viewT); lv.key = ''; lvEnter(); lv.noSave = false; }
+  return n;
+}
+async function lvPrefsPull() {
+  if (!cfgSync.on) return;
+  try { lvPrefsApply(await api('/live/prefs')); } catch {}
+}
+$('lvSync').onclick = async () => {
+  if (cfgSync.on) {
+    if (!confirm('브라우저 저장으로 바꿀까요?\n\n지금 설정은 이 브라우저에 그대로 남고, 앞으로 바꾸는 건 이 기기에만 저장됩니다.')) return;
+    syncFlush(); cfgSync.on = false;
+    try { localStorage.setItem('traderos.cfgSync', 'browser'); } catch {}
+    lvSyncBtn(); toast('💾 이제 이 브라우저에만 저장합니다.'); return;
+  }
+  if (!confirm('서버 저장으로 바꿀까요?\n\n차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 서버에 저장해서\n서버 저장을 켠 다른 기기(폰 · PC)와 같이 씁니다.')) return;
+  let srv = {};
+  try { srv = await api('/live/prefs') || {}; } catch (e) { return toast('서버에 연결할 수 없습니다: ' + e.message, true); }
+  const has = Object.keys(srv).some((k) => SYNC_RE.test(k));
+  const useSrv = has && confirm('서버에 다른 기기에서 저장한 설정이 있습니다.\n\n확인 = 서버 설정을 가져와 쓰기\n취소 = 이 기기 설정으로 서버를 덮어쓰기');
+  cfgSync.on = true;
+  try { localStorage.setItem('traderos.cfgSync', 'server'); } catch {}
+  lvSyncBtn();
+  if (useSrv) { lvPrefsApply(srv); toast('☁️ 서버 설정을 가져왔습니다.'); return; }
+  const set = {};
+  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (SYNC_RE.test(k)) set[k] = localStorage.getItem(k); }
+  if (has) for (const k of Object.keys(srv)) if (SYNC_RE.test(k) && !(k in set)) set[k] = null;     // 덮어쓰기: 이 기기에 없는 서버 설정은 지움
+  cfgSync.pend = set; syncFlush();
+  toast('☁️ 이 기기 설정을 서버에 올렸습니다. 다른 기기에서도 서버 저장을 켜면 같은 설정을 씁니다.');
+};
+lvSyncBtn();
+lvPrefsPull();
+addEventListener('pagehide', () => { lvViewFlush(); syncFlush(true); });          /* 닫기 직전 위치까지 서버로 */
+document.addEventListener('visibilitychange', () => { if (document.hidden) { lvViewFlush(); syncFlush(true); } });
 $('lvSplitBtn').onclick = () => { store.set('lvSplit', !store.get('lvSplit', false)); lvSplitApply(); };
 // ── 차트 높이 손잡이 (캔들 · RSI/DI) - 끌어서 조절, 두 번 누르면 원래대로 ──
 const LVH = { main: store.get('lvH', null), sub: store.get('lvHsub', null) };

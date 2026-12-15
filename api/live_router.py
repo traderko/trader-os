@@ -140,6 +140,55 @@ async def drawings_save(group: str, body: list):
     return {"saved": len(out)}
 
 
+# ── 실시간 차트 설정 서버 저장 (웹 '☁️ 서버 저장' 일 때) - 종목 · 봉 간격 · 위치 · 박스 켜기 등 traderos.lv* 키 ──
+PREFS_MAX = 1_000_000
+
+
+def _prefs_path() -> str:
+    import os
+    from db.session import DATA_DIR
+    return os.path.join(DATA_DIR, "ui_prefs.json")
+
+
+def _prefs_load() -> dict:
+    import json
+    try:
+        with open(_prefs_path(), encoding="utf-8") as fp:
+            d = json.load(fp)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@router.get("/prefs")
+async def prefs_get():
+    """{브라우저 저장소 키: 값(JSON 글자)} - 모든 기기가 같이 씀"""
+    return _prefs_load()
+
+
+@router.put("/prefs")
+async def prefs_put(body: dict):
+    """{set: {키: 값 글자 | null(지움)}} 를 합쳐 저장. 키는 traderos.lv 로 시작하는 것만"""
+    import json
+    import os
+    d = _prefs_load()
+    for k, v in ((body or {}).get("set") or {}).items():
+        if not isinstance(k, str) or not k.startswith("traderos.lv") or len(k) > 120:
+            continue
+        if v is None:
+            d.pop(k, None)
+        elif isinstance(v, str) and len(v) <= 20000:
+            d[k] = v
+    raw = json.dumps(d, ensure_ascii=False)
+    if len(raw) > PREFS_MAX:
+        raise HTTPException(413, "설정이 너무 많습니다")
+    tmp = _prefs_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
+        fp.write(raw)
+    os.replace(tmp, _prefs_path())
+    return {"saved": len(d)}
+
+
 # ── 장 성격 (services/regime.py) - 웹 포지션 탭 · 실시간 차트 위 ──
 @router.get("/regime")
 async def regime_board(fresh: int = 0):
