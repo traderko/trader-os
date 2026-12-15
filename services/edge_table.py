@@ -1,33 +1,30 @@
-"""더캔이지추격깨 우위표 - 시간봉(1시간 · 2시간)이 마감될 때마다 '지금 매수 쪽이 유리한지 매도 쪽이 유리한지'를 7칸 표로
+"""더캔이지추격깨 우위표 - 시간봉(1시간 · 2시간)이 마감될 때마다 7칸 표로 (트레이딩뷰 '더캔이지추격깨' 스크립트와 같은 판정)
 
-  더  더블비      시가 볼린저(4,4) + 종가 볼린저(20,2)
-  캔  캔들        망치 · 역망치 · 도지 · 꼬리 없는 장대봉 (방금 마감한 봉)
-  이  이평        20이평 우상향/우하향 · 20/120 골든 · 데드크로스
-  지  지지저항    매물대(services/zones.py)에서 지금 가격이 어디 있는지
-  추  추세        고점 · 저점 흐름 + 추세선 + 되돌림 %
-  격  이격도      종가 ÷ 20이평 - 평소보다 너무 벌어졌으면 되돌림 쪽
-  깨  오늘시가    오늘 일봉 시가를 위로 깼나 아래로 깼나
+  더  더블비      종가 볼린저(20,2) + 시가 볼린저(4,4)
+  캔  캔들        망치 · 역망치 · 도지 · 꼬리 없는 장대봉
+  이  이평        20 · 120 정배열/역배열 + 두 이평 기울기 (골든 · 데드크로스는 설명으로)
+  지  지지저항    오늘 시가봉(첫 1시간봉) 위아래 지지 · 저항 + 매물대(services/zones.py) 근접
+  추  추세        피벗 고점 · 저점 흐름 (+ 추세선 · 되돌림 %)
+  격  이격도      DI = 100 × (종가 − 14이평) ÷ 14이평
+  깨  깨          오늘 시가 · 시가봉 위/아래 + 오늘 고가 · 저가 갱신
 
-칸마다 🟢 매수 우위(+1) · 🔴 매도 우위(-1) · ⚪ 중립(0) 으로 세고, 🟢 수 - 🔴 수가 min_diff(기본 2) 이상이면 한쪽 우위, 아니면 '팽팽'.
-※ 칸이 같은 방향을 가리킨다고 이기는 건 아님 - 지금 장을 한눈에 보려는 정리표 (매물대처럼 방향을 알려 주지 않는 칸은 근접 여부만 봄)
+칸마다 +1 매수 · -1 매도 · 0 중립, 합계(-7 ~ +7)가 + 면 매수 · - 면 매도 · 0 이면 중립. |합계| ≥ strong(기본 5) 이면 '강한 우위'
+(트뷰 스크립트의 alertcondition ±5 와 같음). 모두 방금 끝난 봉(트뷰 '직전 확정 봉') 기준.
 
-판단 규칙 (끝난 봉만 · 지지저항과 오늘시가는 지금 가격)
-  더  종가가 시가볼린저(4,4) 상단 위 = 🟢 · 하단 아래 = 🔴 · 밴드 안이면 종가가 20/2 중심선과 시가 4이평 둘 다 위 = 🟢 · 둘 다 아래 = 🔴 · 엇갈리면 ⚪
-  캔  도지(몸통 ≤ 봉 길이 10%) ⚪ 전환 경고
-      꼬리 없는 장대봉(몸통 ≥ 직전 20봉 평균의 1.2배 + 위·아래 꼬리 각 10% 이하) 양봉 🟢 · 음봉 🔴
-      망치(아래꼬리 ≥ 몸통 2배, 위꼬리 ≤ 봉 15%) 직전 5봉이 내려온 뒤 = 🟢 · 올라간 뒤 = 🔴(교수형)
-      역망치(위꼬리 ≥ 몸통 2배, 아래꼬리 ≤ 봉 15%) 내려온 뒤 = 🟢 · 올라간 뒤 = 🔴(유성형)  그 밖은 ⚪
-  이  빠른이평(20) 3봉 기울기와 빠른 vs 느린(120)이평 위치가 같은 방향이면 그쪽 · 엇갈리면 ⚪ (최근 5봉 안에 골든 · 데드크로스가 있으면 그 방향)
-  지  박스 · 거래량 봉우리 · 120이평 안이면 아래 1/3 🟢(지지 쪽) · 위 1/3 🔴(저항 쪽) · 중간 ⚪,
-      밖이면 가장 가까운 지지(아래)가 0.5 ATR 안 🟢 · 저항(위)이 0.5 ATR 안 🔴 · 둘 다 아니면 ⚪
-  추  고점 · 저점이 둘 다 높아지면 상승 · 둘 다 낮아지면 하락 (3봉 고점 · 저점 기준) → 마지막 두 저점(고점)을 이은 추세선을 지키고 있고
-      마지막 파동 되돌림이 61.8% 이하면 그 방향 · 추세선 이탈이나 61.8% 초과는 ⚪ (되돌림 38.2% 이하 얕음 · 61.8% 이하 보통 · 초과 깊음)
-  격  이격도 = 종가 ÷ 이평 × 100. 최근 100봉 이격도 평균에서 σ 가 +disp_z(기본 2.0) 이상이면 과열 🔴 · -disp_z 이하면 침체 🟢 (되돌림 우위)
-  깨  오늘(브로커 날짜 = 일봉) 시가에서 0.1 ATR 넘게 벗어난 쪽 = 지금 가격이 위 🟢 · 아래 🔴 · 시가 부근 ⚪.
-      오늘 처음 깬 방향·시각을 같이 보여 줌 · 3번 넘게 왔다갔다 했으면 ⚪
+판단 규칙 (트뷰 스크립트 그대로 · ※ 는 서버에서 덧붙인 것)
+  더  밴드마다: 종가 > 상단 = +1(돌파 마감) · 고가만 > 상단 = -1(찌르고 꼬리) · 종가 < 하단 = -1 · 저가만 < 하단 = +1 → 두 밴드 합의 부호
+  캔  망치(아래꼬리 ≥ 몸통×2, 위꼬리 ≤ 봉 25%) +1 · 역망치(반대) -1 · 도지(몸통 ≤ 10%) 0 · 꽉찬 봉(몸통 ≥ 70%) 양봉 +1 / 음봉 -1
+  이  부호(정배열 + 20이평 3봉 기울기 + 120이평 3봉 기울기)   ※ 최근 5봉 골든 · 데드크로스 표시
+  지  전 봉 종가 ≥ 시가봉 고가이고 이번 봉이 고가까지 내려왔다 위에서 마감 = +1(상단 지지)
+      전 봉 종가 ≤ 시가봉 저가이고 저가까지 올라왔다 아래에서 마감 = -1(하단 저항)
+      ※ 시가봉 판정이 없으면 매물대 0.5 ATR 안 지지 +1 · 저항 -1 (트뷰엔 없는 보조)
+  추  3봉 피벗: 저점↑ 고점↑ = +1 · 저점↓ 고점↓ = -1   ※ 추세선(마지막 두 저점/고점) 유지 여부 · 마지막 파동 되돌림 % 표시
+  격  DI ≥ +1.0 과매수 · ≤ -1.0 과매도 (역추세: 과매수 -1 / 순추세: +1) · ≥ +0.5 상승추세지속형 +1 · ≤ -0.5 -1
+  깨  부호(시가 위/아래 + 시가봉 위/아래 + 오늘 고가 갱신 - 저가 갱신)
 
-설정 data/settings.json "edge_table": {enabled, groups, tf(1h|2h), ma_fast, ma_slow, disp_n, disp_z, min_diff}  기본 꺼짐
-텔레그램 /우위표 (/edge) - 지금 표 · 켜기 · 끄기 · 주기 1h|2h · 종목 나스닥 골드
+설정 data/settings.json "edge_table": {enabled, groups, tf(1h|2h), ma_type(SMA|EMA), ma_fast, ma_slow, di_len, di_trend, di_ob,
+      di_mode(rev|trend), strong, only_strong}  기본 꺼짐
+텔레그램 /우위표 (/edge) - 지금 표 · 켜기 · 끄기 · 주기 1h|2h · 종목 나스닥 골드 · 강할때만 · 다보내기
 """
 from __future__ import annotations
 
@@ -43,8 +40,9 @@ TFS = {"1h": 3600, "2h": 7200}
 TF_KR = {"1h": "1시간", "2h": "2시간"}
 ROWS = [("더", "더블비"), ("캔", "캔들"), ("이", "이평"), ("지", "지지저항"), ("추", "추세"), ("격", "이격도"), ("깨", "시가")]
 ICON = {1: "🟢", -1: "🔴", 0: "⚪"}
-DEFAULTS = {"enabled": False, "groups": ["nasdaq", "gold"], "tf": "1h", "ma_fast": 20, "ma_slow": 120,
-            "disp_n": 20, "disp_z": 2.0, "min_diff": 2}
+DEFAULTS = {"enabled": False, "groups": ["nasdaq", "gold"], "tf": "1h", "ma_type": "SMA", "ma_fast": 20, "ma_slow": 120,
+            "di_len": 14, "di_trend": 0.5, "di_ob": 1.0, "di_mode": "rev", "strong": 5, "only_strong": False}
+HIST = 8                     # 표 아래 '최근 봉' 줄 (트뷰 패널의 봉 아래 색 네모)
 LOOP_SEC = 60
 FRESH_SEC = 15 * 60          # 마감한 지 이 시간 안일 때만 자동으로 보냄 (서버를 켠 순간 옛 봉을 보내지 않게)
 NEAR_ATR = 0.5               # 지지저항: 이 ATR 안이면 '근접'
@@ -61,14 +59,19 @@ def cfg() -> dict:
     if isinstance(raw.get("groups"), list) and raw["groups"]:
         out["groups"] = [str(g) for g in raw["groups"]][:6]
     out["tf"] = raw.get("tf") if raw.get("tf") in TFS else DEFAULTS["tf"]
-    for k, lo, hi, cast in (("ma_fast", 3, 200, int), ("ma_slow", 10, 400, int), ("disp_n", 5, 200, int),
-                            ("disp_z", 0.5, 6.0, float), ("min_diff", 1, 7, int)):
+    out["ma_type"] = raw.get("ma_type") if raw.get("ma_type") in ("SMA", "EMA") else DEFAULTS["ma_type"]
+    out["di_mode"] = raw.get("di_mode") if raw.get("di_mode") in ("rev", "trend") else DEFAULTS["di_mode"]
+    out["only_strong"] = bool(raw.get("only_strong", DEFAULTS["only_strong"]))
+    for k, lo, hi, cast in (("ma_fast", 3, 200, int), ("ma_slow", 10, 400, int), ("di_len", 2, 100, int),
+                            ("di_trend", 0.05, 10.0, float), ("di_ob", 0.1, 20.0, float), ("strong", 1, 7, int)):
         try:
             out[k] = min(hi, max(lo, cast(raw.get(k, DEFAULTS[k]))))
         except (TypeError, ValueError):
             pass
     if out["ma_fast"] >= out["ma_slow"]:
         out["ma_fast"], out["ma_slow"] = DEFAULTS["ma_fast"], DEFAULTS["ma_slow"]
+    if out["di_trend"] >= out["di_ob"]:
+        out["di_trend"], out["di_ob"] = DEFAULTS["di_trend"], DEFAULTS["di_ob"]
     return out
 
 
@@ -81,8 +84,8 @@ def save_cfg(patch: dict) -> dict:
 
 
 # ══ 계산 (DB · MT5 없이 - 봉 리스트 [{t,o,h,l,c}] 만 받음) ═══════════════
-def _sma(xs: list[float], n: int) -> float | None:
-    return sum(xs[-n:]) / n if len(xs) >= n else None
+def _sgn(x: float) -> int:
+    return 1 if x > 0 else -1 if x < 0 else 0
 
 
 def _bb(xs: list[float], n: int, k: float) -> tuple[float, float, float] | None:
@@ -94,111 +97,128 @@ def _bb(xs: list[float], n: int, k: float) -> tuple[float, float, float] | None:
     return m, m + k * sd, m - k * sd
 
 
+def _ma_series(xs: list[float], n: int, typ: str = "SMA") -> list[float | None]:
+    """이평 값들 (xs 와 같은 길이, 앞쪽 모자란 곳은 None) - EMA 는 첫 n개 평균에서 시작"""
+    out: list[float | None] = [None] * len(xs)
+    if len(xs) < n:
+        return out
+    if typ == "EMA":
+        a = 2 / (n + 1)
+        e = sum(xs[:n]) / n
+        out[n - 1] = e
+        for i in range(n, len(xs)):
+            e = a * xs[i] + (1 - a) * e
+            out[i] = e
+        return out
+    s = sum(xs[:n])
+    out[n - 1] = s / n
+    for i in range(n, len(xs)):
+        s += xs[i] - xs[i - n]
+        out[i] = s / n
+    return out
+
+
 def _f(v: float, big: bool = True) -> str:
     return f"{v:,.0f}" if big and abs(v) >= 1000 else f"{v:,.2f}"
 
 
-def double_bb(cs: list[dict]) -> dict:
-    """더블비 - 시가 볼린저(4,4) + 종가 볼린저(20,2)"""
-    if len(cs) < 20:
-        return {"v": 0, "txt": "봉이 모자라요"}
-    o, c = [x["o"] for x in cs], [x["c"] for x in cs]
-    b4, b20 = _bb(o, 4, 4), _bb(c, 20, 2)
-    p = c[-1]
-    m4, u4, l4 = b4
-    m20, u20, l20 = b20
-    if p > u4:
-        v, a = 1, "종가가 시가볼린저(4,4) 상단 위"
-    elif p < l4:
-        v, a = -1, "종가가 시가볼린저(4,4) 하단 아래"
+# ── ① 더블비 ──────────────────────────────────────────────────────
+def _bb_state(src: list[float], n: int, k: float, x: dict) -> tuple[str, int]:
+    """트뷰 bbState - 돌파 마감 +1 · 찌르고 꼬리 -1 · 이탈 마감 -1 · 하단 찌르고 꼬리 +1, 밴드 폭이 전 봉보다 넓어졌나"""
+    _, up, lo = _bb(src, n, k)
+    _, up0, lo0 = _bb(src[:-1], n, k)
+    if x["c"] > up:
+        s, b = "상단 돌파 마감", 1
+    elif x["h"] > up:
+        s, b = "상단 찌르고 꼬리", -1
+    elif x["c"] < lo:
+        s, b = "하단 이탈 마감", -1
+    elif x["l"] < lo:
+        s, b = "하단 찌르고 꼬리", 1
     else:
-        up, dn = p > m20 and p > m4, p < m20 and p < m4
-        v = 1 if up else -1 if dn else 0
-        a = "시가볼(4,4) 안 · " + ("중심선 둘 다 위" if up else "중심선 둘 다 아래" if dn else "중심선 엇갈림")
-    b = "20/2 상단 위(과열 주의)" if p > u20 else "20/2 하단 아래(과매도 주의)" if p < l20 else ("20/2 중심 위" if p > m20 else "20/2 중심 아래")
-    return {"v": v, "txt": f"{a} · {b}"}
+        s, b = "밴드 안", 0
+    return s + (" · 확장" if up - lo > up0 - lo0 else " · 수축"), b
 
 
+def double_bb(cs: list[dict]) -> dict:
+    """더블비 - 종가 볼린저(20,2) + 시가 볼린저(4,4)"""
+    if len(cs) < 21:
+        return {"v": 0, "txt": "봉이 모자라요"}
+    x = cs[-1]
+    sa, ba = _bb_state([y["c"] for y in cs], 20, 2.0, x)
+    sb, bb = _bb_state([y["o"] for y in cs], 4, 4.0, x)
+    return {"v": _sgn(ba + bb), "txt": f"20/2 {sa} | 4/4 {sb}"}
+
+
+# ── ② 캔들 ────────────────────────────────────────────────────────
 def candle(cs: list[dict]) -> dict:
-    """방금 마감한 봉의 모양"""
-    if len(cs) < 8:
+    """트뷰와 같은 순서: 망치 → 역망치 → 도지 → 꽉찬 봉 (※ 앞 5봉 흐름은 설명만)"""
+    if len(cs) < 7:
         return {"v": 0, "txt": "봉이 모자라요"}
     x = cs[-1]
     o, h, l, c = x["o"], x["h"], x["l"], x["c"]
-    rng = h - l
+    rng, body = h - l, abs(c - o)
+    upw, low = h - max(o, c), min(o, c) - l
+    flow = cs[-2]["c"] - cs[-7]["c"]
+    ctx = " · 하락 뒤" if flow < 0 else " · 상승 뒤" if flow > 0 else ""
     if rng <= 0:
-        return {"v": 0, "txt": "움직임 없는 봉"}
-    body, upw, low = abs(c - o), h - max(o, c), min(o, c) - l
-    prev = cs[-21:-1]
-    avg_body = sum(abs(y["c"] - y["o"]) for y in prev) / len(prev)
-    flow = cs[-2]["c"] - cs[-7]["c"]          # 직전 5봉 흐름
-    down_b, up_b = flow < 0, flow > 0
-    side = "양봉" if c > o else "음봉"
-    if body <= 0.1 * rng:
+        return {"v": 0, "txt": "도지 (움직임 없음)"}
+    if low >= 2 * body and upw <= 0.25 * rng:
+        return {"v": 1, "txt": "망치 (아래꼬리 긺)" + ctx + (" ※ 교수형일 수 있음" if flow > 0 else "")}
+    if upw >= 2 * body and low <= 0.25 * rng:
+        return {"v": -1, "txt": "역망치 (위꼬리 긺)" + ctx + (" ※ 반등 시도일 수 있음" if flow < 0 else "")}
+    if body / rng <= 0.1:
         return {"v": 0, "txt": "도지 (방향 없음 · 전환 경고)"}
-    if body >= 1.2 * avg_body and upw <= 0.1 * rng and low <= 0.1 * rng:
-        return {"v": 1 if c > o else -1, "txt": f"꼬리 없는 장대{side} ({'상승' if c > o else '하락'} 힘)"}
-    if low >= 2 * body and upw <= 0.15 * rng:
-        if down_b:
-            return {"v": 1, "txt": f"망치 ({side} · 하락 뒤 반등 신호)"}
-        if up_b:
-            return {"v": -1, "txt": f"망치 모양 ({side} · 상승 뒤 교수형 · 약세 신호)"}
-        return {"v": 0, "txt": f"망치 모양 ({side} · 앞 흐름 없음)"}
-    if upw >= 2 * body and low <= 0.15 * rng:
-        if down_b:
-            return {"v": 1, "txt": f"역망치 ({side} · 하락 뒤 반등 시도)"}
-        if up_b:
-            return {"v": -1, "txt": f"역망치 모양 ({side} · 상승 뒤 유성형 · 약세 신호)"}
-        return {"v": 0, "txt": f"역망치 모양 ({side} · 앞 흐름 없음)"}
-    return {"v": 0, "txt": f"특징 없는 {side}"}
+    if body / rng >= 0.7:
+        return {"v": 1 if c > o else -1, "txt": f"꼬리 없는 장대{'양봉' if c > o else '음봉'} (몸통 {body / rng:.0%})"}
+    return {"v": 0, "txt": f"{'양봉' if c > o else '음봉'} (보통)"}
 
 
-def ma_view(cs: list[dict], fast: int, slow: int) -> dict:
-    """이평 - 빠른이평 기울기 · 빠른 vs 느린 위치 · 최근 골든/데드크로스"""
+# ── ③ 이평 ────────────────────────────────────────────────────────
+def ma_view(cs: list[dict], fast: int, slow: int, typ: str = "SMA") -> dict:
+    """부호(정배열 + 단기 기울기 + 장기 기울기) - 기울기는 3봉 전과 비교 (※ 최근 5봉 골든 · 데드크로스 표시)"""
     c = [x["c"] for x in cs]
-    if len(c) < slow + 6:
-        return {"v": 0, "txt": f"봉이 모자라요 ({slow}이평은 {slow + 6}봉 필요)"}
-    f_now, f_prev, s_now = _sma(c, fast), _sma(c[:-3], fast), _sma(c, slow)
-    slope = (f_now - f_prev) / f_now
-    s1 = 1 if slope > 0.0001 else -1 if slope < -0.0001 else 0
-    s2 = 1 if f_now > s_now else -1
-    cross = None                                   # 최근 5봉 안 크로스 (몇 봉 전, 방향)
-    for k in range(5):
-        j = len(c) - k
-        d_now = _sma(c[:j], fast) - _sma(c[:j], slow)
-        d_old = _sma(c[:j - 1], fast) - _sma(c[:j - 1], slow)
-        if d_old <= 0 < d_now:
-            cross = (k, 1)
+    if len(c) < slow + 5:
+        return {"v": 0, "txt": f"봉이 모자라요 ({slow}이평은 {slow + 5}봉 필요)"}
+    ms, ml = _ma_series(c, fast, typ), _ma_series(c, slow, typ)
+    align = _sgn(ms[-1] - ml[-1])
+    ss, sl = _sgn(ms[-1] - ms[-4]), _sgn(ml[-1] - ml[-4])
+    word = lambda v: "우상향" if v > 0 else "우하향" if v < 0 else "평평"
+    txt = f"{'정배열' if align > 0 else '역배열' if align < 0 else '겹침'} · {fast} {word(ss)} · {slow} {word(sl)}"
+    for k in range(5):                                # 최근 5봉 안 크로스
+        j = len(c) - 1 - k
+        if ml[j - 1] is None:
             break
-        if d_old >= 0 > d_now:
-            cross = (k, -1)
+        d_now, d_old = ms[j] - ml[j], ms[j - 1] - ml[j - 1]
+        if d_old <= 0 < d_now or d_old >= 0 > d_now:
+            txt += f" · {'골든' if d_now > 0 else '데드'}크로스 {'방금' if k == 0 else f'{k}봉 전'}"
             break
-    v = s1 if s1 == s2 else 0
-    if v == 0 and cross:
-        v = cross[1]
-    txt = (f"{fast}이평 " + ("우상향" if s1 > 0 else "우하향" if s1 < 0 else "횡보")
-           + f" · {fast}{'>' if s2 > 0 else '<'}{slow}")
-    if cross:
-        txt += f" · {'골든' if cross[1] > 0 else '데드'}크로스 {cross[0]}봉 전" if cross[0] else f" · {'골든' if cross[1] > 0 else '데드'}크로스 방금"
-    return {"v": v, "txt": txt}
+    return {"v": _sgn(align + ss + sl), "txt": txt}
 
 
-def sr_view(price: float | None, zones: list[tuple[str, float, float]], atr: float | None) -> dict:
-    """지지저항 - zones: [(이름, lo, hi)] (hi == lo 이면 선)"""
-    if price is None or not atr:
-        return {"v": 0, "txt": "가격 · ATR 을 못 받았어요"}
-    if not zones:
-        return {"v": 0, "txt": "근처에 잡힌 매물대 없음"}
+# ── 오늘 시가 · 시가봉 (④ · ⑦ 같이 씀) ─────────────────────────────
+def day_info(bar: dict, h1: list[dict], bdate) -> dict | None:
+    """bar 가 속한 날(브로커 날짜)의 시가 · 시가봉(첫 1시간봉) 고가 · 저가, bar 전까지의 오늘 고가 · 저가
+    bdate: 봉 시각 → 브로커 날짜"""
+    d = bdate(bar["t"])
+    day = [x for x in h1 if bdate(x["t"]) == d]
+    if not day or day[0]["t"] > bar["t"]:
+        return None
+    first = day[0]
+    pre = [x for x in day if x["t"] < bar["t"]]
+    return {"op": first["o"], "obh": first["h"], "obl": first["l"], "first_t": first["t"],
+            "dh": max(x["h"] for x in pre) if pre else None, "dl": min(x["l"] for x in pre) if pre else None}
+
+
+# ── ④ 지지저항 ────────────────────────────────────────────────────
+def _zone_near(price: float, zones: list[tuple[str, float, float]], atr: float | None) -> tuple[int, str]:
+    """※ 매물대(services/zones.py) 0.5 ATR 안 지지 +1 · 저항 -1"""
+    if not atr or not zones:
+        return 0, ""
     inside = [z for z in zones if z[1] <= price <= z[2] and z[2] > z[1]]
     if inside:
-        n, lo, hi = min(inside, key=lambda z: z[2] - z[1])          # 겹치면 가장 좁은 것
-        pos = (price - lo) / (hi - lo)
-        rng = f"{_f(lo)}~{_f(hi)}"
-        if pos < 1 / 3:
-            return {"v": 1, "txt": f"{n} {rng} 안 · 아래쪽 (지지 쪽)"}
-        if pos > 2 / 3:
-            return {"v": -1, "txt": f"{n} {rng} 안 · 위쪽 (저항 쪽)"}
-        return {"v": 0, "txt": f"{n} {rng} 안 · 가운데"}
+        n, lo, hi = min(inside, key=lambda z: z[2] - z[1])
+        return 0, f"{n} {_f(lo)}~{_f(hi)} 안"
     below = [z for z in zones if z[2] < price]
     above = [z for z in zones if z[1] > price]
     sup = max(below, key=lambda z: z[2]) if below else None
@@ -206,33 +226,56 @@ def sr_view(price: float | None, zones: list[tuple[str, float, float]], atr: flo
     ds = (price - sup[2]) / atr if sup else None
     dr = (res[1] - price) / atr if res else None
     if ds is not None and ds <= NEAR_ATR and (dr is None or ds <= dr):
-        return {"v": 1, "txt": f"{sup[0]} {_f(sup[2])} 바로 위 ({ds:.1f}ATR) · 지지 근접"}
+        return 1, f"{sup[0]} {_f(sup[2])} 지지 근접 ({ds:.1f}ATR)"
     if dr is not None and dr <= NEAR_ATR:
-        return {"v": -1, "txt": f"{res[0]} {_f(res[1])} 바로 아래 ({dr:.1f}ATR) · 저항 근접"}
-    bits = []
-    if sup:
-        bits.append(f"지지 {_f(sup[2])} -{ds:.1f}ATR")
-    if res:
-        bits.append(f"저항 {_f(res[1])} +{dr:.1f}ATR")
-    return {"v": 0, "txt": "매물대에서 떨어짐 · " + " · ".join(bits)}
+        return -1, f"{res[0]} {_f(res[1])} 저항 근접 ({dr:.1f}ATR)"
+    bits = ([f"지지 {_f(sup[2])}"] if sup else []) + ([f"저항 {_f(res[1])}"] if res else [])
+    return 0, " · ".join(bits)
 
 
+def sr_view(cs: list[dict], day: dict | None, zones: list | None = None, atr: float | None = None) -> dict:
+    """트뷰: 시가봉 상단 지지 +1 · 하단 저항 -1 · 안(공방) · 관통 · 미접촉 → 판정이 없으면 ※ 매물대 근접"""
+    if len(cs) < 2:
+        return {"v": 0, "txt": "봉이 모자라요"}
+    x, c1 = cs[-1], cs[-2]["c"]
+    v = 0
+    if day is None:
+        s = "시가봉 대기"
+    else:
+        hi, lo = day["obh"], day["obl"]
+        touch = x["h"] >= lo and x["l"] <= hi
+        if c1 >= hi and x["l"] <= hi and x["c"] > hi:
+            s, v = f"시가봉 상단 {_f(hi)} 지지", 1
+        elif c1 <= lo and x["h"] >= lo and x["c"] < lo:
+            s, v = f"시가봉 하단 {_f(lo)} 저항", -1
+        elif touch and lo <= x["c"] <= hi:
+            s = f"시가봉 {_f(lo)}~{_f(hi)} 안 (공방)"
+        elif touch:
+            s = "시가봉 관통"
+        else:
+            s = "시가봉 위 (미접촉)" if x["c"] > hi else "시가봉 아래 (미접촉)"
+    zv, zt = _zone_near(x["c"], zones or [], atr)
+    if v == 0 and zv:
+        v = zv
+    return {"v": v, "txt": s + (f" | ※ {zt}" if zt else "")}
+
+
+# ── ⑤ 추세 ────────────────────────────────────────────────────────
 def _pivots(cs: list[dict], n: int = 3) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
-    """3봉 고점 · 저점 → (고점들, 저점들) [(인덱스, 가격)]
-    왼쪽 n봉보다 높고(낮고) 오른쪽 n봉보다 같거나 높은(낮은) 봉 - 같은 값이 이어지면 먼저 나온 봉"""
+    """좌우 n봉 피벗 고점 · 저점 [(인덱스, 가격)] - 트뷰 ta.pivothigh/low 처럼 오른쪽 n봉이 지나야 확정
+    (같은 값이 이어지면 가장 오른쪽 봉)"""
     highs, lows = [], []
     for i in range(n, len(cs) - n):
         left, right = cs[i - n:i], cs[i + 1:i + n + 1]
-        if cs[i]["h"] > max(x["h"] for x in left) and cs[i]["h"] >= max(x["h"] for x in right):
+        if cs[i]["h"] >= max(x["h"] for x in left) and cs[i]["h"] > max(x["h"] for x in right):
             highs.append((i, cs[i]["h"]))
-        if cs[i]["l"] < min(x["l"] for x in left) and cs[i]["l"] <= min(x["l"] for x in right):
+        if cs[i]["l"] <= min(x["l"] for x in left) and cs[i]["l"] < min(x["l"] for x in right):
             lows.append((i, cs[i]["l"]))
     return highs, lows
 
 
 def _with_provisional(cs: list[dict], highs: list, lows: list) -> tuple[list, list]:
-    """아직 3봉이 안 지나 확정 안 된 최신 고점 · 저점도 포함 - 마지막 확정 피벗 뒤의 최고점(저점)을 임시 피벗으로
-    (이게 없으면 방금 만든 고점이 빠져서 되돌림을 엉뚱한 파동으로 잼)"""
+    """※ 되돌림 % 용 - 아직 확정 안 된 최신 고점 · 저점도 포함 (마지막 확정 피벗 뒤의 최고점 · 최저점)"""
     allp = sorted([(i, p, "H") for i, p in highs] + [(i, p, "L") for i, p in lows])
     if not allp:
         return highs, lows
@@ -251,106 +294,122 @@ def _with_provisional(cs: list[dict], highs: list, lows: list) -> tuple[list, li
     return highs, lows
 
 
-def trend_view(cs: list[dict]) -> dict:
-    """추세 - 고점 · 저점 흐름 + 추세선 + 마지막 파동 되돌림 %"""
-    cs = cs[-80:]
+def trend_view(cs: list[dict], pv: int = 3) -> dict:
+    """트뷰: 저점↑ 고점↑ +1 · 저점↓ 고점↓ -1 · (수렴 · 확산)  ※ 추세선 유지 · 되돌림 %"""
+    cs = cs[-120:]
     if len(cs) < 20:
         return {"v": 0, "txt": "봉이 모자라요"}
-    highs, lows = _with_provisional(cs, *_pivots(cs))
+    highs, lows = _pivots(cs, pv)
     if len(highs) < 2 or len(lows) < 2:
-        return {"v": 0, "txt": "고점 · 저점이 아직 모자라요"}
+        return {"v": 0, "txt": "피벗 부족"}
+    hh, lh = highs[-1][1] > highs[-2][1], highs[-1][1] < highs[-2][1]
+    hl, ll = lows[-1][1] > lows[-2][1], lows[-1][1] < lows[-2][1]
+    v = 1 if hl and hh else -1 if ll and lh else 0
+    txt = (("저점↑" if hl else "저점↓" if ll else "저점=") + " " + ("고점↑" if hh else "고점↓" if lh else "고점=")
+           + (" (수렴)" if hl and lh else " (확산)" if hh and ll else ""))
     n, p = len(cs) - 1, cs[-1]["c"]
-    hh, hl = highs[-1][1] > highs[-2][1], lows[-1][1] > lows[-2][1]
-    lh, ll = highs[-1][1] < highs[-2][1], lows[-1][1] < lows[-2][1]
-    d = 1 if hh and hl else -1 if lh and ll else 0
-    # 되돌림: 마지막 파동 (더 나중 피벗이 끝, 반대 종류의 마지막 피벗이 시작)
-    (hi_i, hi_p), (lo_i, lo_p) = highs[-1], lows[-1]
-    retr = None
-    if hi_i > lo_i and hi_p > lo_p:
-        retr = (hi_p - p) / (hi_p - lo_p) * 100        # 오른 파동 → 얼마나 내려왔나
-    elif lo_i > hi_i and hi_p > lo_p:
-        retr = (p - lo_p) / (hi_p - lo_p) * 100        # 내린 파동 → 얼마나 올라왔나
-    rtxt = ""
-    if retr is not None:
-        r = max(retr, 0.0)
-        rtxt = (" · 되돌림 100% 넘음 (시작점까지 되돌림)" if r > 100
-                else f" · 되돌림 {r:.0f}% ({'얕음' if r <= 38.2 else '보통' if r <= 61.8 else '깊음'})")
-    if d == 0:
-        return {"v": 0, "txt": "고점 · 저점이 엇갈림 (추세 불명확)" + rtxt}
-    pts = lows if d == 1 else highs
-    (i1, p1), (i2, p2) = pts[-2], pts[-1]
-    line = p2 + (p2 - p1) / (i2 - i1) * (n - i2)
-    broke = p < line if d == 1 else p > line
-    name = "상승" if d == 1 else "하락"
-    if broke or (retr is not None and retr > 100):
-        return {"v": 0, "txt": f"{name} 흐름이었지만 추세선 {_f(line)} 이탈" + rtxt}
-    if retr is not None and retr > 61.8:
-        return {"v": 0, "txt": f"{name} 흐름 · 추세선 {_f(line)} 유지" + rtxt + " → 추세 의심"}
-    return {"v": d, "txt": f"{name} 추세 · 추세선 {_f(line)} {'위' if d == 1 else '아래'} 유지" + rtxt}
+    extra = []
+    if v:                                           # ※ 추세선: 마지막 두 저점(상승) · 고점(하락)을 이은 선
+        (i1, p1), (i2, p2) = (lows if v > 0 else highs)[-2:]
+        line = p2 + (p2 - p1) / (i2 - i1) * (n - i2)
+        broke = p < line if v > 0 else p > line
+        extra.append(f"추세선 {_f(line)} {'이탈 ⚠' if broke else '유지'}")
+    ph, pl = _with_provisional(cs, highs, lows)     # ※ 되돌림: 마지막 파동
+    (hi_i, hi_p), (lo_i, lo_p) = ph[-1], pl[-1]
+    if hi_p > lo_p:
+        r = (hi_p - p) / (hi_p - lo_p) * 100 if hi_i > lo_i else (p - lo_p) / (hi_p - lo_p) * 100
+        r = max(r, 0.0)
+        extra.append(f"{'상승' if hi_i > lo_i else '하락'} 파동 되돌림 "
+                     + ("100% 넘음" if r > 100 else f"{r:.0f}% ({'얕음' if r <= 38.2 else '보통' if r <= 61.8 else '깊음'})"))
+    return {"v": v, "txt": txt + (" | ※ " + " · ".join(extra) if extra else "")}
 
 
-def disp_view(cs: list[dict], n: int, z_thr: float) -> dict:
-    """이격도 - 종가 ÷ n이평 × 100 을 최근 100봉 평균에 견줌 (벌어졌으면 되돌림 쪽)"""
+# ── ⑥ 이격도 ──────────────────────────────────────────────────────
+def di_view(cs: list[dict], n: int = 14, trend: float = 0.5, ob: float = 1.0, mode: str = "rev") -> dict:
+    """트뷰 Perfect RSI + DI 와 같은 DI = 100 × (종가 − n이평) ÷ n이평"""
     c = [x["c"] for x in cs]
-    if len(c) < n + 30:
+    if len(c) < n:
         return {"v": 0, "txt": "봉이 모자라요"}
-    ds = []
-    for j in range(max(n, len(c) - 100), len(c) + 1):
-        ds.append(c[j - 1] / _sma(c[:j], n) * 100)
-    now, hist = ds[-1], ds[:-1]
-    sd = statistics.pstdev(hist) if len(hist) > 5 else 0
-    z = (now - statistics.fmean(hist)) / sd if sd > 0 else 0.0
-    if z >= z_thr:
-        return {"v": -1, "txt": f"{now:.2f}% (평소보다 {z:+.1f}σ) 과열 → 되돌림 쪽"}
-    if z <= -z_thr:
-        return {"v": 1, "txt": f"{now:.2f}% (평소보다 {z:+.1f}σ) 침체 → 반등 쪽"}
-    return {"v": 0, "txt": f"{now:.2f}% (평소보다 {z:+.1f}σ) 보통"}
+    m = sum(c[-n:]) / n
+    di = 100 * (c[-1] - m) / m
+    sign = -1 if mode == "rev" else 1
+    if di >= ob:
+        v, z = sign, "과매수" + (" → 되돌림 쪽" if mode == "rev" else " → 힘 강함")
+    elif di <= -ob:
+        v, z = -sign, "과매도" + (" → 반등 쪽" if mode == "rev" else " → 힘 약함")
+    elif di >= trend:
+        v, z = 1, "상승추세지속형"
+    elif di <= -trend:
+        v, z = -1, "하락추세지속형"
+    else:
+        v, z = 0, "중심 부근"
+    return {"v": v, "txt": f"DI {di:+.2f} · {z}"}
 
 
-def open_view(price: float | None, day: list[dict], atr: float | None, hm=None) -> dict:
-    """오늘 시가 - day: 오늘(브로커 날짜) 끝난 1시간봉 · 첫 봉의 시가가 오늘 시가"""
-    if not day or price is None:
-        return {"v": 0, "txt": "오늘 첫 봉이 아직 안 끝났어요"}
-    op = day[0]["o"]
-    buf = OPEN_BUF * (atr or 0)
-    side = lambda x: 1 if x > op + buf else -1 if x < op - buf else 0
-    first, seq = None, []
-    for x in day:                                   # 처음 깬 방향 · 시각, 위아래로 몇 번 넘나들었나
-        s = side(x["c"])
-        if s != 0:
-            if first is None:
-                first = (s, x["t"])
-            if not seq or seq[-1] != s:
-                seq.append(s)
-    cur = side(price)
-    if cur != 0 and (not seq or seq[-1] != cur):
-        seq.append(cur)
-    cross = max(0, len(seq) - 1)
-    ftxt = "아직 안 깸" if first is None else f"{(hm(first[1]) + '봉 ') if hm else ''}{'위로' if first[0] > 0 else '아래로'} 처음 깸"
-    where = "위" if cur > 0 else "아래" if cur < 0 else "부근"
-    base = f"오늘시가 {_f(op)} {where} ({price - op:+,.1f}) · {ftxt}"
-    if cross >= 3:
-        return {"v": 0, "txt": base + f" · 위아래 {cross}번 왔다갔다"}
-    return {"v": cur, "txt": base + (f" · 위아래 {cross}번 넘나듦" if cross else "")}
+# ── ⑦ 깨 ──────────────────────────────────────────────────────────
+def break_view(cs: list[dict], day: dict | None, hm=None) -> dict:
+    """트뷰: 부호(오늘 시가 위/아래 + 시가봉 위/아래 + 고가 갱신 - 저가 갱신)"""
+    if day is None or len(cs) < 2:
+        return {"v": 0, "txt": "오늘 시가봉이 아직 없어요"}
+    x, c1 = cs[-1], cs[-2]["c"]
+    c, op, hi, lo = x["c"], day["op"], day["obh"], day["obl"]
+    o_side = _sgn(c - op)
+    if c > op >= c1:
+        ot = "시가 상향돌파"
+    elif c < op <= c1:
+        ot = "시가 하향이탈"
+    else:
+        ot = "시가 위" if o_side > 0 else "시가 아래" if o_side < 0 else "시가"
+    b_side = 1 if c > hi else -1 if c < lo else 0
+    if c > hi >= c1:
+        bt = "시가봉 상단돌파"
+    elif c < lo <= c1:
+        bt = "시가봉 하단이탈"
+    else:
+        bt = "시가봉 위" if b_side > 0 else "시가봉 아래" if b_side < 0 else "시가봉 안"
+    up = day["dh"] is not None and x["h"] > day["dh"]
+    dn = day["dl"] is not None and x["l"] < day["dl"]
+    txt = f"{ot} ({_f(op)}, {c - op:+,.1f}) · {bt}" + (" · 고가갱신" if up else "") + (" · 저가갱신" if dn else "")
+    return {"v": _sgn(o_side + b_side + (1 if up else 0) - (1 if dn else 0)), "txt": txt}
 
 
-def verdict(votes: list[int], min_diff: int) -> tuple[str, int, int, int]:
-    up, dn = sum(1 for v in votes if v > 0), sum(1 for v in votes if v < 0)
-    neu = len(votes) - up - dn
-    d = up - dn
-    word = "🟢 매수 우위" if d >= min_diff else "🔴 매도 우위" if d <= -min_diff else "⚪ 팽팽 (관망)"
-    return word, up, dn, neu
+# ── 합치기 ────────────────────────────────────────────────────────
+def evaluate(cs: list[dict], h1: list[dict], bdate, c: dict, zones: list | None = None, zatr: float | None = None,
+             hm=None) -> list[tuple[str, str, dict]]:
+    """cs 의 마지막 봉(끝난 봉) 기준 7칸"""
+    day = day_info(cs[-1], h1, bdate)
+    return [("더", "더블비", double_bb(cs)), ("캔", "캔들", candle(cs)),
+            ("이", "이평", ma_view(cs, c["ma_fast"], c["ma_slow"], c["ma_type"])),
+            ("지", "지지저항", sr_view(cs, day, zones, zatr)), ("추", "추세", trend_view(cs)),
+            ("격", "이격도", di_view(cs, c["di_len"], c["di_trend"], c["di_ob"], c["di_mode"])),
+            ("깨", "깨", break_view(cs, day, hm))]
 
 
-def render(label: str, tf: str, closed_at: str, price: float | None, rows: list[tuple[str, str, dict]], min_diff: int) -> str:
-    """텔레그램 HTML"""
-    word, up, dn, neu = verdict([r[2]["v"] for r in rows], min_diff)
+def score_of(rows: list) -> int:
+    return sum(r[2]["v"] for r in rows)
+
+
+def verdict(score: int, strong: int = 5) -> str:
+    w = "🟢 매수" if score > 0 else "🔴 매도" if score < 0 else "⚪ 중립"
+    return w + (" · 강한 우위 ⭐" if abs(score) >= strong else "")
+
+
+def render(label: str, tf: str, closed_at: str, price: float | None, rows: list[tuple[str, str, dict]],
+           hist: list[tuple[str, list[int]]] | None = None, strong: int = 5) -> str:
+    """텔레그램 HTML - 7칸 + 합계, 아래에 최근 봉 색 줄 (트뷰 패널처럼)"""
+    sc = score_of(rows)
     lines = [f"📊 <b>더캔이지추격깨</b> · {html.escape(label)} · {TF_KR[tf]}봉 ({closed_at} 마감)"
              + (f"\n지금 {_f(price)}" if price is not None else ""), ""]
     for k, name, r in rows:
         lines.append(f"{ICON[r['v']]} <b>{k}</b> {name} · {html.escape(r['txt'])}")
-    lines += ["", f"🟢 {up} : 🔴 {dn} : ⚪ {neu}  →  <b>{word}</b>",
-              f"<i>🟢 − 🔴 이 {min_diff} 이상이면 한쪽 우위 · 정리표일 뿐 진입 신호는 아니에요</i>"]
+    lines += ["", f"합계 <b>{sc:+d} / 7</b>  →  <b>{verdict(sc, strong)}</b>"]
+    if hist:
+        lines += ["", f"<b>최근 {len(hist)}봉</b> (왼쪽 오래된 봉 → 오른쪽 방금)"]
+        for i, (k, name, _) in enumerate(rows):
+            lines.append(f"{k} " + "".join(ICON[h[1][i]] for h in hist))
+        lines.append("합계 " + " ".join(f"{sum(h[1]):+d}" for h in hist))
+        lines.append(f"<i>{hist[0][0]} ~ {hist[-1][0]} 마감</i>")
+    lines.append(f"<i>정리표일 뿐 진입 신호는 아니에요 · ±{strong} 이상이면 강한 우위</i>")
     return "\n".join(lines)
 
 
@@ -384,52 +443,48 @@ async def latest_closed(aid: int, group: str, tf: str, now: datetime | None = No
 
 
 async def build(aid: int, group: str, tf: str | None = None, now: datetime | None = None) -> dict:
-    """{text, rows, label, ...} - 마감한 봉 기준 우위표"""
+    """{text, rows, score, ...} - 방금 마감한 봉 기준 우위표 + 최근 HIST 봉 색 줄"""
     from services import grid, zones
     c = cfg()
     tf = tf or c["tf"]
     now = now or datetime.now(KST)
     sec = TFS[tf]
-    span = timedelta(days=24 if tf == "1h" else 45)
+    span = timedelta(days=30 if tf == "1h" else 55)
     cs = _clean(await grid._candles(aid, group, "mt5", tf, now - span, now), sec, now)
     if len(cs) < 25:
         raise ValueError("봉이 모자라요 (MT5 연결 · 과거 봉을 확인하세요)")
-    h1 = _clean(await grid._candles(aid, group, "mt5", "1h", now - timedelta(days=4), now), 3600, now) if tf != "1h" else cs
-    today = _broker_date(h1[-1]["t"], now) if h1 else None
-    day = [x for x in h1 if _broker_date(x["t"], now) == today] if today else []
+    h1 = _clean(await grid._candles(aid, group, "mt5", "1h", now - timedelta(days=5), now), 3600, now) if tf != "1h" else cs
+    bdate = lambda t: _broker_date(t, now)
 
     price = None
     try:
         price, _ = await zones._price(aid, group, now)
     except Exception:
         pass
-    if price is None:
-        price = cs[-1]["c"]
 
-    zr, zerr = None, None                                       # 매물대 (1시간 박스 · 거래량 봉우리 · 120이평)
+    zl, zatr = [], None                                         # ※ 매물대 (1시간 박스 · 거래량 봉우리 · 120이평)
     try:
         zr = await asyncio.wait_for(zones.compute(aid, group, now), 40)
-    except Exception as e:
-        zerr = f"{getattr(e, 'detail', e)}"[:80]
-    atr = (zr or {}).get("atr") or _atr(cs)
-
-    if zr:
-        zl = list(zones._entry_zones(zr))
-        zl += [("거래량 봉우리", z["lo"], z["hi"]) for z in zr.get("zones") or []]
+        zl = list(zones._entry_zones(zr)) + [("거래량 봉우리", z["lo"], z["hi"]) for z in zr.get("zones") or []]
         if zr.get("ma"):
             zl.append(("1시간 120이평", zr["ma"], zr["ma"]))
-        sr = sr_view(price, [z for z in zl if z[2] >= z[1]], zr.get("atr"))
-    else:
-        sr = {"v": 0, "txt": f"매물대를 못 받았어요 ({zerr})"}
+        zl = [z for z in zl if z[2] >= z[1]]
+        zatr = zr.get("atr")
+    except Exception as e:
+        print(f"[edge_table] 매물대 못 받음 (시가봉만 봄): {getattr(e, 'detail', e)}")
 
-    rows = [("더", "더블비", double_bb(cs)), ("캔", "캔들", candle(cs)),
-            ("이", "이평", ma_view(cs, c["ma_fast"], c["ma_slow"])), ("지", "지지저항", sr),
-            ("추", "추세", trend_view(cs)), ("격", "이격도", disp_view(cs, c["disp_n"], c["disp_z"])),
-            ("깨", "시가", open_view(price, day, _atr(h1) if h1 else atr, _hm))]
+    rows = evaluate(cs, h1, bdate, c, zl, zatr, _hm)
+    hist = []                                                   # 최근 봉마다 같은 판정 (매물대는 지금 것으로)
+    for j in range(HIST - 1, -1, -1):
+        sub = cs[:len(cs) - j]
+        if len(sub) < 25:
+            continue
+        rw = rows if j == 0 else evaluate(sub, h1, bdate, c, zl, zatr, _hm)
+        hist.append((_hm(sub[-1]["t"] + sec), [r[2]["v"] for r in rw]))
     label = zones._label(group)
-    closed_at = _hm(cs[-1]["t"] + sec)
-    return {"text": render(label, tf, closed_at, price, rows, c["min_diff"]), "rows": rows, "label": label,
-            "tf": tf, "closed_t": cs[-1]["t"], "price": price, "verdict": verdict([r[2]["v"] for r in rows], c["min_diff"])[0]}
+    sc = score_of(rows)
+    return {"text": render(label, tf, _hm(cs[-1]["t"] + sec), price, rows, hist, c["strong"]), "rows": rows,
+            "label": label, "tf": tf, "closed_t": cs[-1]["t"], "price": price, "score": sc, "verdict": verdict(sc, c["strong"])}
 
 
 def _atr(cs: list[dict], n: int = 14) -> float | None:
@@ -475,6 +530,9 @@ async def check_once() -> None:
             if not fresh:                       # 서버를 켰을 때 이미 지난 봉이면 보내지 않고 기억만
                 continue
             r = await asyncio.wait_for(build(aid, g, c["tf"], now), 60)
+            if c["only_strong"] and abs(r["score"]) < c["strong"]:     # 강할 때만 (트뷰 alertcondition ±5 처럼)
+                print(f"[edge_table] {g} {c['tf']} 합계 {r['score']:+d} - 약해서 안 보냄")
+                continue
             await asyncio.to_thread(_tg, r["text"])
             print(f"[edge_table] {g} {c['tf']} {r['verdict']}" + (" (첫 확인)" if first_seen else ""))
         except Exception as e:
@@ -493,7 +551,8 @@ async def loop() -> None:
 
 # ══ 텔레그램 /우위표 ═════════════════════════════════════════════════
 HELP = ("<i>/우위표 - 지금 표 (설정한 종목)\n/우위표 골드 2h - 그 종목 · 시간봉으로 한 번\n"
-        "/우위표 켜기 · 끄기 - 봉이 마감할 때마다 자동으로\n/우위표 주기 1h | 2h\n/우위표 종목 나스닥 골드</i>")
+        "/우위표 켜기 · 끄기 - 봉이 마감할 때마다 자동으로\n/우위표 주기 1h | 2h\n/우위표 종목 나스닥 골드\n"
+        "/우위표 강할때만 · 다보내기 - 합계 ±5 이상일 때만 자동으로 보낼지</i>")
 
 
 def _gkey(word: str) -> str | None:
@@ -527,6 +586,12 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
             head = f"✅ {TF_KR[t]}봉이 마감할 때마다 · 표도 {TF_KR[t]}봉 기준으로 만듭니다\n"
         else:
             head = "주기는 1h 또는 2h 로 적어 주세요\n"
+    elif w and w[0] in ("강할때만", "strong"):
+        save_cfg({"only_strong": True})
+        head = f"✅ 합계가 ±{cfg()['strong']} 이상일 때만 자동으로 보냅니다\n"
+    elif w and w[0] in ("다보내기", "all"):
+        save_cfg({"only_strong": False})
+        head = "✅ 봉이 마감할 때마다 다 보냅니다\n"
     elif w and w[0] in ("종목", "groups"):
         gs = [g for g in (_gkey(x) for x in w[1:]) if g]
         if gs:
@@ -542,8 +607,8 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
                 tf = _tf_word(x)
     c = cfg()
     status = (f"⏰ 자동 발송 <b>{'켜짐' if c['enabled'] else '꺼짐'}</b> · {TF_KR[c['tf']]}봉 마감마다 · "
-              f"{', '.join(c['groups'])}")
-    if w and w[0] in ("켜기", "on", "끄기", "off", "주기", "시간봉", "tf", "종목", "groups"):
+              f"{', '.join(c['groups'])}" + (f" · 합계 ±{c['strong']} 이상일 때만" if c["only_strong"] else ""))
+    if w and w[0] in ("켜기", "on", "끄기", "off", "주기", "시간봉", "tf", "종목", "groups", "강할때만", "strong", "다보내기", "all"):
         await live._send(client, token, cid, head + status + "\n\n" + HELP)
         return
     aid = await _aid()
