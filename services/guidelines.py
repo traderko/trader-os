@@ -10,6 +10,8 @@
 #     overtrade    최근 M분 동안 진입(위 기준으로 묶은 것)이 N번 이상
 #     same_price   최근 M분 동안 같은 종목·방향으로 비슷한 가격(±P%)에 따로 진입한 게 N번째 (뇌동매매 경고)
 #     size_jump    이번 진입(묶은 것 합산)이 평소 진입 크기(최근 N번의 중앙값)의 K배 이상
+#     loss_aversion 손실회피 체크 - '잃기 싫어서·잃은 걸 메우려고' 들어간 진입의 행동 신호(물타기·손실 직후·평가손실 보유·오늘 마이너스·연속 손실·비중 키움)를
+#                  점수로 매겨 min_score 이상이면 (services/guidelines.py loss_aversion_signals)
 #     margin_use   진입하자마자 증거금 사용률이 단계를 넘었으면 '비중 경고'로 바로 (주기 확인보다 먼저, 이번 진입 크기와 같이)
 #     asia_counter 아시아장 시간에 진입 - 정한 요일(기본 목·금) 또는 고영향 지표가 있는 날
 #     first_entry  그날(06:00 기준) 첫 진입 - 지침 목록에서 무작위 몇 개
@@ -83,6 +85,12 @@ RULES = [
                 {"k": "pct", "label": "% 안 (가격 차이)", "type": "float"}]},
     {"key": "size_jump", "label": "비중 급증", "desc": "이번 진입이 평소 진입 크기(최근 진입들의 중앙값)보다 크게 들어가면 · 나눠 들어간 건 위 '나눠 진입 묶기' 기준으로 합산",
      "params": [{"k": "ratio", "label": "배 이상", "type": "float"}, {"k": "lookback", "label": "최근 진입 수로 평소 크기 계산", "type": "int"}]},
+    {"key": "loss_aversion", "label": "손실회피 체크",
+     "desc": "진입한 순간 '잃기 싫은 상태'의 행동 신호를 점수로 셈 - 물타기(2점) · 평가손실 중인 포지션 보유 · 손실 청산 직후 · 그 방향 그대로 재진입 · 오늘 실현손익 마이너스 · 연속 손실 · 손실 뒤 비중 키움(각 1점). 점수가 기준 이상이면 어떤 신호인지 같이 알림",
+     "params": [{"k": "min_score", "label": "점 이상이면 알림", "type": "int"},
+                {"k": "minutes", "label": "분 안 재진입이면 '손실 직후'", "type": "int"},
+                {"k": "streak", "label": "연속 손실 N번부터", "type": "int"},
+                {"k": "ratio", "label": "배 이상 키우면 '비중 키움' (평소 진입 크기 대비)", "type": "float"}]},
     {"key": "asia_counter", "label": "아시아장 역매매", "desc": "아시아장 집중 구간 시간에 진입하면 - 정한 요일 또는 고영향 지표가 있는 날",
      "params": [{"k": "weekdays", "label": "요일", "type": "weekdays"}, {"k": "event_days", "label": "지표 발표일 포함", "type": "bool"}]},
     {"key": "no_sl", "label": "손절 미설정", "desc": "진입하고 정한 시간이 지나도 손절(SL)이 없으면 · 포지션마다 한 번, 여러 개면 한 메시지로 모아서",
@@ -200,27 +208,106 @@ def _cooldown_ok(key: tuple, cd: float | None = None) -> bool:
     return True
 
 
-def send(text: str, context: str = "", title: str = "📌 트레이딩 지침", rule_key: str | None = None) -> None:
+def send(text: str, context: str = "", title: str = "📌 트레이딩 지침", rule_key: str | None = None, buttons: list | None = None) -> None:
     body = text.strip() + (f"\n\n{context.strip()}" if context.strip() else "")
     try:
         import json as _json
         from services.fcm_service import get_fcm_service
         # rule: 알림 중요도(services/alert_level.py)가 규칙마다 다르게 꾸미도록 (guide:margin_use 등)
-        get_fcm_service().send(title, body, _json.dumps({"type": "guideline", **({"rule": rule_key} if rule_key else {})}))
+        get_fcm_service().send(title, body, _json.dumps({"type": "guideline", **({"rule": rule_key} if rule_key else {})}), buttons=buttons)
     except Exception as e:
         print(f"[guideline] 보내기 실패: {e}")
 
 
 def fire(key: str, account_id: int, detail: str, context: str, text: str | None = None,
-         cooldown_sec: float | None = None, title: str | None = None) -> bool:
+         cooldown_sec: float | None = None, title: str | None = None, buttons: list | None = None) -> bool:
     r = rule(key)
     if not r:
         return False
     if not _cooldown_ok((key, account_id, detail), cooldown_sec):
         return False
-    send(text if text is not None else r.get("text") or "", context, rule_key=key, **({"title": title} if title else {}))
+    send(text if text is not None else r.get("text") or "", context, rule_key=key, buttons=buttons, **({"title": title} if title else {}))
     print(f"[guideline] {key} 계좌{account_id} {detail}")
     return True
+
+
+# ── 손실회피 체크 ───────────────────────────────────────────────────
+def close_groups(rows, gap: int | None = None) -> list[dict]:
+    """(청산 시각, 종목, 방향, 랏, 손익[수수료 포함]) 들 → 같은 종목·방향 청산이 직전 청산에서 gap 초 안이면 한 번의 청산으로 묶어 시각 순으로\n    [{t: 마지막 청산 시각, sym, pos, vol, net}]  (0.5랏씩 나눠 청산돼도 손실 1번으로 셈)"""
+    gap = entry_gap() if gap is None else gap
+    open_g: dict[tuple, dict] = {}
+    out: list[dict] = []
+    for t, sym, pos, vol, net in sorted(rows, key=lambda x: x[0]):
+        k = (sym, pos)
+        g = open_g.get(k)
+        if g is not None and (t - g["t"]).total_seconds() <= gap:
+            g["t"] = t
+            g["vol"] += vol or 0
+            g["net"] += net or 0
+        else:
+            g = {"t": t, "sym": sym, "pos": pos, "vol": vol or 0, "net": net or 0}
+            open_g[k] = g
+            out.append(g)
+    return sorted(out, key=lambda x: x["t"])
+
+
+def loss_aversion_signals(r: dict, this, closes: list[dict], day_pnl: float, held: list[dict], usual: float | None) -> list[tuple[int, str]]:
+    """이번 진입이 '잃기 싫어서·잃은 걸 메우려고' 들어간 것인지 행동 신호로 판단 → [(점수, 설명)]  (DB·MT5 없이 계산 - 테스트하기 쉽게 분리)
+
+    this   : 이번 진입 묶음 [처음 시각, 마지막 시각, 종목, 방향, 합계 랏, 체결 수, 평균 가격]
+    closes : close_groups() 결과 (이번 진입 전에 끝난 청산들, 시각 순)
+    day_pnl: 오늘(06:00 기준) 실현손익
+    held   : 이번 진입을 뺀 보유 포지션 [{symbol, side(BUY/SELL), volume, price_open, net(평가손익+스왑)}]
+    usual  : 이 종목 평소 진입 크기(중앙값) - 없으면 None
+    """
+    sig: list[tuple[int, str]] = []
+    sym, side, vol, px = this[2], this[3], this[4], this[6]
+
+    # 1) 물타기 (2점): 같은 종목·방향으로 이미 지고 있는 포지션이 있는데, 그보다 불리한 가격에 더 진입
+    same = [p for p in held if p["symbol"] == sym and p["side"] == side]
+    if same and px:
+        tv = sum(p["volume"] for p in same)
+        avg = sum(p["price_open"] * p["volume"] for p in same) / tv if tv > 0 else 0
+        loss = sum(p["net"] for p in same)
+        worse = avg and ((px < avg) if side == "BUY" else (px > avg))
+        if loss < 0 and worse:
+            sig.append((2, f"물타기 - 이미 {loss:+,.2f} 지고 있는 {sym} {side} 에 더 불리한 가격({px:,.2f} ← 평균 {avg:,.2f})으로 추가 진입"))
+
+    # 2) 평가손실 중인 포지션을 들고 있는 채로 새 진입 (손실을 안 보려고 다른 곳에서 메우려는 진입)
+    floating = sum(p["net"] for p in held if p["net"] < 0)
+    if floating < 0:
+        n = sum(1 for p in held if p["net"] < 0)
+        sig.append((1, f"평가손실 중인 포지션 {n}개({floating:+,.2f})를 들고 있는 채로 진입"))
+
+    # 3) 손실 청산 직후 재진입 / 4) 그 방향 그대로 재진입
+    after_loss = False
+    last = closes[-1] if closes else None
+    if last and last["net"] < 0:
+        mins = max(0.0, (this[0] - last["t"]).total_seconds() / 60)
+        if mins <= r.get("minutes", 30):
+            after_loss = True
+            sig.append((1, f"{last['sym']} {last['net']:+,.2f} 손실 청산 {max(1, round(mins))}분 만에 진입"))
+            if last["sym"] == sym and last["pos"] == side:
+                sig.append((1, "손실 본 그 방향 그대로 재진입 (본전 생각)"))
+
+    # 5) 오늘 실현손익이 마이너스
+    if day_pnl < 0:
+        sig.append((1, f"오늘 실현손익 {day_pnl:+,.2f}"))
+
+    # 6) 연속 손실
+    streak = 0
+    for c in reversed(closes):
+        if c["net"] < 0:
+            streak += 1
+        else:
+            break
+    if streak >= r.get("streak", 3):
+        sig.append((1, f"최근 {streak}번 연속 손실 청산"))
+
+    # 7) 손실 뒤에 비중을 키움
+    if (after_loss or day_pnl < 0) and usual and usual > 0 and vol >= usual * r.get("ratio", 1.5):
+        sig.append((1, f"손실 뒤 비중 키움 - 평소 {usual:g}lot → 이번 {vol:g}lot ({vol / usual:.1f}배)"))
+    return sig
 
 
 # ── 진입 체결 ──────────────────────────────────────────────────────
@@ -294,6 +381,56 @@ async def _on_open(account_id, account_number, symbol, side, volume, now):
                 fire("size_jump", account_id, symbol,
                      f"{acc} · {symbol} 평소 {usual:g}lot → 이번 {cur:g}lot ({cur / usual:.1f}배"
                      + (f" · {this[5]}번 나눠 진입)" if this[5] > 1 else ")"))
+
+        # loss_aversion: 잃기 싫어서·잃은 걸 메우려고 들어간 진입인지 (행동 신호 점수)
+        r = rule("loss_aversion")
+        if r and this:
+            from db.models.trade import Trade as T
+            from services.loss_limit import day_start
+            try:
+                crows = (await db.execute(
+                    select(T.close_time, T.symbol, T.position, T.volume, T.profit, T.commission).where(
+                        T.account_id == account_id, T.close_time != None, T.close_time <= this[1],
+                        T.close_time > now - timedelta(days=3)).order_by(T.close_time))).all()
+                closes = close_groups([(c[0], c[1], c[2], c[3], (c[4] or 0) + (c[5] or 0)) for c in crows])
+                d0 = day_start(now)
+                day_pnl = sum((c[4] or 0) + (c[5] or 0) for c in crows if c[0] >= d0)
+                usual = statistics.median([g[4] for g in mine[:-1]][-int(r.get("lookback", 20) or 20):]) if len(mine) >= 5 else None
+                held = []
+                try:                      # 지금 들고 있는 포지션 (이번 진입으로 생긴 것은 뺌)
+                    from services.worker_client import worker_get
+                    t0 = this[0].timestamp() - 5
+                    for p in await asyncio.wait_for(worker_get(account_id, "/positions-all"), timeout=5):
+                        ps = "BUY" if p.get("type") == 0 else "SELL"
+                        if p["symbol"] == symbol and ps == side and _opened_at(p, time.time()) >= t0:
+                            continue
+                        held.append({"symbol": p["symbol"], "side": ps, "volume": float(p.get("volume") or 0),
+                                     "price_open": float(p.get("price_open") or 0),
+                                     "net": float(p.get("profit") or 0) + float(p.get("swap") or 0)})
+                except Exception:
+                    pass                  # MT5 에서 못 받아 오면 포지션 신호만 빼고 계산
+                sig = loss_aversion_signals(r, this, closes, day_pnl, held, usual)
+                score = sum(s[0] for s in sig)
+                if score >= int(r.get("min_score", 2)):
+                    body = "\n".join(f"✓ {s[1]}" for s in sig)
+                    # 이 진입의 거래들 - 답(예·아니오)을 거래내역에 남기려고 번호를 버튼에 넣음 (services/la_answer.py)
+                    ids = (await db.execute(select(T.id).where(
+                        T.account_id == account_id, T.symbol == symbol, T.position == side,
+                        T.open_time >= this[0], T.open_time <= now))).scalars().all()
+                    from services.telegram_tags import ids_token
+                    tok = ids_token(list(ids))
+                    sent_ok = fire("loss_aversion", account_id, f"{symbol}|{this[3]}",
+                                   f"{acc} · {symbol} {side} {this[4]:g}lot 진입 - 손실회피 신호 {score}점\n{body}"
+                                   + ("\n\n지금 진입, 잃기 싫어서 들어간 건가요?" if tok else ""),
+                                   title="🧠 손실회피 체크",
+                                   buttons=[[{"text": "예 (잃기 싫어서)", "callback_data": f"la:{tok}:y"},
+                                             {"text": "아니오 (계획대로)", "callback_data": f"la:{tok}:n"}]] if tok else None)
+                    if sent_ok and ids:        # 알림이 갔다는 표시 - 거래내역에 '답 없음'으로 (답하면 예·아니오로 바뀜)
+                        from sqlalchemy import update as _upd
+                        await db.execute(_upd(T).where(T.id.in_(ids), T.loss_aversion.is_(None)).values(loss_aversion="ask"))
+                        await db.commit()
+            except Exception as e:
+                print(f"[guideline] 손실회피 확인 실패: {e}")
 
     # 비중 경고: 이번 진입으로 증거금 사용률이 단계를 넘었으면 바로 (주기 확인과 같은 기록이라 두 번 오지 않음)
     r = rule("margin_use")

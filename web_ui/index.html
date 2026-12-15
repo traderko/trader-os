@@ -466,6 +466,10 @@
   .chip.auto { background: transparent; border: 1px dashed currentColor; opacity: .8; }
   .chip.exit { background: var(--ok-weak); color: var(--ok); }
   .chip.loss { background: var(--bad-weak); color: var(--bad); }
+  .chip.la-yes, .chip.la-no, .chip.la-ask { font-size: 14px; font-weight: 700; padding: 3px 9px; }
+  .chip.la-yes { background: var(--bad-weak); color: var(--bad); }
+  .chip.la-no { background: var(--ok-weak); color: var(--ok); }
+  .chip.la-ask { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
   .snip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 
   /* 거래 상세 (폰: 전체 화면) */
@@ -1154,7 +1158,23 @@
     <button class="btn small ghost" id="tSelNone">해제</button>
     <button class="btn small" id="tGroupGo" disabled title="고른 거래를 한 묶음으로 - 묶음에 근거를 달면 전부에 같이 붙음">📦 묶기</button>
     <button class="btn small" id="tTagGo" disabled title="고른 거래에 근거 태그를 한꺼번에">🏷 근거 달기</button>
+    <button class="btn small" id="tLaGo" disabled title="고른 거래가 잃기 싫어서 들어간 진입이었는지 - 예 · 아니오 (텔레그램 🧠 알림 답과 같은 칸)">🧠 손실회피</button>
     <button class="btn small primary" id="tSimGo" disabled>시뮬레이션 돌리기</button>
+  </div>
+</div>
+
+<!-- 손실회피 체크 답 (거래내역 ☑ 선택 → 🧠 손실회피) -->
+<div class="modal" id="laModal" hidden>
+  <div class="sheet" style="max-width:420px">
+    <h3>🧠 손실회피 체크</h3>
+    <p id="laWhat" style="font-size:16px"></p>
+    <p style="font-size:17px;font-weight:600">잃기 싫어서 · 잃은 걸 메우려고 들어간 진입이었나요?</p>
+    <div style="display:flex;flex-direction:column;gap:10px;margin:14px 0">
+      <button class="btn" data-la="yes" style="font-size:18px;padding:14px">예 (잃기 싫어서)</button>
+      <button class="btn" data-la="no" style="font-size:18px;padding:14px">아니오 (계획대로)</button>
+      <button class="btn ghost" data-la="" style="font-size:16px;padding:10px">표시 지우기</button>
+    </div>
+    <div class="actions"><button class="btn" data-close>닫기</button></div>
   </div>
 </div>
 
@@ -2517,6 +2537,12 @@ function tradePctsCalc(list) {
   return out;
 }
 const pctTxt = (v) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(Math.abs(v) < 0.001 ? 2 : 1)}%`;
+// 손실회피 체크 (텔레그램 🧠 알림의 [예 / 아니오] 답 - trades.loss_aversion: yes · no · ask=알림만 가고 답 없음)
+const LA_CHIP = { yes: ['🧠 손실회피 예', 'la-yes', '손실회피 체크 - 잃기 싫어서 들어간 진입이라고 답함'],
+                  no: ['🧠 손실회피 아니오', 'la-no', '손실회피 체크 - 계획대로 들어간 진입이라고 답함'],
+                  ask: ['🧠 답 없음', 'la-ask', '손실회피 체크 알림이 갔지만 예·아니오를 누르지 않음'] };
+const laChip = (v) => LA_CHIP[v] ? `<span class="chip ${LA_CHIP[v][1]}" title="${LA_CHIP[v][2]}">${LA_CHIP[v][0]}</span>` : '';
+const laOf = (arr) => ['yes', 'no', 'ask'].find((v) => arr.some((t) => t.loss_aversion === v)) || null;   // 묶음이면 예 > 아니오 > 답 없음 순
 // 청산 직전 SL/TP·청산 이유 (서버가 청산 때 기록 - 예전 거래는 없음)
 const CLOSE_REASON = { sl: '🛑SL', tp: '🎯TP', manual: '✋직접', auto: '🤖자동', stopout: '💥강제', lock: '🔒잠금', loss_limit: '🧯한도' };
 const CLOSE_REASON_LONG = { sl: 'SL에 걸려 청산', tp: 'TP에 걸려 청산', manual: '직접 청산', auto: 'EA·서버가 청산', stopout: '증거금 부족 강제청산', lock: '잠금 중 진입이라 강제청산', loss_limit: '일일 손실 한도로 청산' };
@@ -2531,7 +2557,8 @@ function tRow(t, k, pm, extra = '') {
   const o = dt(t.open_time), c = dt(t.close_time), n = t.note || {};
   const mr = tNoReasonOnly ? missReason(t) : null;
   const tags = (t.tags || []).map((g) => `<span class="chip ${esc(g.type)}${g.auto ? ' auto' : ''}"${g.auto ? ' title="차트로 추정한 근거"' : ''}>${esc(g.name)}${g.auto ? ' ·추정' : ''}</span>`).join('')
-    + (mr ? [mr.entry && '진입', mr.exit && '청산'].filter(Boolean).map((x) => `<span class="chip miss">${x} 근거 없음</span>`).join('') : '');
+    + (mr ? [mr.entry && '진입', mr.exit && '청산'].filter(Boolean).map((x) => `<span class="chip miss">${x} 근거 없음</span>`).join('') : '')
+    + laChip(t.loss_aversion);
   const snip = n.entry_reason || n.memo || '';
   const canSel = !!t.close_time, isSel = tSel && tSel.has(t.id), ch = tChainMap && tChainMap.get(t.id);
   return `<div class="trade${extra}${tSel ? (canSel ? (isSel ? ' sel' : '') + (tAnchor === t.id ? ' anchor' : '') : ' nosel') : ''}" data-id="${t.id}">
@@ -2578,7 +2605,7 @@ function tBundleRows(items, k, km, pm) {
     const side = sides.length === 1 ? sides[0] : 'BUY/SELL';
     const head = `<div class="trade bundle" data-bundle="${key}">
       <div class="t1"><span class="fold">${isOpen ? '▾' : '▸'}</span><span class="side" style="font-size:11px;font-weight:700;padding:1px 6px;border-radius:5px;background:${side === 'SELL' ? 'var(--bad-weak)' : 'var(--accent-weak)'};color:${side === 'SELL' ? 'var(--down)' : 'var(--up)'}">${esc(side)}</span>
-        <span>${esc(syms.join(', '))}</span><span class="num muted" style="font-weight:400">${fmt(vol)} lot</span><span class="bn">${icon} ${g.length}건${closed.length ? ` · 승 ${wins}` : ''}${open ? ` · 보유 ${open}` : ''}</span></div>
+        <span>${esc(syms.join(', '))}</span><span class="num muted" style="font-weight:400">${fmt(vol)} lot</span><span class="bn">${icon} ${g.length}건${closed.length ? ` · 승 ${wins}` : ''}${open ? ` · 보유 ${open}` : ''}</span>${laChip(laOf(g))}</div>
       <div class="pl">${closed.length ? `<strong class="num ${cls(sum)}">${signed(sum)}</strong><small class="num">${pc}수수료 ${fmt(fee)}</small>` : '<strong class="muted" style="font-size:13px">보유 중</strong>'}</div>
       <div class="t2 num">${dayKey(o) !== k ? dayKey(o).slice(5) + ' ' : ''}${hmOf(o)}${lastC ? ' → ' + (dayKey(lastC) !== dayKey(o) ? dayKey(lastC).slice(5) + ' ' : '') + hmOf(lastC) : ''} · 평균 ${fmt(ao)}${ac != null ? ' → ' + fmt(ac) : ''}</div>
     </div>`;
@@ -2697,7 +2724,7 @@ function tSelChanged() {
   const net = list.reduce((a, t) => a + (t.profit || 0) + (t.commission || 0), 0);
   $('tSelInfo').innerHTML = tAnchor != null ? '이제 <b>끝 거래</b>를 누르세요'
     : list.length ? `<b>${list.length}건</b> · ${fmt(list.reduce((a, t) => a + t.volume, 0))}lot · <span class="num ${cls(net)}">${signed(net)}</span>` : PICK_HINT[tPick];
-  $('tSimGo').disabled = $('tTagGo').disabled = !list.length; $('tGroupGo').disabled = list.length < 2;
+  $('tSimGo').disabled = $('tTagGo').disabled = $('tLaGo').disabled = !list.length; $('tGroupGo').disabled = list.length < 2;
   renderTrades();
 }
 function tSelMode(on) {
@@ -3292,6 +3319,20 @@ function taDiff() {
 }
 const tdShort = (iso) => { const d = dt(iso); return d ? `${d.getMonth() + 1}/${d.getDate()} ${hmOf(d)}` : ''; };
 $('tTagGo').onclick = () => openTagEditor([...tSel.values()]);
+$('tLaGo').onclick = () => {
+  const list = [...tSel.values()], cur = laOf(list);
+  $('laWhat').textContent = `${list.length}건 · ${[...new Set(list.map((t) => t.symbol))].join(', ')}` + (cur ? ` · 지금: ${LA_CHIP[cur][0]}` : '');
+  document.querySelectorAll('#laModal [data-la]').forEach((b) => b.classList.toggle('primary', (b.dataset.la || null) === cur));
+  $('laModal').hidden = false;
+};
+document.querySelectorAll('#laModal [data-la]').forEach((b) => b.onclick = async () => {
+  const value = b.dataset.la || null, ids = [...tSel.keys()];
+  try {
+    const r = await api('/trade-groups/loss-aversion', { method: 'POST', body: JSON.stringify({ trade_ids: ids, value }) });
+    $('laModal').hidden = true; toast(value ? `${r.trades}건을 '${value === 'yes' ? '예' : '아니오'}'로 표시했습니다.` : `${r.trades}건 표시를 지웠습니다.`);
+    await loadTrades(); if (tSel) { tSel.clear(); tSelChanged(); }
+  } catch (e) { toast(e.message, true); }
+});
 async function taNew(type) {
   const inp = document.querySelector(`[data-tanew="${type}"]`), name = inp.value.trim(); if (!name) return inp.focus();
   const same = (allTags || []).find((g) => g.name === name && g.type === type);   /* 다른 종류(청산 등)의 같은 이름은 따로 만듦 */

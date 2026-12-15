@@ -55,6 +55,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("guide:no_sl", "지침 - 손절 미설정", "high", "지침"),
     ("guide:event_hold", "지침 - 지표 · 장 시작 전 포지션", "high", "지침"),
     ("guide:revenge", "지침 - 손절 직후 재진입", "high", "지침"),
+    ("guide:loss_aversion", "지침 - 손실회피 체크 (물타기 · 만회 진입)", "high", "지침"),
     ("guide", "지침 - 나머지 (과매매 · 비중 급증 등)", "normal", "지침"),
     ("trade_open", "체결 알림 - 진입", "normal", "체결"),
     ("trade_close", "체결 알림 - 청산", "normal", "체결"),
@@ -78,6 +79,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("ktr_brief", "장 시작 KTR 브리핑", "quiet", "시장"),
     ("regime", "장 성격 (신호 · 1시간 뒤 브리핑)", "normal", "시장"),
     ("forecast", "오늘 장 예측 (일봉 · 주봉, 아침 한 번)", "quiet", "시장"),
+    ("edge_table", "더캔이지추격깨 우위표 (1시간 · 2시간봉 마감마다)", "normal", "시장"),
     ("weather", "아침 날씨 · 컨디션 체크", "normal", "생활"),
 ]
 _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}

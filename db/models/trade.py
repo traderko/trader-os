@@ -23,6 +23,7 @@ class Trade(Base):
     sl = Column(Float, nullable=True)
     tp = Column(Float, nullable=True)
     close_reason = Column(String, nullable=True)
+    loss_aversion = Column(String, nullable=True)   # 손실회피 체크 (services/guidelines.py) 답: 'ask' 알림만 감 · 'yes' 예(잃기 싫어서 들어감) · 'no' 아니오 - 텔레그램 버튼 (services/la_answer.py)
     balance_before = Column(Float, nullable=True)  # 청산 직전 잔고 (MT5) - 손익 % 기준. 청산 때 저장, 예전 거래는 웹 거래내역을 열 때 채움   # 직접 지정한 묶음 (웹 거래내역 [📦 묶기]) - 같은 번호끼리 한 묶음, 근거를 같이 씀
     account_id = Column(Integer, ForeignKey("accounts.id"))
 

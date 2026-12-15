@@ -143,6 +143,9 @@ DEFAULTS: dict = {
             "loss_warn":    {"enabled": True, "text": "나의 최대손실 비율을 허용하였는가?\n너무 많은 손실을 감내하고 있는가?"},
             "same_price":   {"enabled": True, "text": "차트에서 보여준 근거보다 나의 희망회로가 더 우선시되는가?", "minutes": 30, "count": 3, "pct": 0.2},
             "size_jump":    {"enabled": True, "text": "되돌리지 않고, 바로 가지 않는 곳에서 비중을 키웠는가?", "ratio": 2.0, "lookback": 20},
+            # 손실회피 체크 (services/guidelines.py loss_aversion_signals) - 신호 점수가 min_score 이상이면
+            "loss_aversion": {"enabled": True, "text": "지금 진입은 '벌려고' 하는가, '잃기 싫어서·잃은 걸 메우려고' 하는가?\n손절 라인이 아니라 내 본전 가격을 보고 있지는 않은가?",
+                              "min_score": 2, "minutes": 30, "streak": 3, "ratio": 1.5},
             "asia_counter": {"enabled": True, "text": "목요일·금요일·지표발표일 아시아장에서 역매매하고 있는가?", "weekdays": [3, 4], "event_days": True},
             "first_entry":  {"enabled": True, "text": "", "count": 2},
             # 지침 목록에서 무작위 시각마다 count 개 (gap_min~gap_max 분 사이 무작위 간격, start~end 시간대, 정한 요일만)
@@ -482,7 +485,7 @@ def _validate(settings: dict) -> None:
 
 # 지침 규칙별 숫자 범위 (key → (최소, 최대))
 _GUIDE_RANGES = {
-    "minutes": (1, 240), "repeat": (0, 240), "gap_min": (5, 1440), "gap_max": (5, 1440), "count": (1, 100), "seconds": (10, 3600), "lookback": (5, 200), "ratio": (1.2, 20), "pct": (0.01, 5),
+    "minutes": (1, 240), "repeat": (0, 240), "gap_min": (5, 1440), "gap_max": (5, 1440), "count": (1, 100), "seconds": (10, 3600), "lookback": (5, 200), "ratio": (1.2, 20), "pct": (0.01, 5), "min_score": (1, 8), "streak": (2, 20),
 }
 
 

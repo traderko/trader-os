@@ -40,7 +40,7 @@ def _trade_json(t: Trade) -> dict:
     return {
         "id": t.id, "ticket": t.ticket, "symbol": t.symbol, "position": t.position, "magic": t.magic, "group_id": t.group_id,
         "sl": getattr(t, "sl", None), "tp": getattr(t, "tp", None), "close_reason": getattr(t, "close_reason", None),
-        "balance_before": getattr(t, "balance_before", None),
+        "balance_before": getattr(t, "balance_before", None), "loss_aversion": getattr(t, "loss_aversion", None),
         "volume": t.volume, "price_open": t.price_open, "price_close": t.price_close,
         "profit": t.profit, "commission": t.commission,
         "open_time": _iso(t.open_time), "close_time": _iso(t.close_time),

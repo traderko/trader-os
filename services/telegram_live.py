@@ -1532,6 +1532,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/장성격") or text.startswith("/regime")):
                         from services import regime             # 장 성격 · 내 판단 · 알림 설정
                         await regime.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/우위표") or text.startswith("/edge")):
+                        from services import edge_table          # 더캔이지추격깨 우위표
+                        await edge_table.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/물타기") or text.startswith("/noavg")):
                         from services import no_avg             # 물타기 차단 켜기 · 끄기
                         await no_avg.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1794,6 +1797,15 @@ class TelegramLive:
                             answer = await ktr_brief.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
                         except Exception as e:
                             answer = f"실패: {e}"[:190]
+                elif data.startswith("la:"):          # 손실회피 체크 예·아니오 (services/la_answer.py)
+                    if cid != str(telegram_cfg()["chat_id"] or ""):
+                        answer = "등록된 대화에서만 쓸 수 있습니다"
+                    else:
+                        from services import la_answer
+                        try:
+                            answer = await la_answer.button(self, client, token, cid, data, cb.get("message") or {})
+                        except Exception as e:
+                            answer = f"실패: {e}"[:190]
                 elif data.startswith("tg:"):          # 체결 알림의 진입·청산 근거 (services/telegram_tags.py)
                     if cid != str(telegram_cfg()["chat_id"] or ""):
                         answer = "등록된 대화에서만 쓸 수 있습니다"
@@ -2015,6 +2027,7 @@ class TelegramLive:
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "noavg", "description": "물타기 차단 - 손실 중 같은 방향 추가 진입은 바로 청산 (/물타기 켜기 · 끄기)"},
                             {"command": "forecast", "description": "오늘 장 예측 (일봉 · 주봉) + 내 예측 · 채점 비교 (/예측 나스닥 큰 추세)"},
+                            {"command": "edge", "description": "더캔이지추격깨 우위표 - 1시간·2시간봉 마감마다 (/우위표 켜기 · 골드 2h)"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},

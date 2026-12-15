@@ -7,6 +7,7 @@
 #   POST   /trade-groups/remove     {trade_ids}  고른 거래만 묶음에서 빼기 (1건만 남은 묶음은 저절로 풀림)
 #   DELETE /trade-groups/{group_id}              묶음 풀기
 #   GET    /trade-groups/{group_id}              묶음 안 거래 번호
+#   POST   /trade-groups/loss-aversion {trade_ids, value}  손실회피 체크 답 직접 넣기 - yes · no · null(지우기), 묶음이면 묶음 전체
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select, update
@@ -57,6 +58,23 @@ async def remove_from_group(data: dict, db: AsyncSession = Depends(get_db)):
     await _tidy(db, gids)
     await db.commit()
     return {"ok": True}
+
+
+LA_VALUES = {"yes", "no", None}
+
+
+@router.post("/loss-aversion")
+async def set_loss_aversion(data: dict, db: AsyncSession = Depends(get_db)):
+    """웹 거래내역 ☑ 선택 → [🧠 손실회피] - 텔레그램 🧠 알림의 [예 / 아니오] 와 같은 칸 (trades.loss_aversion)"""
+    val = data.get("value")
+    if val not in LA_VALUES:
+        raise HTTPException(400, "value 는 yes · no · null 중 하나")
+    ids = await group_members(db, [int(i) for i in data.get("trade_ids") or []])
+    if not ids:
+        raise HTTPException(400, "거래를 고르세요")
+    await db.execute(update(Trade).where(Trade.id.in_(ids)).values(loss_aversion=val))
+    await db.commit()
+    return {"ok": True, "trades": len(ids)}
 
 
 @router.get("/{group_id}")
