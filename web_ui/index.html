@@ -246,10 +246,10 @@
   main:has(#tab-lv.on.split) { max-width: none; }
   #lvSplitBtn.on { background: #2962FF; color: #fff; }
   @media (max-width: 899px) { #tab-lv.on.split { flex-direction: column; align-items: stretch; } #lv2 { position: static; width: 100%; height: 92vh; flex: none; } }
-  @media (min-width: 900px) { body.lvsplit .lvsb { display: none !important; } body.lvsplit.lvsbon #tab-lv { padding-right: 0; } }
   html.pane2 body > header, html.pane2 #tabs, html.pane2 #tab-lv .lvbar, html.pane2 #tab-lv .panel, html.pane2 #lvRisk, html.pane2 #tab-lv > #lvMain > .hint2,
-  html.pane2 .lvsb, html.pane2 #lvSplitBtn, html.pane2 #lvPine { display: none !important; }
+  html.pane2 #lvSplitBtn, html.pane2 #lvPine { display: none !important; }
   html.pane2 main { max-width: none; padding: 6px 6px 8px; }
+  html.pane2 .lvsb { top: 6px; bottom: 6px; }     /* 두 번째 차트 안의 큰 스크롤 (머리글 · 아래 탭이 없어서 위아래 끝까지) */
   html.pane2 body { padding-bottom: 0 !important; }
   .lvchart { height: 62vh; min-height: 320px; border-radius: 10px; overflow: hidden; background: #131722; }
   .lvbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
