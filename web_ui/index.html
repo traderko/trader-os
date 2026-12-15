@@ -178,7 +178,7 @@
   /* 실시간 차트 (⚡) */
   .lvtop { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 8px; }
   .lvtop .seg { margin: 0; }
-  #lvTf { flex-wrap: wrap; overflow: visible; max-width: 100%; }   /* 타임프레임 11개 - 옆으로 숨지 않게 줄바꿈 */
+  #lvTf, #lvLay { flex-wrap: wrap; overflow: visible; max-width: 100%; }   /* 타임프레임 · 박스 켜기 끄기 - 옆으로 숨지 않게 줄바꿈 */
   #tab-lv { font-size: var(--lvfs, 15px); }
   .lvrisk { border-radius: 10px; padding: 8px 12px; margin: 0 0 8px; background: var(--panel, #1E222D); line-height: 1.5; }
   .lvrisk.warn { background: rgba(242,54,69,.15); border: 1px solid #F23645; }
@@ -871,6 +871,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
+    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvSplitBtn" title="차트 2개 나란히 (넓은 화면은 좌우 · 폰은 위아래) - 두 번째 차트는 종목 · 봉 간격 따로">◫ 2개</button>
@@ -1361,7 +1362,7 @@ const hm = (sec) => { sec = Math.max(0, sec | 0); const h = sec / 3600 | 0, m = 
 const ss = { get(k, d) { try { return JSON.parse(sessionStorage.getItem('traderos.v.' + k)) ?? d; } catch { return d; } },
              set(k, v) { try { sessionStorage.setItem('traderos.v.' + k, JSON.stringify(v)); } catch {} } };
 /* 두 번째 차트(?pane=2)는 종목 · 봉 간격 · RSI/DI · 글자 · 높이를 따로 기억 (key@2), 계좌는 첫 화면이 넘겨 준 것 */
-const P2K = new Set(['lvSym', 'lvTf', 'lvSubs', 'lvFs', 'lvH', 'lvHsub', 'lvAtl']);
+const P2K = new Set(['lvSym', 'lvTf', 'lvSubs', 'lvFs', 'lvH', 'lvHsub', 'lvAtl', 'lvLay']);
 const P2ACC = window.PANE2 ? new URLSearchParams(location.search).get('acc') : null;
 const store = { get(k, d) {
                   if (window.PANE2 && k === 'acc') return P2ACC ?? d;
@@ -5467,7 +5468,7 @@ async function lvEnter() {
   lv.key = key; clearTimeout(lv.timer);
   lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
-  lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0;
+  lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0; lv.boxData = null;
   lv.meas = null; lv.mpend = null; lv.mhover = null; lv.mmode = false;
   lvLoading(true);
   $('lvRisk').textContent = '불러오는 중…';
@@ -5600,14 +5601,24 @@ function lvYLoad() {
     lv.yLoading = false;
   }));
 }
+// 박스 · 가격선 켜기 · 끄기 (#lvLay) - 기본 다 켬
+const LV_LAY_OF = { box: 'box', range: 'range', am_r: 'am', am_s: 'am', bob_u: 'bob', bob_d: 'bob', ob: 'ob' };
+function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ...(store.get('lvLay', {}) || {}) }; }
+function lvLayBtns() { const on = lvLayOn(); document.querySelectorAll('#lvLay button').forEach((x) => x.classList.toggle('on', !!on[x.dataset.v])); }
 async function lvBoxes() {
   if (!lv.cand) return;
   const key = lv.key; lv.boxT = Date.now();
   let b; try { b = await api(`/live/${lvAcc()}/boxes?` + new URLSearchParams({ group: lv.sym, tf: lv.tf })); } catch (e) { return; }
   if (key !== lv.key || !lv.cand) return;
+  lv.boxData = b; lvBoxDraw();
+}
+function lvBoxDraw() {                      // 받아 둔 박스를 켜 둔 것만 그림 (켜기 · 끄기는 다시 받지 않고 바로)
+  const b = lv.boxData; if (!b || !lv.cand) return;
+  const lay = lvLayOn();
   if (lv.prim && lv.cand.detachPrimitive) lv.cand.detachPrimitive(lv.prim);
+  lv.prim = null;
   const order = { am_r: 0, am_s: 0, bob_u: 1, bob_d: 1, box: 2, range: 3, ob: 4 };
-  const bx = b.boxes.map((x) => ({ ...x, t0: x.t0 + KST_SEC, t1: x.t1 ? x.t1 + KST_SEC : null })).sort((a, c) => (order[a.kind] ?? 9) - (order[c.kind] ?? 9));
+  const bx = b.boxes.filter((x) => lay[LV_LAY_OF[x.kind] || x.kind] !== false).map((x) => ({ ...x, t0: x.t0 + KST_SEC, t1: x.t1 ? x.t1 + KST_SEC : null })).sort((a, c) => (order[a.kind] ?? 9) - (order[c.kind] ?? 9));
   if (lv.cand.attachPrimitive) {
     lv.prim = new JvBoxes(bx, lv.times); lv.prim.fs = lv.fs - 1;
     const si = lv.selKey ? bx.findIndex((x) => x.kind + x.t0 + x.lo === lv.selKey) : -1; if (si >= 0) lv.prim.sel = si;   // 3분마다 새로 받아도 고른 박스 유지
@@ -5615,7 +5626,7 @@ async function lvBoxes() {
   }
   lv.olines.filter((l) => l.lvl).forEach((l) => lv.cand.removePriceLine(l.pl));
   lv.olines = lv.olines.filter((l) => !l.lvl);
-  b.levels.forEach((l) => lv.olines.push({ lvl: 1, pl: lv.cand.createPriceLine({ price: l.price, color: '#C8B040', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: l.name }) }));
+  if (lay.lvl) b.levels.forEach((l) => lv.olines.push({ lvl: 1, pl: lv.cand.createPriceLine({ price: l.price, color: '#C8B040', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: l.name }) }));
 }
 function lvRiskBar(r) {
   if (!r) return;
@@ -6017,6 +6028,13 @@ function lvSB() {
 $('lvSyms').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.sym) return; lv.sym = b.dataset.v; store.set('lvSym', lv.sym); $('lvOrder').hidden = true; lvEnter(); };
 $('lvTf').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b || b.dataset.v === lv.tf) return; lv.tf = b.dataset.v; store.set('lvTf', lv.tf); lvEnter(); };
 $('lvFs').onclick = (e) => { const b = e.target.closest('button[data-d]'); if (!b) return; lv.fs = Math.max(11, Math.min(24, lv.fs + Number(b.dataset.d) * 2)); store.set('lvFs', lv.fs); lvEnter(); };
+$('lvLay').onclick = (e) => {
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  const on = lvLayOn(); on[b.dataset.v] = !on[b.dataset.v]; store.set('lvLay', on); lvLayBtns();
+  if (lv.prim && lv.prim.sel != null) { lv.prim.sel = null; lv.selKey = null; }
+  lvBoxDraw();
+};
+lvLayBtns();
 $('lvInd').onclick = (e) => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   const on = lvSubsOn(); on[b.dataset.v] = !on[b.dataset.v]; store.set('lvSubs', on);
