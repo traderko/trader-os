@@ -5933,7 +5933,7 @@ class LvDraw {
         const on = d.id === lv.dsel;
         c.strokeStyle = on ? '#FFB74D' : '#2962FF'; c.lineWidth = (on ? 3 : 2) * pr; c.lineCap = 'round';
         c.beginPath(); c.moveTo(x1 * pr, y1 * vr); c.lineTo(x2 * pr, y2 * vr); c.stroke();
-        if (on) for (const [x, y] of [[q.x1, q.y1], [q.x2, q.y2]]) { c.fillStyle = '#131722'; c.beginPath(); c.arc(x * pr, y * vr, 6 * pr, 0, 7); c.fill(); c.stroke(); }
+        if (on) for (const [x, y] of [[q.x1, q.y1], [q.x2, q.y2]]) { c.fillStyle = '#131722'; c.lineWidth = 3 * pr; c.beginPath(); c.arc(x * pr, y * vr, 9 * pr, 0, 7); c.fill(); c.stroke(); }   /* 끝 손잡이 - 끌어서 옮김 */
       }
       if (lv.dpend) {
         const a = lvT2L(lv.dpend.t), x = a == null ? null : lv.chart.timeScale().logicalToCoordinate(a), y = lv.cand.priceToCoordinate(lv.dpend.p);
@@ -5949,7 +5949,7 @@ function lvDBar() {
   $('lvDBar').hidden = !on; $('lvDraw').classList.toggle('on', lv.dmode); $('lvMeas').classList.toggle('on', lv.mmode || !!lv.meas);
   const d = lv.draws.find((x) => x.id === lv.dsel), mi = lv.meas ? lvMeasInfo(lv.meas) : null;
   $('lvDMsg').textContent = lv.mmode ? (lv.mpend ? '📏 끝 점을 누르세요' : '📏 재기: 시작 점을 누르세요')
-    : lv.dmode ? (lv.dpend ? '두 번째 점을 누르세요' : '차트에서 첫 점을 누르세요') : d ? '추세선을 골랐어요'
+    : lv.dmode ? (lv.dpend ? '두 번째 점을 누르세요' : '차트에서 첫 점을 누르세요') : d ? '추세선 - 끝 동그라미를 끌면 그 끝만, 선을 끌면 통째로 옮김'
     : mi ? '📏 ' + lvMeasText(mi).join(' · ') : '';
   $('lvDExt').hidden = !d; $('lvDDel').hidden = !d; $('lvDAll').hidden = !lv.draws.length || lv.dmode;
   if (d) $('lvDExt').textContent = d.ext ? '← 연장 끄기' : '→ 오른쪽 연장';
@@ -5990,11 +5990,57 @@ function lvDrawClick(p) {
   if (lv.dsel != null) { lv.dsel = null; lvDrawRedraw(); return true; }
   return false;
 }
+// 고른 추세선 고치기 - 끝 동그라미(손가락 22px 안)를 끌면 그 끝만, 선 몸통을 끌면 기울기 그대로 통째로 (놓으면 서버에 저장)
+function lvDHit(x, y) {
+  const d = lv.draws.find((z) => z.id === lv.dsel); if (!d || lv.dmode || lv.mmode) return null;
+  const q = lvDXY(d); if (!q) return null;
+  const h1 = Math.hypot(x - q.x1, y - q.y1), h2 = Math.hypot(x - q.x2, y - q.y2);
+  if (Math.min(h1, h2) <= 22) return { d, part: h1 <= h2 ? 'a' : 'b' };
+  const dx = q.x2 - q.x1, dy = q.y2 - q.y1, L2 = dx * dx + dy * dy || 1;
+  const u = Math.max(0, Math.min(1, ((x - q.x1) * dx + (y - q.y1) * dy) / L2));
+  return Math.hypot(x - (q.x1 + u * dx), y - (q.y1 + u * dy)) <= 14 ? { d, part: 'line' } : null;
+}
+function lvDragAt(x, y) {                   // 화면 좌표 → [봉 번호, 가격]
+  const L = lv.chart.timeScale().coordinateToLogical(x), P = lv.cand.coordinateToPrice(y);
+  return L == null || P == null ? null : [L, P];
+}
 // 탭을 차트 라이브러리보다 먼저 직접 받음 - 라이브러리는 빨리 두 번 누르면 두 번째 탭을 버려서
 (() => {
   const el = $('lvChart'); let d0 = null;
-  el.addEventListener('pointerdown', (e) => { d0 = { x: e.clientX, y: e.clientY, t: Date.now() }; }, true);
+  const xy = (e) => { const r = el.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  el.addEventListener('pointerdown', (e) => {
+    d0 = { x: e.clientX, y: e.clientY, t: Date.now() };
+    if (!lv.chart) return;
+    const [x, y] = xy(e), hit = lvDHit(x, y), at = hit && lvDragAt(x, y);
+    if (!hit || !at) return;
+    e.preventDefault(); e.stopPropagation(); el.setPointerCapture(e.pointerId);
+    const o = JSON.parse(JSON.stringify(lv.chart.options()));   // 끄는 동안 차트가 같이 움직이지 않게 (복사 - options() 는 살아 있는 객체라 그대로 두면 끈 값으로 바뀜)
+    lv.ddrag = { ...hit, at, a: [lvT2L(hit.d.t1), hit.d.p1], b: [lvT2L(hit.d.t2), hit.d.p2], hs: o.handleScroll, hc: o.handleScale, moved: false };
+    lv.chart.applyOptions({ handleScroll: false, handleScale: false });
+  }, true);
+  el.addEventListener('pointermove', (e) => {
+    const g = lv.ddrag; if (!g) return;
+    e.preventDefault(); e.stopPropagation();
+    const [x, y] = xy(e), at = lvDragAt(x, y); if (!at) return;
+    const dL = at[0] - g.at[0], dP = at[1] - g.at[1], d = g.d;
+    if (g.part !== 'b') { d.t1 = lvL2T(g.a[0] + dL); d.p1 = g.a[1] + dP; }
+    if (g.part !== 'a') { d.t2 = lvL2T(g.b[0] + dL); d.p2 = g.b[1] + dP; }
+    if (g.part === 'a') { d.t1 = lvL2T(at[0]); d.p1 = at[1]; }
+    if (g.part === 'b') { d.t2 = lvL2T(at[0]); d.p2 = at[1]; }
+    g.moved = true; lvDrawRedraw();
+  }, true);
+  const dragEnd = (e) => {
+    const g = lv.ddrag; if (!g) return false;
+    lv.ddrag = null; d0 = null;
+    try { el.releasePointerCapture(e.pointerId); } catch {}
+    if (lv.chart) lv.chart.applyOptions({ handleScroll: g.hs, handleScale: g.hc });
+    if (g.moved) { g.d.t1 = Math.round(g.d.t1); g.d.t2 = Math.round(g.d.t2); lvDrawSave(); }
+    lv.dIgnore = Date.now() + 500; lvDrawRedraw();
+    return true;
+  };
+  el.addEventListener('pointercancel', dragEnd, true);
   el.addEventListener('pointerup', (e) => {
+    if (dragEnd(e)) { e.stopPropagation(); return; }
     if (!d0 || Math.hypot(e.clientX - d0.x, e.clientY - d0.y) > 8 || Date.now() - d0.t > 600) { d0 = null; return; }   // 끌기 · 길게 누르기는 차트 몫
     d0 = null;
     const r = el.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
