@@ -212,7 +212,7 @@
   .lvdbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: rgba(41,98,255,.15); border: 1px solid #2962FF; }
   .lvdbar[hidden] { display: none; }
   .lvdbar #lvDMsg { font-weight: 600; margin-right: auto; }
-  #lvDraw.on, #lvAtl.on { background: #2962FF; color: #fff; }
+  #lvDraw.on, #lvAtl.on, #lvMeas.on { background: #2962FF; color: #fff; }
   /* 오른쪽 큰 스크롤 손잡이 (폰에서 차트를 끌면 페이지가 안 내려가서) */
   .lvsb { position: fixed; right: 2px; top: 64px; bottom: 76px; width: 30px; z-index: 6; }
   .lvsb[hidden] { display: none; }
@@ -848,11 +848,12 @@
 <section class="tab" id="tab-lv">
   <div class="lvtop">
     <div class="seg" id="lvSyms"></div>
-    <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="5m">5분</button><button data-v="15m">15분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
+    <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvDraw" title="차트에서 두 점을 눌러 추세선 · 선을 누르면 연장 · 삭제">✏️ 추세선</button>
+    <button class="btn small ghost" id="lvMeas" title="트뷰 가격 레인지처럼 - 시작 점 · 끝 점을 누르면 가격 차 · % · 틱 · 봉 수 · 시간">📏 재기</button>
     <button class="btn small ghost" id="lvAtl" title="트뷰 TOS 박스 지표와 같은 자동 추세선 (변곡 왼쪽 · 오른쪽 5봉, 낮아지는 고점 = 빨강 저항 · 높아지는 저점 = 청록 지지)">📐 자동 추세선</button>
     <button class="btn small ghost" id="lvPine" title="트레이딩뷰 'TOS 박스' 지표 (매물대 · AM · BOB · 추세선) 코드를 그대로 복사 - Pine 편집기에 붙여 넣기">📋 트뷰 지표 복사</button>
   </div>
@@ -2089,7 +2090,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 // ══════════════ 장 성격 (services/regime.py · /live/regime) ══════════════
 let RG = null, rgSel = null, rgBusy = false;
 const RG_TF = ['5m', '10m', '1h'];
-const rgTfOf = (tf) => tf === '5m' || tf === '1m' ? '5m' : tf === '15m' ? '10m' : tf === '10m' ? '10m' : '1h';
+const rgTfOf = (tf) => ['1m', '2m', '3m', '5m'].includes(tf) ? '5m' : tf === '10m' || tf === '15m' ? '10m' : '1h';
 async function rgLoad(fresh) {
   if (rgBusy || document.hidden || !(tab === 'pos' || tab === 'lv')) return;
   rgBusy = true;
@@ -5145,7 +5146,7 @@ $('jrAll').onclick = async () => {
 };
 // ══════════════ ⚡ 실시간 차트 (api/live_router.py) ══════════════
 //   2초마다 새 봉 · 포지션 · 비중/묶음 손실 · 3분마다 매물대·시가박스 · 진입 = 구간매매(/grid/plan · /grid/execute) · 청산 = /live/…/close
-const LV_SEC = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '8h': 28800, '1d': 86400, '1w': 604800, '1M': 2592000 };
+const LV_SEC = { '1m': 60, '2m': 120, '3m': 180, '5m': 300, '10m': 600, '15m': 900, '30m': 1800, '1h': 3600, '2h': 7200, '3h': 10800, '4h': 14400, '8h': 28800, '1d': 86400, '1w': 604800, '1M': 2592000 };
 let lv = { sym: store.get('lvSym', 'nasdaq'), tf: store.get('lvTf', '1m'), fs: Number(store.get('lvFs', 14)), chart: null, cand: null, lines: {}, cs: [], times: [],
            key: '', timer: 0, boxT: 0, busy: false, prim: null, plines: [], olines: [], side: null, plan: null, pseq: 0, d: null, pos: [] };
 const lvAcc = () => acc ? encodeURIComponent(acc.account_number) : '';
@@ -5415,6 +5416,7 @@ async function lvEnter() {
   lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
   lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0;
+  lv.meas = null; lv.mpend = null; lv.mhover = null; lv.mmode = false;
   lvLoading(true);
   $('lvRisk').textContent = '불러오는 중…';
   try { await lwcLoad(); } catch (e) { $('lvRisk').textContent = e.message; return; }
@@ -5433,6 +5435,11 @@ async function lvEnter() {
   lv.lines = { b20u: line('#B8B8B8', 1), b20l: line('#B8B8B8', 1), b4u: line('#B22833', 1), b4l: line('#B22833', 1), ma120: line('#FF9800', 2), ma20: line('#7CFC00', 2) };
   lv.cand = ch.addCandlestickSeries({ upColor: '#00FF00', downColor: '#F23645', wickUpColor: '#00FF00', wickDownColor: '#F23645', borderVisible: false,
     priceFormat: { type: 'price', precision: dg, minMove: 1 / 10 ** dg } });
+  ch.subscribeCrosshairMove((p) => {                   // 📏 재기: 끝 점을 누르기 전 미리 보기 (마우스)
+    if (!lv.mmode || !lv.mpend) return;
+    const L = p && p.point ? ch.timeScale().coordinateToLogical(p.point.x) : null, pr = p && p.point ? lv.cand.coordinateToPrice(p.point.y) : null;
+    lv.mhover = L == null || pr == null ? null : { t: lvL2T(L), p: pr }; lvDrawRedraw();
+  });
   ch.subscribeClick((p) => {
     if (Date.now() < (lv.dIgnore || 0)) return;         // 추세선이 이미 처리한 탭 (아래 pointerup)
     if (lv.prim && p && lv.prim.click(p.point)) { const b = lv.prim.sel == null ? null : lv.prim.boxes[lv.prim.sel]; lv.selKey = b ? b.kind + b.t0 + b.lo : null; return; }
@@ -5760,6 +5767,59 @@ function lvDXY(d) {            // 선 → 화면 좌표 (CSS px)
   if ([x1, x2, y1, y2].some((v) => v == null)) return null;
   return { x1, y1, x2, y2 };
 }
+// ── 📏 재기 (트뷰 가격 레인지 · 측정) - 시작 · 끝 두 점: 가격 차 · % · 틱 · 봉 수 · 시간. 저장 안 함 (종목 · 봉을 바꾸면 사라짐)
+function lvMeasInfo(m) {
+  const a = lvT2L(m.t1), b = lvT2L(m.t2); if (a == null || b == null) return null;
+  const d = m.p2 - m.p1, pct = m.p1 ? d / m.p1 * 100 : 0, tick = 1 / 10 ** (lv.dg || 1);
+  const bars = Math.round(b - a), sec = Math.abs(m.t2 - m.t1);
+  const D = Math.floor(sec / 86400), H = Math.floor(sec % 86400 / 3600), M = Math.round(sec % 3600 / 60);
+  const dur = (D ? D + '일 ' : '') + (H ? H + '시간 ' : '') + (M || (!D && !H) ? M + '분' : '');
+  return { d, pct, ticks: Math.round(d / tick), bars, dur: dur.trim(), a, b };
+}
+function lvMeasText(i) {
+  const sg = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
+  return [`${sg(i.d)}${Math.abs(i.d).toFixed(lv.dg)} (${sg(i.pct)}${Math.abs(i.pct).toFixed(2)}%) · ${sg(i.ticks)}${Math.abs(i.ticks).toLocaleString()}틱`,
+          `${sg(i.bars)}${Math.abs(i.bars)}봉 · ${i.dur}`];
+}
+function lvMeasDraw(c, pr, vr, W) {
+  const ts = lv.chart.timeScale();
+  if (lv.mpend && !lv.meas) {                          // 시작 점만 찍었을 때
+    const a = lvT2L(lv.mpend.t), x = a == null ? null : ts.logicalToCoordinate(a), y = lv.cand.priceToCoordinate(lv.mpend.p);
+    if (x != null && y != null) { c.fillStyle = '#FFB74D'; c.beginPath(); c.arc(x * pr, y * vr, 7 * pr, 0, 7); c.fill(); }
+  }
+  const m = lv.meas || (lv.mpend && lv.mhover ? { t1: lv.mpend.t, p1: lv.mpend.p, t2: lv.mhover.t, p2: lv.mhover.p } : null);
+  if (!m) return;
+  const i = lvMeasInfo(m); if (!i) return;
+  const x1 = ts.logicalToCoordinate(i.a), x2 = ts.logicalToCoordinate(i.b), y1 = lv.cand.priceToCoordinate(m.p1), y2 = lv.cand.priceToCoordinate(m.p2);
+  if ([x1, x2, y1, y2].some((v) => v == null)) return;
+  const up = i.d >= 0, col = up ? '41,98,255' : '242,54,69';
+  const L = Math.min(x1, x2), R = Math.max(x1, x2), T = Math.min(y1, y2), B = Math.max(y1, y2), xm = (x1 + x2) / 2;
+  c.fillStyle = `rgba(${col},.22)`; c.fillRect(L * pr, T * vr, (R - L) * pr, (B - T) * vr);
+  c.strokeStyle = `rgba(${col},.9)`; c.lineWidth = 2 * pr;
+  c.beginPath(); c.moveTo(xm * pr, y1 * vr); c.lineTo(xm * pr, y2 * vr); c.moveTo(x1 * pr, y2 * vr); c.lineTo(x2 * pr, y2 * vr); c.stroke();
+  const ah = 9 * vr * (up ? 1 : -1);                    // 화살촉 (끝 점 쪽)
+  c.beginPath(); c.moveTo(xm * pr, y2 * vr); c.lineTo((xm - 6) * pr, y2 * vr + ah); c.lineTo((xm + 6) * pr, y2 * vr + ah); c.closePath(); c.fillStyle = `rgba(${col},1)`; c.fill();
+  const lines = lvMeasText(i), fs = (lv.fs || 14) + 2;  // 글자는 크게 (가+ · 가− 따라감)
+  c.font = `700 ${fs * pr}px -apple-system, "Segoe UI", sans-serif`;
+  const tw = Math.max(...lines.map((t) => c.measureText(t).width)) / pr, bw = tw + 20, bh = fs * 2 + 22;
+  let bx = xm - bw / 2, by = up ? T - bh - 8 : B + 8;
+  const ph = lv.chart.paneSize().height;
+  if (by < 2) by = Math.min(ph - bh - 2, B + 8); if (by + bh > ph - 2) by = Math.max(2, T - bh - 8);
+  bx = Math.max(2, Math.min(W - bw - 2, bx));
+  c.fillStyle = `rgba(${col},.95)`; c.beginPath(); c.roundRect ? c.roundRect(bx * pr, by * vr, bw * pr, bh * vr, 8 * pr) : c.rect(bx * pr, by * vr, bw * pr, bh * vr); c.fill();
+  c.fillStyle = '#fff'; c.textBaseline = 'top'; c.textAlign = 'center';
+  lines.forEach((t, k) => c.fillText(t, (bx + bw / 2) * pr, (by + 8 + k * (fs + 6)) * vr));
+  c.textAlign = 'left';
+}
+function lvMeasClick(p) {
+  if (!lv.mmode) return false;
+  const L = lv.chart.timeScale().coordinateToLogical(p.point.x), pr = lv.cand.coordinateToPrice(p.point.y);
+  if (L == null || pr == null) return true;
+  const pt = { t: lvL2T(L), p: pr };
+  if (!lv.mpend) { lv.mpend = pt; lv.meas = null; lv.mhover = null; lvDrawRedraw(); return true; }
+  lv.meas = { t1: lv.mpend.t, p1: lv.mpend.p, t2: pt.t, p2: pt.p }; lv.mpend = null; lv.mhover = null; lv.mmode = false;
+  lvDrawRedraw(); return true;
+}
 class LvDraw {
   constructor() { this._v = [{ zOrder: () => 'top', renderer: () => ({ draw: (t) => this.draw(t) }) }]; }
   attached(p) { this.req = p.requestUpdate; }
@@ -5791,15 +5851,18 @@ class LvDraw {
         const a = lvT2L(lv.dpend.t), x = a == null ? null : lv.chart.timeScale().logicalToCoordinate(a), y = lv.cand.priceToCoordinate(lv.dpend.p);
         if (x != null && y != null) { c.fillStyle = '#2962FF'; c.beginPath(); c.arc(x * pr, y * vr, 7 * pr, 0, 7); c.fill(); }
       }
+      lvMeasDraw(c, pr, vr, W);
     });
   }
 }
 function lvDrawRedraw() { if (lv.drawP && lv.drawP.req) lv.drawP.req(); lvDBar(); }
 function lvDBar() {
-  const on = lv.dmode || lv.dsel != null;
-  $('lvDBar').hidden = !on; $('lvDraw').classList.toggle('on', lv.dmode);
-  const d = lv.draws.find((x) => x.id === lv.dsel);
-  $('lvDMsg').textContent = lv.dmode ? (lv.dpend ? '두 번째 점을 누르세요' : '차트에서 첫 점을 누르세요') : d ? '추세선을 골랐어요' : '';
+  const on = lv.dmode || lv.dsel != null || lv.mmode || !!lv.meas;
+  $('lvDBar').hidden = !on; $('lvDraw').classList.toggle('on', lv.dmode); $('lvMeas').classList.toggle('on', lv.mmode || !!lv.meas);
+  const d = lv.draws.find((x) => x.id === lv.dsel), mi = lv.meas ? lvMeasInfo(lv.meas) : null;
+  $('lvDMsg').textContent = lv.mmode ? (lv.mpend ? '📏 끝 점을 누르세요' : '📏 재기: 시작 점을 누르세요')
+    : lv.dmode ? (lv.dpend ? '두 번째 점을 누르세요' : '차트에서 첫 점을 누르세요') : d ? '추세선을 골랐어요'
+    : mi ? '📏 ' + lvMeasText(mi).join(' · ') : '';
   $('lvDExt').hidden = !d; $('lvDDel').hidden = !d; $('lvDAll').hidden = !lv.draws.length || lv.dmode;
   if (d) $('lvDExt').textContent = d.ext ? '← 연장 끄기' : '→ 오른쪽 연장';
 }
@@ -5814,6 +5877,7 @@ function lvDrawSave() {
 }
 function lvDrawClick(p) {
   if (!p || !p.point || !lv.chart) return false;
+  if (lvMeasClick(p)) return true;
   if (lv.dmode) {
     const L = lv.chart.timeScale().coordinateToLogical(p.point.x), pr = lv.cand.coordinateToPrice(p.point.y);
     if (L == null || pr == null) return true;
@@ -5861,8 +5925,12 @@ $('lvPine').onclick = async () => {
     toast(`TOS 박스 지표 코드 ${txt.split('\n').length}줄 복사 - 트뷰 Pine 편집기에서 전부 지우고 붙여 넣기 → 저장`);
   } catch (e) { toast('복사가 안 돼요 (' + e.message + ')', true); }
 };
-$('lvDraw').onclick = () => { lv.dmode = !lv.dmode; lv.dpend = null; lv.dsel = null; lvDrawRedraw(); };
-$('lvDDone').onclick = () => { lv.dmode = false; lv.dpend = null; lv.dsel = null; lvDrawRedraw(); };
+$('lvDraw').onclick = () => { lv.dmode = !lv.dmode; lv.dpend = null; lv.dsel = null; lv.mmode = false; lv.mpend = null; lvDrawRedraw(); };
+$('lvMeas').onclick = () => {            // 누를 때마다: 재기 시작 ↔ 끄기 (그려 둔 측정도 지움)
+  const on = !(lv.mmode || lv.meas); lv.mmode = on; lv.mpend = null; lv.mhover = null; lv.meas = null;
+  lv.dmode = false; lv.dpend = null; lv.dsel = null; lvDrawRedraw();
+};
+$('lvDDone').onclick = () => { lv.dmode = false; lv.dpend = null; lv.dsel = null; lv.mmode = false; lv.mpend = null; lv.mhover = null; lv.meas = null; lvDrawRedraw(); };
 $('lvDExt').onclick = () => { const d = lv.draws.find((x) => x.id === lv.dsel); if (!d) return; d.ext = !d.ext; lvDrawSave(); lvDrawRedraw(); };
 $('lvDDel').onclick = () => { lv.draws = lv.draws.filter((x) => x.id !== lv.dsel); lv.dsel = null; lvDrawSave(); lvDrawRedraw(); };
 $('lvDAll').onclick = async () => {
