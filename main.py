@@ -460,6 +460,9 @@ async def lifespan(app: FastAPI):
     # 12-1) 장 성격 (services/regime.py - 신호 · 장 시작 1시간 뒤 브리핑 · 과거 통계는 하루 한 번)
     from services import regime
     regime_task = asyncio.create_task(regime.loop())
+    # 12-2) 오늘 장 예측 (services/forecast.py - 일봉 · 주봉, 자동 + 내 예측 채점)
+    from services import forecast
+    forecast_task = asyncio.create_task(forecast.loop())
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
@@ -489,6 +492,7 @@ async def lifespan(app: FastAPI):
     market_task.cancel()
     ktr_brief_task.cancel()
     regime_task.cancel()
+    forecast_task.cancel()
     syminfo_task.cancel()
     weather_task.cancel()
     zones_task.cancel()

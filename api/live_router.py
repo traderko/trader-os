@@ -159,6 +159,34 @@ async def regime_manual(body: dict):
     return regime.manual_set(g, st, str(body.get("note") or ""), auto=json.dumps(auto))
 
 
+@router.get("/forecast")
+async def forecast_view():
+    """오늘 장 예측 (일봉 · 주봉) - 자동 · 내 예측 · 적중"""
+    from services import forecast
+    c = forecast.cfg()
+    return {"cfg": c, "groups": forecast.view(forecast.load(), c["groups"]), "size": forecast.SIZE_KR, "shape": forecast.SHAPE_KR,
+            "dir": forecast.DIR_KR, "cond": forecast.COND_KR}
+
+
+@router.put("/forecast/mine")
+async def forecast_mine(body: dict):
+    """내 예측 {group, size?, shape?, dir?, note?}"""
+    from services import forecast
+    g = str(body.get("group") or "")
+    patch = {k: str(body[k]) for k in ("size", "shape", "dir") if body.get(k) in {"size": forecast.SIZE_KR, "shape": forecast.SHAPE_KR,
+                                                                                    "dir": forecast.DIR_KR}[k]}
+    try:
+        return forecast.set_mine(g, patch, body.get("note"))
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.put("/forecast/cfg")
+async def forecast_cfg(body: dict):
+    from services import forecast
+    return forecast.save_cfg({k: v for k, v in (body or {}).items() if k in forecast.DEFAULTS})
+
+
 @router.put("/regime/cfg")
 async def regime_cfg(body: dict):
     from services import regime

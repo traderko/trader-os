@@ -503,12 +503,14 @@ async def stats_loop() -> None:
             st = stats_load()
             if _stats_dirty or _time.time() - float(st.get("at") or 0) > STATS_EVERY:
                 _stats_dirty = False
-                res = await _aio.to_thread(stats_compute)
-                tmp = _stats_path() + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fp:
-                    _json.dump(res, fp, ensure_ascii=False)
-                _os.replace(tmp, _stats_path())
-                print(f"[regime] 과거 통계 다시 구함 ({len(res.get('sig', {}))}개)")
+                # 따로 도는 프로그램으로 (서버 응답이 느려지지 않게 · 낮은 우선순위) - 몇 분 걸릴 수 있음
+                import sys
+                from services.settings_service import BASE_DIR
+                t0 = _time.time()
+                p = await _aio.create_subprocess_exec(sys.executable, "-m", "services.regime", cwd=BASE_DIR,
+                                                      **({"creationflags": 0x00004000} if _os.name == "nt" else {}))
+                rc = await p.wait()
+                print(f"[regime] 과거 통계 다시 구함 (끝 코드 {rc} · {_time.time() - t0:.0f}초)")
         except Exception as e:
             print(f"[regime] 과거 통계 실패: {e}")
         await _aio.sleep(600)
@@ -704,3 +706,15 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
                          f"({_dt.fromtimestamp(man['t'], grid.KST):%m/%d %H:%M})" + (f" - {_esc(man['note'])}" if man.get("note") else ""))
     lines.append("\n" + HELP)
     await live._send(client, token, cid, "\n".join(lines))
+
+
+def stats_write() -> None:
+    res = stats_compute()
+    tmp = _stats_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fp:
+        _json.dump(res, fp, ensure_ascii=False)
+    _os.replace(tmp, _stats_path())
+
+
+if __name__ == "__main__":        # python -m services.regime  (서버가 하루 한 번 따로 실행)
+    stats_write()

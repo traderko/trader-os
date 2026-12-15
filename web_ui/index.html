@@ -203,6 +203,12 @@
   .rgset { display: grid; gap: 8px; margin-top: 10px; font-size: 15px; }
   .rgset label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .rgset input[type=number] { width: 72px; }
+  .fcg { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 15px; line-height: 1.55; }
+  .fcg .head { font-weight: 700; font-size: 16px; }
+  .fcg .auto { font-size: 17px; font-weight: 700; margin: 2px 0; }
+  .fcg .row2 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+  .fcg .row2 .btn.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .fcg details { color: var(--muted); font-size: 14px; }
   .lvdbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: rgba(41,98,255,.15); border: 1px solid #2962FF; }
   .lvdbar[hidden] { display: none; }
   .lvdbar #lvDMsg { font-weight: 600; margin-right: auto; }
@@ -726,6 +732,9 @@
     <div id="rgBody"><div class="empty">불러오는 중…</div></div>
     <div class="rgdet" id="rgDet"></div>
     <div class="rgset" id="rgSet" hidden></div>
+    <h3 style="margin:16px 0 6px;font-size:17px;display:flex;align-items:center;gap:8px">🔮 오늘 장 예측 <small class="muted" style="font-weight:400;font-size:13px">일봉 · 주봉</small>
+      <span style="flex:1"></span><label style="font-size:14px;font-weight:400"><input type="checkbox" id="fcEn"> 아침 텔레그램</label></h3>
+    <div id="fcBox"><div class="empty">불러오는 중…</div></div>
   </section>
   <!-- 조회 전용 계좌 (관리 화면에서 MT5 실행을 끈 계좌) -->
   <section class="panel viewonly-note" id="viewOnly" hidden>
@@ -2057,7 +2066,7 @@ const rgTfOf = (tf) => tf === '5m' || tf === '1m' ? '5m' : tf === '15m' ? '10m' 
 async function rgLoad(fresh) {
   if (rgBusy || document.hidden || !(tab === 'pos' || tab === 'lv')) return;
   rgBusy = true;
-  try { RG = await api('/live/regime' + (fresh ? '?fresh=1' : '')); rgRender(); }
+  try { RG = await api('/live/regime' + (fresh ? '?fresh=1' : '')); rgRender(); if (tab === 'pos') fcLoad(); }
   catch (e) { if (tab === 'pos') $('rgBody').innerHTML = `<div class="empty">장 성격을 못 불러왔어요: ${esc(e.message)}</div>`; }
   finally { rgBusy = false; }
 }
@@ -2123,6 +2132,45 @@ async function rgManual(e) {
 }
 $('rgDet').addEventListener('click', rgManual); $('rgPop').addEventListener('click', rgManual);
 $('rgPanel').querySelector('[data-guide]').onclick = () => openHelp('regime');
+// ── 🔮 오늘 장 예측 (services/forecast.py · /live/forecast) ──
+let FC = null;
+const fcPct = (a) => a && a[1] ? `${Math.round(a[0] / a[1] * 100)}% (${a[0]}/${a[1]})` : '-';
+async function fcLoad() { try { FC = await api('/live/forecast'); fcRender(); } catch (e) { $('fcBox').innerHTML = `<div class="empty">예측을 못 불러왔어요: ${esc(e.message)}</div>`; } }
+function fcRender() {
+  if (!FC) return;
+  $('fcEn').checked = !!FC.cfg.enabled;
+  let h = '';
+  for (const [g, x] of Object.entries(FC.groups)) {
+    const a = x.auto, m = x.mine || {}, bt = x.bt, t = x.tally;
+    h += `<div class="fcg"><div class="head">${esc(x.label)} <small class="muted" style="font-weight:400">${esc(x.day || '')}</small></div>`;
+    if (!a) { h += '<div class="muted">아직 예측 없음 (서버가 일봉을 받는 중)</div></div>'; continue; }
+    h += `<div class="auto">🤖 ${esc(FC.size[a.size])} · ${esc(FC.shape[a.shape])} · 방향 ${a.dir === 'none' ? '우세 없음' : esc(FC.dir[a.dir])}</div>
+      <div class="muted">큰 장 ${a.p.big}% (평소 ${a.base.big}%) · 추세일 ${a.p.trend}% (평소 ${a.base.trend}%) · 상승 ${a.p.up}%</div>`;
+    if ((a.conds || []).length) h += `<details><summary>근거 ${a.conds.length}개</summary>${a.conds.map((c) => `· ${esc(FC.cond[c.k] || c.k)}: 큰 장 ${c.big}% · 추세일 ${c.trend}% (n=${c.n})`).join('<br>')}</details>`;
+    const seg = (k, opts) => opts.map(([v, lab]) => `<button class="btn small ghost${m[k] === v ? ' on' : ''}" data-fc="${esc(g)}" data-k="${k}" data-v="${v}">${lab}</button>`).join('');
+    h += `<div class="row2"><b>✍️ 내 예측</b> ${seg('size', [['big', '큰 장'], ['mid', '보통'], ['small', '작은 장']])}</div>
+      <div class="row2">${seg('shape', [['trend', '추세일'], ['mid', '보통'], ['box', '박스일']])} ${seg('dir', [['up', '▲ 상승'], ['none', '모름'], ['down', '▼ 하락']])}
+        <button class="btn small ghost" data-fcnote="${esc(g)}">📝 메모${m.note ? ' ✓' : ''}</button></div>`;
+    if (bt) h += `<div class="muted" style="margin-top:6px">📏 최근 250일 자동 예측 (그날 전 데이터로만): 크기 ${fcPct([bt.size.ok, bt.size.n])} · 모양 ${fcPct([bt.shape.ok, bt.shape.n])} · 방향 ${fcPct([bt.dir.ok, bt.dir.n])}</div>`;
+    if (t) h += `<div style="margin-top:6px"><b>🏁 채점 누적</b><br>🤖 자동: 크기 ${fcPct(t.auto.size)} · 모양 ${fcPct(t.auto.shape)} · 방향 ${fcPct(t.auto.dir)}<br>
+      ✍️ 나: 크기 ${fcPct(t.mine.size)} · 모양 ${fcPct(t.mine.shape)} · 방향 ${fcPct(t.mine.dir)}</div>`;
+    h += '</div>';
+  }
+  h += '<div class="muted" style="font-size:13px">큰 장 = 오늘 폭이 지난 20일 평균 폭 이상 · 추세일 = 몸통이 폭의 60% 이상. 장이 끝나면 자동 · 내 예측을 같이 채점해요 (보통 · 모름은 채점 안 함).</div>';
+  $('fcBox').innerHTML = h;
+}
+$('fcBox').onclick = async (e) => {
+  const b = e.target.closest('button[data-fc]'), n = e.target.closest('button[data-fcnote]');
+  let body = null;
+  if (b) body = { group: b.dataset.fc, [b.dataset.k]: b.dataset.v };
+  else if (n) { const g = n.dataset.fcnote, cur = ((FC.groups[g] || {}).mine || {}).note || ''; const v = prompt('메모', cur); if (v === null) return; body = { group: g, note: v }; }
+  if (!body) return;
+  try { await api('/live/forecast/mine', { method: 'PUT', body: JSON.stringify(body) }); fcLoad(); } catch (er) { toast(er.message, true); }
+};
+$('fcEn').onchange = async () => {
+  try { await api('/live/forecast/cfg', { method: 'PUT', body: JSON.stringify({ enabled: $('fcEn').checked }) }); toast($('fcEn').checked ? '아침 예측 메시지를 켰어요.' : '아침 예측 메시지를 껐어요.'); }
+  catch (er) { toast(er.message, true); $('fcEn').checked = !$('fcEn').checked; }
+};
 $('rgSetBtn').onclick = () => {
   const el = $('rgSet');
   if (!el.hidden) { el.hidden = true; return; }

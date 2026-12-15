@@ -1526,6 +1526,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/자동손절") or text.startswith("/autosl")):
                         from services import auto_sl              # 자동 손절 켜기 · 끄기 · 배수 · 최대 %
                         await auto_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/예측") or text.startswith("/forecast")):
+                        from services import forecast           # 오늘 장 예측 (일봉 · 주봉) · 내 예측
+                        await forecast.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/장성격") or text.startswith("/regime")):
                         from services import regime             # 장 성격 · 내 판단 · 알림 설정
                         await regime.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1912,6 +1915,12 @@ class TelegramLive:
                                                         (cb.get("message") or {}).get("message_id"))
                         except Exception as e:
                             answer = f"실패: {e}"[:190]
+                elif data.startswith("fc:"):           # 오늘 장 예측 - 내 예측 버튼 (services/forecast.py)
+                    if cid != str(telegram_cfg()["chat_id"] or ""):
+                        answer = "등록된 대화에서만 쓸 수 있습니다"
+                    else:
+                        from services import forecast
+                        answer = await forecast.button(data)
                 elif data.startswith("jr:"):           # /일지 나쁜순 번호 버튼 → 그 묶음 그림 (services/journal.py)
                     if cid != str(telegram_cfg()["chat_id"] or ""):
                         answer = "등록된 대화에서만 쓸 수 있습니다"
@@ -2005,6 +2014,7 @@ class TelegramLive:
                             {"command": "donate", "description": "기부 몫 - 출금한 돈의 10% (/기부 · 했음 · 켜기)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "noavg", "description": "물타기 차단 - 손실 중 같은 방향 추가 진입은 바로 청산 (/물타기 켜기 · 끄기)"},
+                            {"command": "forecast", "description": "오늘 장 예측 (일봉 · 주봉) + 내 예측 · 채점 비교 (/예측 나스닥 큰 추세)"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},

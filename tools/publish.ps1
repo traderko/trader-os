@@ -129,6 +129,13 @@ try {
         [IO.File]::WriteAllText($tmpMsg, $m + "`n", $utf8)     # file + UTF-8: Korean text stays intact
         Git commit -q -F $tmpMsg | Out-Null
     }
+    # another PC may have pushed first - put this commit on top of it (same changes on both sides merge cleanly)
+    try { Git pull --rebase -q | Out-Null }
+    catch {
+        try { Git rebase --abort | Out-Null } catch { }
+        Write-Host "   STOP - could not combine with what was pushed from elsewhere. Run: git pull --rebase (fix conflicts), then publish again." -ForegroundColor Red
+        exit 2
+    }
     Git push -q | Out-Null
     Write-Host "   pushed" -ForegroundColor Green
     if ($msgFile) { Remove-Item $msgFile -ErrorAction SilentlyContinue }   # used - next changes start a new one
