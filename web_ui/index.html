@@ -245,6 +245,8 @@
   #lv2 { flex: 1 1 0; min-width: 0; height: calc(100vh - 76px); position: sticky; top: 64px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
   main:has(#tab-lv.on.split) { max-width: none; }
   #lvSplitBtn.on { background: #2962FF; color: #fff; }
+  /* 넓은 화면 좌우 보기: 왼쪽 차트의 큰 스크롤 손잡이는 왼쪽 차트 바로 오른쪽에 (화면 오른쪽 끝 말고) - 위치는 lvSB() 가 맞춤 */
+  @media (min-width: 900px) { body.lvsplit.lvsbon #tab-lv { padding-right: 0; } body.lvsplit.lvsbon #lvMain { padding-right: 34px; } }
   @media (max-width: 899px) { #tab-lv.on.split { flex-direction: column; align-items: stretch; } #lv2 { position: static; width: 100%; height: 92vh; flex: none; } }
   html.pane2 body > header, html.pane2 #tabs, html.pane2 #tab-lv .lvbar, html.pane2 #tab-lv .panel, html.pane2 #lvRisk, html.pane2 #tab-lv > #lvMain > .hint2,
   html.pane2 #lvSplitBtn, html.pane2 #lvPine { display: none !important; }
@@ -5974,6 +5976,8 @@ $('lvDAll').onclick = async () => {
 function lvSB() {
   const sb = $('lvSB'), H = innerHeight, S = document.documentElement.scrollHeight;
   const on = tab === 'lv' && S > H + 40; sb.hidden = !on; document.body.classList.toggle('lvsbon', on); if (!on) return;
+  const side = !window.PANE2 && document.body.classList.contains('lvsplit') && wide.matches;   // 좌우 보기: 왼쪽 차트 바로 옆
+  sb.style.right = side ? Math.max(2, innerWidth - $('lvMain').getBoundingClientRect().right + 2) + 'px' : '';
   const tr = sb.clientHeight, th = Math.max(70, tr * H / S), max = S - H;
   const t = $('lvSBT'); t.style.height = th + 'px'; t.style.top = (max > 0 ? (scrollY / max) * (tr - th) : 0) + 'px';
 }
@@ -6014,6 +6018,7 @@ function lvP2Off() {                        // 두 번째 차트: 첫 화면이 
 function lvSplitApply() {
   const on = !window.PANE2 && !!store.get('lvSplit', false) && !!acc;
   $('tab-lv').classList.toggle('split', on); document.body.classList.toggle('lvsplit', on); $('lvSplitBtn').classList.toggle('on', on);
+  requestAnimationFrame(lvSB);
   let f = $('lv2');
   if (!on) { if (f) f.remove(); return; }
   const src = location.pathname + '?pane=2&acc=' + encodeURIComponent(acc.account_number) + '#lv';
