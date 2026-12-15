@@ -230,6 +230,12 @@
   .lvload { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px;
             font-size: 1.2em; line-height: 1.6; color: #D1D4DC; background: rgba(19,23,34,.72); border-radius: 10px; z-index: 2; pointer-events: none; }
   .lvload[hidden] { display: none; }
+  /* 차트 높이 손잡이 - 위아래로 끌기 (두 번 누르면 원래대로) · 높이는 기기마다 기억 (lvH · lvHsub) */
+  .lvgrip { height: 26px; margin: 3px 0 2px; border-radius: 9px; background: rgba(120,123,134,.28); border: 1px solid rgba(120,123,134,.45);
+    touch-action: none; cursor: ns-resize; display: flex; align-items: center; justify-content: center; color: inherit;
+    font-size: 15px; font-weight: 600; user-select: none; -webkit-user-select: none; }
+  .lvgrip::after { content: '⇕ 끌어서 높이 조절'; }
+  .lvgrip.on { background: rgba(41,98,255,.35); border-color: #2962FF; color: #fff; }
   .lvchart { height: 62vh; min-height: 320px; border-radius: 10px; overflow: hidden; background: #131722; }
   .lvbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   .lvbar .btn { font-size: 1.1em; padding: 10px 18px; font-weight: 700; }
@@ -857,8 +863,9 @@
   <div class="lvsb" id="lvSB" hidden><div class="lvsbt" id="lvSBT"></div></div>
   <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div>
     <div class="rgbadge" id="rgBadge" hidden title="장 성격 - 누르면 이유 · 과거 통계 · 내 판단"></div><div class="rgpop" id="rgPop" hidden></div></div>
-  <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div></div>
-  <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div></div>
+  <div class="lvgrip" data-grip="main" title="위아래로 끌어 캔들 차트 높이 조절 (두 번 누르면 원래대로)"></div>
+  <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div><div class="lvgrip" data-grip="sub" title="위아래로 끌어 RSI · DI 차트 높이 조절 (두 번 누르면 원래대로)"></div></div>
+  <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div><div class="lvgrip" data-grip="sub" title="위아래로 끌어 RSI · DI 차트 높이 조절 (두 번 누르면 원래대로)"></div></div>
   <div class="lvbar">
     <button class="btn lvbuy" id="lvBuy">▲ 매수</button>
     <button class="btn lvsell" id="lvSell">▼ 매도</button>
@@ -5403,7 +5410,7 @@ async function lvEnter() {
   if (viewOnly()) { $('lvRisk').textContent = 'MT5 가 연결된 계좌에서만 쓸 수 있어요.'; return; }
   const key = acc.account_number + lv.sym + lv.tf + lv.fs;
   if (lv.chart && lv.key === key) { lvTick(); lvBoxes(); return; }
-  lvYSave();
+  lvYSave(); lvViewFlush();
   lv.key = key; clearTimeout(lv.timer);
   lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
@@ -5471,11 +5478,13 @@ async function lvTick(first) {
           ? { from: last + v.a, to: last + v.b } : { from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
         lvYLoad();
         const vk = 'lvView.' + lv.sym + '.' + lv.tf, ch = lv.chart;
-        let vt = 0;
         ch.timeScale().subscribeVisibleLogicalRangeChange((r) => {
           if (!r || ch !== lv.chart) return;
-          clearTimeout(vt);
-          vt = setTimeout(() => { const L = lv.cs.length - 1; if (L > 0) store.set(vk, { a: +(r.from - L).toFixed(2), b: +(r.to - L).toFixed(2) }); }, 300);
+          /* 위치는 바뀐 그 순간 값으로 잡아 두고 0.3초 뒤 저장 - 그 사이 종목을 옮기거나 앱을 닫아도 lvViewFlush 가 바로 저장
+             (전에는 저장할 때 lv.cs 를 다시 봐서, 끌고 손을 뗀 뒤 미끄러지는 동안 종목을 바꾸면 위치가 사라졌음) */
+          const L = lv.cs.length - 1; if (L <= 0) return;
+          lv.viewPend = { k: vk, v: { a: +(r.from - L).toFixed(2), b: +(r.to - L).toFixed(2) } };
+          clearTimeout(lv.viewT); lv.viewT = setTimeout(lvViewFlush, 300);
         });
       }
     } else {
@@ -5498,6 +5507,11 @@ async function lvTick(first) {
   lv.timer = setTimeout(lvTick, 2000);
 }
 // 가격 축을 위아래로 끌어 늘린 것 (자동 맞춤 꺼짐) - 지금 가격 기준 위 · 아래 폭으로 종목 · 봉 간격마다 기억
+function lvViewFlush() {
+  clearTimeout(lv.viewT);
+  const p = lv.viewPend; lv.viewPend = null;
+  if (p) store.set(p.k, p.v);
+}
 function lvYKey() { return 'lvY.' + lv.sym + '.' + lv.tf; }
 function lvYSave() {
   if (!lv.chart || !lv.cand || !lv.cs.length || lv.yLoading) return;
@@ -5886,6 +5900,41 @@ $('lvInd').onclick = (e) => {
   const on = lvSubsOn(); on[b.dataset.v] = !on[b.dataset.v]; store.set('lvSubs', on);
   if (lv.chart) lvSubBuild(); else document.querySelectorAll('#lvInd button').forEach((x) => x.classList.toggle('on', !!on[x.dataset.v]));
 };
+// ── 차트 높이 손잡이 (캔들 · RSI/DI) - 끌어서 조절, 두 번 누르면 원래대로 ──
+const LVH = { main: store.get('lvH', null), sub: store.get('lvHsub', null) };
+function lvHApply() {
+  const m = $('lvChart');
+  m.style.height = LVH.main ? LVH.main + 'px' : ''; m.style.minHeight = LVH.main ? '0' : '';
+  document.querySelectorAll('.lvsub').forEach((e) => { e.style.height = LVH.sub ? LVH.sub + 'px' : ''; e.style.minHeight = LVH.sub ? '0' : ''; });
+}
+lvHApply();
+document.querySelectorAll('.lvgrip').forEach((g) => {
+  const kind = g.dataset.grip;
+  let y0 = 0, h0 = 0, raf = 0, ny = 0;
+  g.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); g.setPointerCapture(e.pointerId); g.classList.add('on');
+    y0 = e.clientY; h0 = (kind === 'main' ? $('lvChart') : g.previousElementSibling).getBoundingClientRect().height;
+  });
+  g.addEventListener('pointermove', (e) => {
+    if (!g.hasPointerCapture(e.pointerId)) return;
+    ny = e.clientY;
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const max = Math.round(innerHeight * (kind === 'main' ? 1.5 : 0.8)), min = kind === 'main' ? 160 : 80;
+      LVH[kind] = Math.max(min, Math.min(max, Math.round(h0 + ny - y0))); lvHApply();
+    });
+  });
+  const end = (e) => {
+    if (!g.hasPointerCapture(e.pointerId)) return;
+    g.releasePointerCapture(e.pointerId); g.classList.remove('on');
+    if (LVH[kind]) store.set(kind === 'main' ? 'lvH' : 'lvHsub', LVH[kind]);
+  };
+  g.addEventListener('pointerup', end); g.addEventListener('pointercancel', end);
+  g.addEventListener('dblclick', () => { LVH[kind] = null; store.set(kind === 'main' ? 'lvH' : 'lvHsub', null); lvHApply(); toast('차트 높이를 원래대로 돌렸습니다.'); });
+});
+addEventListener('pagehide', () => lvViewFlush());
+document.addEventListener('visibilitychange', () => { if (document.hidden) lvViewFlush(); });
 $('lvNow').onclick = () => {
   if (!lv.chart) return;
   const n = lv.cs.length;    // 지금 · 기본 줌으로 (기억한 위치도 이걸로)
