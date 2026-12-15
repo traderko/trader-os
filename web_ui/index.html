@@ -11,6 +11,9 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%232563eb'/%3E%3Cpath d='M3 11l3-3 2 2 5-5' stroke='white' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <script>
   try { const t = localStorage.getItem('traderos.theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+  /* ?pane=2 = 실시간 탭 '◫ 2개' 의 오른쪽(아래) 두 번째 차트 - 차트만 보이고 종목 · 봉 간격 등은 따로 기억 */
+  window.PANE2 = new URLSearchParams(location.search).get('pane') === '2';
+  if (window.PANE2) document.documentElement.classList.add('pane2');
 </script>
 <style>
   /* 관리 화면과 같은 색 체계. 기본은 시스템 설정(자동), 위 버튼으로 고정 가능 */
@@ -236,6 +239,18 @@
     font-size: 15px; font-weight: 600; user-select: none; -webkit-user-select: none; }
   .lvgrip::after { content: '⇕ 끌어서 높이 조절'; }
   .lvgrip.on { background: rgba(41,98,255,.35); border-color: #2962FF; color: #fff; }
+  /* ◫ 2개 - 차트 나란히 (넓은 화면 좌우 · 폰 위아래). 두 번째는 같은 화면을 ?pane=2 로 (모든 기능 그대로) */
+  #tab-lv.on.split { display: flex; gap: 10px; align-items: flex-start; }
+  #tab-lv.split > #lvMain { flex: 1 1 0; min-width: 0; }
+  #lv2 { flex: 1 1 0; min-width: 0; height: calc(100vh - 76px); position: sticky; top: 64px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+  main:has(#tab-lv.on.split) { max-width: none; }
+  #lvSplitBtn.on { background: #2962FF; color: #fff; }
+  @media (max-width: 899px) { #tab-lv.on.split { flex-direction: column; align-items: stretch; } #lv2 { position: static; width: 100%; height: 92vh; flex: none; } }
+  @media (min-width: 900px) { body.lvsplit .lvsb { display: none !important; } body.lvsplit.lvsbon #tab-lv { padding-right: 0; } }
+  html.pane2 body > header, html.pane2 #tabs, html.pane2 #tab-lv .lvbar, html.pane2 #tab-lv .panel, html.pane2 #lvRisk, html.pane2 #tab-lv > #lvMain > .hint2,
+  html.pane2 .lvsb, html.pane2 #lvSplitBtn, html.pane2 #lvPine { display: none !important; }
+  html.pane2 main { max-width: none; padding: 6px 6px 8px; }
+  html.pane2 body { padding-bottom: 0 !important; }
   .lvchart { height: 62vh; min-height: 320px; border-radius: 10px; overflow: hidden; background: #131722; }
   .lvbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   .lvbar .btn { font-size: 1.1em; padding: 10px 18px; font-weight: 700; }
@@ -852,6 +867,7 @@
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
+    <button class="btn small ghost" id="lvSplitBtn" title="차트 2개 나란히 (넓은 화면은 좌우 · 폰은 위아래) - 두 번째 차트는 종목 · 봉 간격 따로">◫ 2개</button>
     <button class="btn small ghost" id="lvDraw" title="차트에서 두 점을 눌러 추세선 · 선을 누르면 연장 · 삭제">✏️ 추세선</button>
     <button class="btn small ghost" id="lvMeas" title="트뷰 가격 레인지처럼 - 시작 점 · 끝 점을 누르면 가격 차 · % · 틱 · 봉 수 · 시간">📏 재기</button>
     <button class="btn small ghost" id="lvAtl" title="트뷰 TOS 박스 지표와 같은 자동 추세선 (변곡 왼쪽 · 오른쪽 5봉, 낮아지는 고점 = 빨강 저항 · 높아지는 저점 = 청록 지지)">📐 자동 추세선</button>
@@ -1338,8 +1354,24 @@ const hm = (sec) => { sec = Math.max(0, sec | 0); const h = sec / 3600 | 0, m = 
 // 새로고침해도 보던 날짜 · 달을 그대로 (이 탭 안에서만 - 새 탭 · 다음 방문은 오늘부터)
 const ss = { get(k, d) { try { return JSON.parse(sessionStorage.getItem('traderos.v.' + k)) ?? d; } catch { return d; } },
              set(k, v) { try { sessionStorage.setItem('traderos.v.' + k, JSON.stringify(v)); } catch {} } };
-const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('traderos.' + k)) ?? d; } catch { return d; } },
-                set(k, v) { try { localStorage.setItem('traderos.' + k, JSON.stringify(v)); } catch {} } };
+/* 두 번째 차트(?pane=2)는 종목 · 봉 간격 · RSI/DI · 글자 · 높이를 따로 기억 (key@2), 계좌는 첫 화면이 넘겨 준 것 */
+const P2K = new Set(['lvSym', 'lvTf', 'lvSubs', 'lvFs', 'lvH', 'lvHsub', 'lvAtl']);
+const P2ACC = window.PANE2 ? new URLSearchParams(location.search).get('acc') : null;
+const store = { get(k, d) {
+                  if (window.PANE2 && k === 'acc') return P2ACC ?? d;
+                  try {
+                    if (window.PANE2 && P2K.has(k)) {
+                      const v = JSON.parse(localStorage.getItem('traderos.' + k + '@2'));
+                      if (v != null) return v;
+                      const m = JSON.parse(localStorage.getItem('traderos.' + k));     // 처음엔 첫 차트 설정에서 시작 (봉 간격만 다르게)
+                      if (k === 'lvTf') return m === '1h' ? '5m' : '1h';
+                      return m ?? d;
+                    }
+                    return JSON.parse(localStorage.getItem('traderos.' + k)) ?? d;
+                  } catch { return d; } },
+                set(k, v) {
+                  if (window.PANE2 && k === 'acc') return;
+                  try { localStorage.setItem('traderos.' + (window.PANE2 && P2K.has(k) ? k + '@2' : k), JSON.stringify(v)); } catch {} } };
 
 async function apiRaw(path, opt = {}) {
   const res = await fetch(BASE + path, { ...opt, headers: opt.body ? { 'Content-Type': 'application/json' } : undefined });
@@ -2083,8 +2115,8 @@ $('tpGo').onclick = () => applyLevel('tp');
 // ── 주기적 갱신: 화면이 보일 때만, 대화상자가 열려 있으면 쉼 ──
 const busy = () => document.hidden || !$('unlockModal').hidden || !$('askModal').hidden || tab !== 'pos';
 function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); if (tab === 'lv') { rgLoad(); return lvEnter(); } loadLock(); loadRisk(); loadPositions(); rgLoad(); }
-setInterval(() => { if (!busy()) loadLock(); }, 3000);
-setInterval(() => { if (!busy()) { loadPositions(); loadRisk(); } }, 5000);
+setInterval(() => { if (!busy() && !window.PANE2) loadLock(); }, 3000);
+setInterval(() => { if (!busy() && !window.PANE2) { loadPositions(); loadRisk(); } }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
 
 // ══════════════ 장 성격 (services/regime.py · /live/regime) ══════════════
@@ -5409,6 +5441,7 @@ async function lvEnter() {
   if (!acc) return;
   lvSegs();
   if (viewOnly()) { $('lvRisk').textContent = 'MT5 가 연결된 계좌에서만 쓸 수 있어요.'; return; }
+  lvSplitApply();
   const key = acc.account_number + lv.sym + lv.tf + lv.fs;
   if (lv.chart && lv.key === key) { lvTick(); lvBoxes(); return; }
   lvYSave(); lvViewFlush();
@@ -5467,7 +5500,7 @@ function lvLoading(on, msg) {
 async function lvTick(first) {
   clearTimeout(lv.timer);
   if (tab !== 'lv' || !lv.chart) return;
-  if (document.hidden || lv.busy) { lv.timer = setTimeout(lvTick, 2000); return; }
+  if (document.hidden || lv.busy || lvP2Off()) { lv.timer = setTimeout(lvTick, 2000); return; }
   const key = lv.key; lv.busy = true;
   try {
     const last = lv.cs.length ? lv.cs[lv.cs.length - 1].time - KST_SEC : 0;
@@ -5968,6 +6001,26 @@ $('lvInd').onclick = (e) => {
   const on = lvSubsOn(); on[b.dataset.v] = !on[b.dataset.v]; store.set('lvSubs', on);
   if (lv.chart) lvSubBuild(); else document.querySelectorAll('#lvInd button').forEach((x) => x.classList.toggle('on', !!on[x.dataset.v]));
 };
+// ── ◫ 2개 - 두 번째 차트 (같은 화면을 ?pane=2 로 띄움) ──
+(() => {                                   // 지금 실시간 탭 내용을 #lvMain 으로 감쌈 (옆에 두 번째 차트를 붙이려고)
+  const t = $('tab-lv'), m = document.createElement('div'); m.id = 'lvMain';
+  while (t.firstChild) m.append(t.firstChild);
+  t.append(m);
+})();
+function lvP2Off() {                        // 두 번째 차트: 첫 화면이 실시간 탭이 아니면 시세를 안 받음
+  if (!window.PANE2) return false;
+  try { return !parent.document.getElementById('tab-lv').classList.contains('on'); } catch { return false; }
+}
+function lvSplitApply() {
+  const on = !window.PANE2 && !!store.get('lvSplit', false) && !!acc;
+  $('tab-lv').classList.toggle('split', on); document.body.classList.toggle('lvsplit', on); $('lvSplitBtn').classList.toggle('on', on);
+  let f = $('lv2');
+  if (!on) { if (f) f.remove(); return; }
+  const src = location.pathname + '?pane=2&acc=' + encodeURIComponent(acc.account_number) + '#lv';
+  if (!f) { f = document.createElement('iframe'); f.id = 'lv2'; f.title = '두 번째 차트'; $('tab-lv').append(f); }
+  if (f.dataset.src !== src) { f.dataset.src = src; f.src = src; }
+}
+$('lvSplitBtn').onclick = () => { store.set('lvSplit', !store.get('lvSplit', false)); lvSplitApply(); };
 // ── 차트 높이 손잡이 (캔들 · RSI/DI) - 끌어서 조절, 두 번 누르면 원래대로 ──
 const LVH = { main: store.get('lvH', null), sub: store.get('lvHsub', null) };
 function lvHApply() {
