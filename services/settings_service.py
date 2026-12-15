@@ -24,8 +24,7 @@ SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
 WEEKDAY_KR = ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]
 
 # 주요 지표 단어 2차 (v0.18.120) - 이미 저장된 목록에도 한 번 더해 줌 (_migrate_events). 지운 뒤 저장하면 다시 안 더함
-HIGHLIGHT_V2 = ["PPI", "생산자물가", "소매판매", "Retail Sales", "ISM Manufacturing", "ISM Services", "ISM 제조업", "ISM 서비스업",
-                "JOLTS", "구인"]
+HIGHLIGHT_V2 = ["PPI", "생산자물가", "JOLTS", "구인"]
 
 DEFAULTS: dict = {
     "lock": {
