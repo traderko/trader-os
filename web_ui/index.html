@@ -1405,7 +1405,11 @@ async function apiRaw(path, opt = {}) {
   const text = await res.text();
   let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
   if (res.status === 401 && data && data.login) { showLogin(); throw new Error('로그인이 필요합니다.'); }
-  if (!res.ok) throw new Error((data && data.detail) || text || ('HTTP ' + res.status));
+  if (!res.ok) {
+    let d = data && data.detail;                         /* 입력 오류(422)는 detail 이 목록 - [object Object] 대신 내용을 */
+    if (Array.isArray(d)) d = d.map((x) => (x && (x.msg || JSON.stringify(x))) || x).join(' · ');
+    throw new Error(d || text || ('HTTP ' + res.status));
+  }
   return { data, text };
 }
 async function api(path, opt = {}) { return (await apiRaw(path, opt)).data; }

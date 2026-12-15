@@ -16,7 +16,7 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.session import get_db
@@ -120,7 +120,7 @@ async def drawings(group: str):
 
 
 @router.put("/drawings/{group}")
-async def drawings_save(group: str, body: list):
+async def drawings_save(group: str, body: list = Body(...)):      # Body(...) - 없으면 FastAPI 가 {"body": [...]} 를 기다려서 저장이 늘 422 였음
     """추세선 [{id, t1, p1, t2, p2, ext}] - t 는 UTC 초 · ext = 오른쪽으로 연장"""
     import json
     import os
