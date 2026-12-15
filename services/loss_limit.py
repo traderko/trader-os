@@ -10,6 +10,9 @@
 # 감시는 계좌별 워커(trade_lock_worker.py)가 2초마다 한다. 이 파일은 워커·메인 서버가 같이 쓰는 도우미.
 #
 # 기준 평가금: 그 거래일에 워커가 처음 본 평가금 (06:00에 서버가 켜져 있었으면 06:00 평가금).
+#   관리 화면 '🔄 0%부터' = 지금 평가금을 새 기준으로 (단계 · 입출금 보정도 처음부터) - request_reset → 워커가 2초 안에 적용
+# 기록: 경고 · 차단 · 청산 · 잠금 풀기 · 0%부터 가 일어날 때마다 data/loss_limit/<계좌id>.events.jsonl 에 한 줄씩 (지워지지 않음)
+#   거래내역 '일' 보기 · 관리 화면 계좌 카드에 보여줌 (GET /lock/loss-events)
 #   그날 입금·출금은 기준에 더하고 뺀다. 상태는 data/loss_limit/<계좌id>.json 에 저장 (서버를 재시작해도 이어짐)
 
 import json
@@ -85,6 +88,67 @@ def write_state(account_id: int, state: dict) -> None:
     os.replace(tmp, _path(account_id))
 
 
+def _reset_path(account_id: int) -> str:
+    return os.path.join(STATE_DIR, f"{account_id}.reset")
+
+
+def request_reset(account_id: int) -> None:
+    """오늘 손실을 0%부터 다시 (관리 화면) - 워커가 다음 감시 때 지금 평가금을 기준으로 새로 시작.
+    상태 파일을 여기서 바로 고치지 않는 건 워커가 2초마다 덮어써서 (워커만 상태를 씀)"""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(_reset_path(account_id), "w", encoding="utf-8") as f:
+        f.write(datetime.now(KST).isoformat())
+
+
+def take_reset(account_id: int) -> bool:
+    """초기화 요청이 있으면 지우고 True (워커)"""
+    try:
+        os.remove(_reset_path(account_id))
+        return True
+    except OSError:
+        return False
+
+
+EVENT_KINDS = ("warn", "block", "close", "release", "reset")
+
+
+def _events_path(account_id: int) -> str:
+    return os.path.join(STATE_DIR, f"{account_id}.events.jsonl")
+
+
+def log_event(account_id: int, kind: str, st: dict | None = None, note: str = "") -> None:
+    """기록 한 줄 - st 는 그 순간의 상태 (pct · base · equity)"""
+    st = st or {}
+    row = {"t": datetime.now(KST).isoformat(timespec="seconds"), "kind": kind, "pct": st.get("pct"),
+           "base": st.get("base"), "equity": st.get("equity")}
+    if note:
+        row["note"] = note
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(_events_path(account_id), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"[loss_limit] 기록 실패: {e}")
+
+
+def events(account_id: int, start: datetime | None = None, end: datetime | None = None) -> list[dict]:
+    """기록 (시간순). start ≤ t < end"""
+    out = []
+    try:
+        with open(_events_path(account_id), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    t = datetime.fromisoformat(r["t"])
+                except (ValueError, KeyError):
+                    continue
+                if (start is None or t >= start) and (end is None or t < end):
+                    out.append(r)
+    except OSError:
+        pass
+    return out
+
+
 def public_info(account_id: int) -> dict | None:
     """잠금 상태(/lock/status)에 붙여 보여줄 오늘 손실 정보. 오늘 기록이 없으면 None."""
     c = cfg()
@@ -94,7 +158,8 @@ def public_info(account_id: int) -> dict | None:
     return {
         "enabled": c["enabled"], "pct": st.get("pct", 0.0), "stage": st.get("stage", 0),
         "warn": c["warn"], "block": c["block"], "close": c["close"],
-        "base": st.get("base"), "equity": st.get("equity"),
+        "base": st.get("base"), "equity": st.get("equity"), "reset_at": st.get("reset_at"),
+        "events": events(account_id, day_start(datetime.now(KST))),
     }
 
 

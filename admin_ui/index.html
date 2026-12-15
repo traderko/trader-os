@@ -1028,12 +1028,17 @@ function renderAccounts(s) {
       const dl = L.daily_loss && L.daily_loss.enabled
         ? `<small class="daily">오늘 손실 <b>${Number(L.daily_loss.pct || 0).toFixed(1)}%</b> · ${[['warn', '경고'], ['block', '차단'], ['close', '청산']].filter(([k]) => L.daily_loss[k]).map(([k, n]) => `${n} ${L.daily_loss[k]}%`).join(' · ')}</small>` : '';
       const lossLock = L.manual_kind === 'loss_limit';
+      const LLEV = { warn: '⚠️ 경고', block: '⛔ 진입 차단', close: '🛑 전부 청산', release: '🔓 잠금 풀기', reset: '🔄 0%부터' };
+      const dlEv = L.daily_loss && (L.daily_loss.events || []).length
+        ? `<small class="daily">오늘 기록: ${L.daily_loss.events.map((e) => `${e.t.slice(11, 16)} ${LLEV[e.kind] || esc(e.kind)}${e.pct != null ? ` ${Number(e.pct).toFixed(1)}%` : ''}`).join(' · ')}</small>` : '';
+      const dlReset = L.daily_loss && L.daily_loss.enabled
+        ? `<div><button class="btn unlock-btn" data-loss-reset="${a.id}" title="지금 평가금을 새 기준으로 오늘 손실을 0%부터 (경고 · 차단 · 청산 단계도 처음부터)">🔄 오늘 손실 0%부터</button></div>` : '';
       const kindName = { loss_limit: '일일 손실 한도', margin: '증거금 사용률 한도', whipsaw: '양방향 손절' }[L.manual_kind];
       lock = L.locked
         ? `<div class="lockbox locked"><b>🔒 잠김 · ${kindName || esc(why)}${causes}</b><small>${L.reason === 'manual' ? `${lossLock ? '다음 거래일 시작(07:00, 서머타임 아닐 때 08:00)에 풀림 · ' : ''}남은 시간 ${hm(L.remaining_sec)}` : (L.phrase_type === 'session' ? '전용 문구를 입력해야 풀립니다' : '확인 문구를 입력해야 풀립니다')}</small>
             ${L.reason === 'manual' ? (lossLock ? `<div><button class="btn unlock-btn" data-loss-release="${a.id}">손실 한도 잠금 풀기</button></div>` : '') : `<div><button class="btn unlock-btn" data-unlock="${a.id}">잠금 풀기</button></div>`}
-            <div class="unlock" id="unlock-${a.id}" hidden></div>${dl}</div>`
-        : `<div class="lockbox open"><b>🔓 거래 가능</b><small>${esc(why)}${L.reason === 'off' ? '' : ` · ${hm(L.remaining_sec)} 뒤 다시 잠김`}</small>${dl}</div>`;
+            <div class="unlock" id="unlock-${a.id}" hidden></div>${dl}${dlEv}${dlReset}</div>`
+        : `<div class="lockbox open"><b>🔓 거래 가능</b><small>${esc(why)}${L.reason === 'off' ? '' : ` · ${hm(L.remaining_sec)} 뒤 다시 잠김`}</small>${dl}${dlEv}${dlReset}</div>`;
     }
     const m = a.mt5;
     const mt5 = m ? `<dl class="kv">
@@ -2203,6 +2208,16 @@ const unlocking = () => [...document.querySelectorAll('.unlock:not([hidden])')].
 setInterval(() => { if (!document.hidden && $('dash').classList.contains('on') && !unlocking()) loadStatus(); }, 5000);
 
 $('accounts').addEventListener('click', async (e) => {
+  const rst = e.target.closest('[data-loss-reset]');
+  if (rst) {
+    if (!confirm('오늘 손실을 0%부터 다시 셀까요?\n\n지금 평가금이 새 기준이 되고, 경고 · 차단 · 청산 단계도 처음부터 다시 걸립니다.\n손실 한도 잠금이 걸려 있으면 같이 풀립니다.')) return;
+    try {
+      const r = await api(`accounts/${rst.dataset.lossReset}/loss-limit-reset`, { method: 'POST' });
+      toast('오늘 손실을 0%부터 다시 셉니다' + (r.released ? ' (잠금도 풀었습니다)' : '') + '. 2초 안에 반영됩니다.');
+      setTimeout(loadStatus, 2500);
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   const rel = e.target.closest('[data-loss-release]');
   if (rel) {
     if (!confirm('일일 손실 한도 잠금을 지금 풀까요?\n(손실 한도를 계속 쓰려면 그대로 두고, 오늘만 풀려면 확인. 끄려면 잠금 규칙 탭에서 꺼 주세요)')) return;

@@ -299,7 +299,20 @@ async def _loss_limit_loop(mt5, account_row):
                 continue
             st = LL.read_state(aid)
             day = LL.trading_day(now)
-            if st.get("day") != day:
+            if LL.take_reset(aid):
+                # 관리 화면 '🔄 0%부터' - 지금 평가금을 새 기준으로, 단계 · 입출금 보정도 처음부터 (잠금은 관리 API 가 이미 풀었음)
+                old = LL.read_state(aid)
+                LL.log_event(aid, "reset", old if old.get("day") == day else {},
+                             f"새 기준 {info.equity:,.2f}")
+                st = {"day": day, "start_equity": info.equity, "start_time": now.isoformat(), "stage": 0, "reset_at": now.isoformat()}
+                flows, flows_at, close_tries = 0.0, 0.0, 0
+                over_since.clear()
+                LL.write_state(aid, st)
+                saved_at = _time.time()
+                print(f"[loss_limit] {number} 0%부터 다시 - 기준 평가금 {info.equity:,.2f}")
+                _fcm.send("🔄 일일 손실 0%부터", f"계좌 {number}: 지금 평가금 {info.equity:,.2f} 을 새 기준으로 오늘 손실을 처음부터 셉니다.",
+                          '{"type":"daily_loss_reset","account_number":"%s"}' % number)
+            elif st.get("day") != day:
                 # 새 거래일 - 지금 평가금을 기준으로
                 st = {"day": day, "start_equity": info.equity, "start_time": now.isoformat(), "stage": 0}
                 flows, flows_at, close_tries = 0.0, 0.0, 0
@@ -330,6 +343,7 @@ async def _loss_limit_loop(mt5, account_row):
             if level > prev:
                 st["stage"] = level
                 LL.write_state(aid, st)
+                LL.log_event(aid, ("warn", "block", "close")[level - 1], st)
                 saved_at = _time.time()
                 pend_txt = ""
                 if level >= 2:

@@ -2,6 +2,8 @@
 # GET  /lock/status?account_id=1
 # POST /lock/confirm  {"account_id": 1, "phrase": "..."}
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -43,6 +45,17 @@ class ManualLockRequest(BaseModel):
     until_day_end: bool = False      # 오늘 끝까지 (다음 거래일 시작 07:00/08:00)
  
  
+@router.get("/loss-events")
+async def loss_events(account_number: int, year: int, month: int, db: AsyncSession = Depends(get_db)):
+    """일일 손실 한도 기록 (경고 · 차단 · 청산 · 잠금 풀기 · 0%부터) - 그 달 (한국 시간). 거래내역 '일' 보기에 표시"""
+    from datetime import datetime
+    from services import loss_limit
+    account_id = await _resolve_account_id(db, account_number)
+    start = datetime(year, month, 1, tzinfo=loss_limit.KST)
+    end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=loss_limit.KST)
+    return loss_limit.events(account_id, start - timedelta(days=1), end + timedelta(days=1))
+
+
 @router.get("/status")
 async def lock_status(request: Request, account_number: int, ea: str | None = None, src: str | None = None,
                       db: AsyncSession = Depends(get_db),

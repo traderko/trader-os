@@ -1073,6 +1073,8 @@ async def loss_limit_release(account_id: int, db: AsyncSession = Depends(get_db)
     acc = await _get_account(db, account_id)
     if not await lock_svc.release_loss_limit_lock(db, account_id):
         raise HTTPException(400, "일일 손실 한도로 걸린 잠금이 아닙니다.")
+    from services import loss_limit
+    loss_limit.log_event(account_id, "release", loss_limit.read_state(account_id))
     print(f"[loss_limit] {acc.account_number} 관리 화면에서 손실 한도 잠금을 풀었습니다")
     try:
         from services.fcm_service import get_fcm_service
@@ -1081,6 +1083,20 @@ async def loss_limit_release(account_id: int, db: AsyncSession = Depends(get_db)
     except Exception:
         pass
     return {"status": "released"}
+
+
+@router.post("/api/accounts/{account_id}/loss-limit-reset")
+async def loss_limit_reset(account_id: int, db: AsyncSession = Depends(get_db)):
+    """일일 손실을 0%부터 다시 - 지금 평가금을 새 기준으로 (경고 · 차단 · 청산 단계도 처음부터). 관리 화면에서만.
+    손실 한도 잠금이 걸려 있으면 같이 풂. 실제 초기화는 계좌 워커가 2초 안에 (services/loss_limit.request_reset)"""
+    from services import loss_limit
+    acc = await _get_account(db, account_id)
+    released = await lock_svc.release_loss_limit_lock(db, account_id)
+    if released:
+        loss_limit.log_event(account_id, "release", loss_limit.read_state(account_id), "0%부터 다시 하면서")
+    loss_limit.request_reset(account_id)
+    print(f"[loss_limit] {acc.account_number} 관리 화면에서 0%부터 다시" + (" (손실 한도 잠금도 풂)" if released else ""))
+    return {"status": "reset", "released": released}
 
 
 # ── 로그 ────────────────────────────────────────────────────────────

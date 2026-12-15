@@ -422,6 +422,10 @@
   .tsum small { display: block; font-size: 11.5px; color: var(--muted); }
   .tsum span { font-weight: 600; }
   .day { display: flex; justify-content: space-between; padding: 10px 14px 6px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  /* 일일 손실 한도 기록 (경고 · 차단 · 청산 · 잠금 풀기 · 0%부터) - 그날 거래 위에 */
+  .llev { padding: 8px 14px; font-size: 15px; font-weight: 600; border-bottom: 1px solid var(--line); background: rgba(242,54,69,.08); }
+  .llev.release, .llev.reset { background: rgba(41,98,255,.08); }
+  .llev small { font-weight: 400; color: var(--muted); font-size: 13.5px; }
   .day b { color: var(--text); font-weight: 600; }
   .day.flash { animation: dayflash 1.6s ease-out; }
   @keyframes dayflash { 0%, 30% { background: var(--accent-weak); } 100% { background: transparent; } }
@@ -2481,6 +2485,8 @@ async function loadTrades() {
       if (r.pending && n < 12) setTimeout(() => { if (cur()) altGet(n + 1); }, 10000);   // 서버가 뒤에서 채우는 중 - 10초마다 (최대 2분)
     }).catch(() => {});
   const alt = () => { if (altAsked) return; altAsked = true; altGet(0); };
+  api(`/lock/loss-events?year=${tYm.y}&month=${tYm.m}&account_number=${encodeURIComponent(acc.account_number)}`)
+    .then((r) => { if (cur()) { tLossEv = Array.isArray(r) ? r : []; if (trades.length) renderTrades(); } }).catch(() => {});
   try {
     await swr([path], ([list]) => {
       if (!cur()) return; trades = list;
@@ -2654,6 +2660,16 @@ function tBundleRows(items, k, km, pm) {
     return head + (isOpen ? g.map((t) => tRow(t, k, pm, ' sub')).join('') : '');
   }).join('');
 }
+let tLossEv = [];
+const LLEV = { warn: ['⚠️', '손실 한도 경고'], block: ['⛔', '손실 한도 - 새 진입 차단'], close: ['🛑', '손실 한도 - 전부 청산'],
+               release: ['🔓', '손실 한도 잠금 풀기'], reset: ['🔄', '오늘 손실 0%부터 다시'] };
+function llevRows(k) {                       // 그날(거래일) 손실 한도 기록 - 최근 것이 위
+  return tLossEv.filter((e) => dayKey(tdDate(new Date(e.t))) === k).sort((a, b) => a.t < b.t ? 1 : -1).map((e) => {
+    const [ic, name] = LLEV[e.kind] || ['•', e.kind], d = new Date(e.t);
+    const num = e.pct != null ? ` · 오늘 손실 ${Number(e.pct).toFixed(1)}%` + (e.base != null ? ` <small>(기준 ${fmt(e.base)} → ${fmt(e.equity)})</small>` : '') : '';
+    return `<div class="llev ${esc(e.kind)}">${ic} ${pad2(d.getHours())}:${pad2(d.getMinutes())} ${name}${num}${e.note ? ` <small>· ${esc(e.note)}</small>` : ''}</div>`;
+  }).join('');
+}
 function renderTrades() {
   const keep = tKeepGet();
   grpCount = new Map(); for (const t of trades) if (t.group_id) grpCount.set(t.group_id, (grpCount.get(t.group_id) || 0) + 1);
@@ -2688,6 +2704,7 @@ function renderTrades() {
     const firstC = pm && items.filter((t) => t.close_time && pm.has(t.id)).sort((a, b) => dt(a.close_time) - dt(b.close_time))[0];
     const dayPct = firstC ? ` <small class="num">${pctTxt(sum / pm.get(firstC.id).before)}</small>` : '';
     html += `<div class="day" data-day="${k}"><span><b>${k.slice(5)}</b> (${WEEK[d.getDay()]}) · ${items.length}건</span><span class="num ${cls(sum)}">${signed(sum)}${dayPct}</span></div>`;
+    html += llevRows(k);
     html += bundled ? tBundleRows(items, k, km, pm) : items.map((t) => tRow(t, k, pm)).join('');
   }
   $('tList').innerHTML = html;
