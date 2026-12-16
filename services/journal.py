@@ -63,6 +63,30 @@ C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼�
 STYLE = 9                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
+# 금액 대신 R (기본) - 일지 그림 · 묶음 설명 · 카페 글 · 텔레그램 일지에 손익 금액 · 잔고 · 수익률 % 를 쓰지 않고
+#   승패와 R 로만 (1R = 그 묶음 첫 거래 직전 잔고의 1% = 규칙의 비중 1%). 금액은 거래내역에만.
+#   settings.json "journal": {"show_money": true} 면 예전처럼 금액 · % (그림 · 요약은 모드마다 따로 저장)
+def show_money() -> bool:
+    from services.settings_service import get_settings
+    return bool((get_settings().get("journal") or {}).get("show_money", False))
+
+
+def r_of(pnl: float, bal: float) -> float | None:
+    return pnl / (bal * 0.01) if bal and bal > 0 else None
+
+
+def pnl_txt(pnl: float, bal: float, money: bool | None = None) -> str:
+    """금액 모드: +12.34$ (+5.0%) · R 모드: +5.0R (잔고를 모르면 이익 · 손실)"""
+    if show_money() if money is None else money:
+        return f"{pnl:+,.2f}$" + (f" ({pnl / bal * 100:+.1f}%)" if bal and bal > 0 else "")
+    r = r_of(pnl, bal)
+    return f"{r:+.2f}R" if r is not None else ("이익" if pnl > 0 else "손실" if pnl < 0 else "본전")
+
+
+def _mode_sfx() -> str:
+    return "" if show_money() else ".r"
+
+
 # ── 설정 · 보낸 기록 ──
 def _path() -> str:
     from db.session import DATA_DIR
@@ -204,9 +228,11 @@ def review(group: str, sess: list[dict], rs: list[dict], m1: list[dict], cs: flo
     big = [r for r in rs if r["over"]]
     maxx = max((r["x"] for r in rs), default=0.0)
     maxe = max((r["vol"] / ueff for r in rs), default=0.0) if ueff else 0.0
-    lines = [f"거래 {len(sess)}건 · {len(rs)}줄 · 손익 {pnl:+,.2f}$" + (f" (잔고 {pnl / bal * 100:+.1f}%)" if bal > 0 else "")]
+    money = show_money()
+    wins, loses = sum(1 for r in rs if r["pnl"] > 0), sum(1 for r in rs if r["pnl"] < 0)
+    lines = [f"거래 {len(sess)}건 · {len(rs)}줄 · {wins}승 {loses}패 · " + (f"손익 {pnl_txt(pnl, bal, True)}" if money else f"결과 {pnl_txt(pnl, bal, False)}")]
     if unit:
-        lines.append(f"비중 1% = {unit:.3f}lot (잔고 ${bal:,.0f}) · 가장 큰 진입 {maxx:.1f}배 · 너무 큰 줄 {len(big)}개")
+        lines.append(f"비중 1% = {unit:.3f}lot" + (f" (잔고 ${bal:,.0f})" if money else "") + f" · 가장 큰 진입 {maxx:.1f}배 · 너무 큰 줄 {len(big)}개")
         if unit < ml:
             lines.append(f"잔고가 작아 최소 {ml:g}lot 도 {ml / unit:.1f}% - 최소 랏 기준으로 봄")
         lines.append(f"같은 방향 최대 동시 {stack:g}lot = 1%의 {stack / unit:.1f}배")
@@ -233,7 +259,7 @@ def review(group: str, sess: list[dict], rs: list[dict], m1: list[dict], cs: flo
     if best:
         i = rs.index(best) + 1
         fav, _ = excursion(best, m1)
-        good = (f"#{i} {best['side']} {best['vol']:g}lot → {best['pnl']:+.2f}$ ({(best['pc'] - best['po']) * _dir(best['side']):+.1f}pt)"
+        good = (f"#{i} {best['side']} {best['vol']:g}lot → {pnl_txt(best['pnl'], bal, money).split(' (')[0]} ({(best['pc'] - best['po']) * _dir(best['side']):+.1f}pt)"
                 + (" · 비중을 지킨 채 길게 들고 감" if fav and abs(best['pc'] - best['po']) >= 0.5 * fav else ""))
     return {"lines": lines, "bad": bad, "good": good, "unit": unit, "bal": bal, "pnl": pnl, "dd": dd_pct,
             "flips": flips, "revenge": revenge, "spots": spots, "maxx": maxx}
@@ -709,13 +735,14 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     _osc_panel(ad1, w1, o1, "di", 3600, True)
     pnl = rv["pnl"]
     wd = "월화수목금토일"[d0.weekday()]
-    fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl:+,.2f}$"
-                 + (f" ({pnl / rv['bal'] * 100:+.1f}%)" if rv["bal"] else ""),
+    money = show_money()
+    fig.suptitle(f"{acc_name} · {lab} · {d0:%m/%d}({wd}) {d0:%H:%M} ~ {d1:%H:%M} · {len(sess)}건 · {pnl_txt(pnl, rv['bal'], money)}",
                  color=UP if pnl >= 0 else DN, fontsize=16, x=0.02, ha="left", y=1 - 0.13 / fig_h)
     # 표
     at = fig.add_axes(R["tb"])
     at.axis("off")
-    hdr = ["#", "진입 → 청산", "방향 · 랏", "손익 $", "pt", "최대 이익", "최대 손실", "1% 대비"]
+    hdr = ["#", "진입 → 청산", "방향 · 랏", "손익 $" if money else "R", "pt", "최대 이익", "최대 손실", "1% 대비"]
+    rcell = (lambda v: f"{v:+,.2f}") if money or not rv["bal"] else (lambda v: f"{v / (rv['bal'] * 0.01):+.2f}")
     show = list(enumerate(rs, 1))
     if len(show) > MAX_ROWS:
         show = show[:MAX_ROWS // 2] + [None] + show[-(MAX_ROWS // 2 - 1):]
@@ -729,7 +756,7 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
         fav, adv = excursion(r, m1 or c5)
         pt = (r["pc"] - r["po"]) * _dir(r["side"])
         cells.append([f"#{k}", f"{datetime.fromtimestamp(r['open'], KST):%H:%M} → {datetime.fromtimestamp(r['close'], KST):%H:%M}",
-                      f"{r['side']} {r['vol']:g}" + (f" ({r['n']}건)" if r["n"] > 1 else ""), f"{r['pnl']:+,.2f}", f"{pt:+.1f}",
+                      f"{r['side']} {r['vol']:g}" + (f" ({r['n']}건)" if r["n"] > 1 else ""), rcell(r["pnl"]), f"{pt:+.1f}",
                       f"+{fav:.1f}", f"-{adv:.1f}", f"{r['x']:.1f}배" if r.get("x") else "-"])
         c = UP if r["pnl"] >= 0 else DN
         colors.append([FG, FG, "#4CAF50" if r["side"] == "BUY" else "#FF5252", c, c, UP, DN,
@@ -897,7 +924,7 @@ def _png_dir() -> str:
 
 
 def _png_path(key: str) -> str:
-    return os.path.join(_png_dir(), f"{key}.v{STYLE}.png")
+    return os.path.join(_png_dir(), f"{key}.v{STYLE}{_mode_sfx()}.png")
 
 
 def sess_key(d: date, aid: int, group: str, sess: list[dict]) -> str:
@@ -947,7 +974,7 @@ async def _make(key: str) -> None:
 
 def info_path(key: str) -> str:
     """묶음 규칙 점검 요약 (JSON) - 카페 글 설명 · 분석에 씀"""
-    return os.path.join(_png_dir(), key + ".json")
+    return os.path.join(_png_dir(), key + _mode_sfx() + ".json")
 
 
 # ── 조작 가능한 차트 (웹 - Lightweight Charts) 용 데이터 ──
@@ -1204,10 +1231,9 @@ async def worst_cmd(live, client, token, cid: str, arg: str = "") -> None:
     lines = [f"📒 <b>잘못된 순 · {span}</b> · 묶음 {len(items)}개" + (f" 중 {len(top)}개" if len(items) > len(top) else ""), ""]
     for i, x in enumerate(top, 1):
         d0 = datetime.fromtimestamp(x["t0"], KST)
-        pct = f" ({x['pnl'] / x['bal'] * 100:+.1f}%)" if x["bal"] else ""
         who = (names.get(x["aid"]) + " · ") if names else ""
         lines.append(f"<b>{i}.</b> {d0:%m/%d}({'월화수목금토일'[d0.weekday()]}) {d0:%H:%M} · {who}{LABEL.get(x['group'], x['group'])} · "
-                     f"{x['n']}건 · <b>{x['pnl']:+,.2f}$</b>{pct}")
+                     f"{x['n']}건 · <b>{pnl_txt(x['pnl'], x['bal'])}</b>")
         lines.append("   ✋ " + (" · ".join(x["why"]) if x["why"] else "큰 문제 없음"))
     lines += ["", "<i>번호를 누르면 그 묶음 일지(그림)를 보내요 · 점수 = 묶음 손실 최대 % + 비중 초과 + 반대 진입 · 재진입 + 손실 %</i>"]
     btns = [{"text": str(i), "callback_data": f"jr:{x['key']}"} for i, x in enumerate(top, 1) if len(f"jr:{x['key']}".encode()) <= 64]

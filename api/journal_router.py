@@ -6,7 +6,7 @@
 #                                                   redraw=1: 저장된 그림을 지우고 다시 그림 (웹 '다시 그리기')
 #                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
 #   GET /journal/chart/{key}?tf=5m                  조작 가능한 차트(웹 Lightweight Charts)용 봉 · 거래 · 가격선 (1m · 5m · 1h)
-#   GET /journal/post?start=2026-12-07&end=2026-12-11   카페 글 틀 (services/cafe_post.py) - 제목 · 날짜별 사진 자리 · 일일 수익률
+#   GET /journal/post?start=2026-12-07&end=2026-12-11   카페 글 틀 (services/cafe_post.py) - 제목 · 날짜별 사진 자리 · 일일 결과(승패 · R)
 #   GET /journal/note/{key}                         사진 밑 설명 - 아직이면 그리기 시작하고 {"pending": true} (202)
 #   GET /journal/post/analysis?start=…&end=…        <AI 분석> - 묶음 규칙 점검을 모아서 (그림을 다 그린 뒤)
 #   그린 그림은 data/journal/ 에 저장 - 다음부터 바로
