@@ -1073,6 +1073,7 @@
     <input type="date" id="jrDay">
     <button class="btn small ghost" id="jrNext">▶</button>
     <button class="btn small ghost" id="jrToday">오늘</button>
+    <button class="btn small ghost" id="jrMoney" title="일지 화면에서만 손익 금액 · % 를 보기 (카페 글 · 그림 복사는 언제나 승패 · R)">💵 금액 보기</button>
     <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림 (카페 글을 열어 둔 상태에서는 카페 글의 그림 전부)">🔄 전부 다시 그리기</button>
     <button class="btn small" id="jrPost" title="기간을 정해 네이버 카페에 올릴 글 (날짜별 사진 · 설명 · 일일 결과(승패 · R) · 분석)">✍ 카페 글</button>
   </div>
@@ -4910,30 +4911,43 @@ new ResizeObserver(setStickyVars).observe($('tBar'));
 let EV = null;
 // ── 일지 탭 (api/journal_router.py) - 묶음마다 그림, 없으면 서버가 그리는 동안 3초마다 다시 물어봄 ──
 let jrDay = ss.get('jrDay', null), jrToken = 0, jrToday = null;
+/* 💵 금액 보기 - 켜면 이 화면(목록 · 그림 · 차트)만 금액 · %. 끄면 승패 · R (기본). 카페 글 · 📋 그림 복사는 언제나 R 그림 */
+let jrMoney = !!store.get('jrMoney', false);
+function jrMoneyBtn() { const b = $('jrMoney'); b.textContent = jrMoney ? '📐 R로 보기' : '💵 금액 보기'; b.classList.toggle('ghost', !jrMoney); }
+jrMoneyBtn();
+$('jrMoney').onclick = () => { jrMoney = !jrMoney; store.set('jrMoney', jrMoney); jrMoneyBtn(); loadJournal(); };
+function jrPngUrl(key, redraw, money) { const q = new URLSearchParams(); if (redraw) q.set('redraw', '1'); if (money) q.set('money', '1'); const s = q.toString(); return BASE + '/journal/png/' + key + (s ? '?' + s : ''); }
+/* R 그림 받기 (금액 보기 중 복사할 때) - 아직이면 null */
+async function jrRBlob(key) { const r = await fetch(jrPngUrl(key, false, false), { cache: 'no-store' }); return r.status === 200 ? r.blob() : null; }
 function jrShift(n) {
   const d = new Date((jrDay || $('jrDay').value) + 'T00:00:00'); d.setDate(d.getDate() + n);
   jrDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; loadJournal();
 }
 async function jrImg(img, key, tok, redraw) {
+  const money = jrMoney;
   for (let i = 0; i < 40 && tok === jrToken; i++) {
     try {
-      const r = await fetch(BASE + '/journal/png/' + key + (redraw && i === 0 ? '?redraw=1' : ''), { cache: 'no-store' });
-      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img.onclick = () => window.open(u, '_blank'); /* 그림은 그림으로 크게 (차트는 '📈 차트로 보기' 버튼) */ img.nextElementSibling.hidden = true; return; }
+      const r = await fetch(jrPngUrl(key, redraw && i === 0, money), { cache: 'no-store' });
+      if (r.status === 200) { const bl = await r.blob(); const u = URL.createObjectURL(bl); img.src = u; img._blob = bl; img._money = money; img.onclick = () => window.open(u, '_blank'); /* 그림은 그림으로 크게 (차트는 '📈 차트로 보기' 버튼) */ img.nextElementSibling.hidden = true; return; }
       if (r.status !== 202) { img.nextElementSibling.textContent = '그림 실패: ' + ((await r.json().catch(() => ({}))).detail || r.status); return; }
     } catch (e) { img.nextElementSibling.textContent = '그림 실패: ' + e.message; return; }
     await new Promise((ok) => setTimeout(ok, 3000));
   }
 }
+function jrRes(s) {
+  const v = jrMoney && s.pnl != null ? s.pnl : s.r, u = jrMoney && s.pnl != null ? '$' : 'R';
+  return `<span style="color:${v >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${v >= 0 ? '+' : ''}${v.toFixed(2)}${u}</span>`;
+}
 async function loadJournal() {
   const tok = ++jrToken;
-  const q = new URLSearchParams(); if (jrDay) q.set('day', jrDay); if (acc) q.set('account_number', acc.account_number);
+  const q = new URLSearchParams(); if (jrDay) q.set('day', jrDay); if (acc) q.set('account_number', acc.account_number); if (jrMoney) q.set('money', '1');
   let d; try { d = await api('/journal?' + q); } catch (e) { $('jrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   if (tok !== jrToken) return;
   jrDay = d.day; jrToday = d.today; $('jrDay').value = d.day; $('jrNext').disabled = d.day >= d.today;
   if (ss.get('cpOpen', false) && !cp.started) cpShow();
   if (!d.sessions.length) { $('jrBody').innerHTML = '<div class="empty">이 날 청산한 거래가 없어요</div>'; return; }
   const t = (x) => new Date(x * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
-  $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · <span style="color:${s.pnl >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${s.pnl >= 0 ? '+' : ''}${s.pnl.toFixed(2)}$</span></h3>`
+  $('jrBody').innerHTML = d.sessions.map((s) => `<div class="jrcard"><h3>${esc(s.label)} · ${t(s.t0)}~${t(s.t1)} · ${s.n}건 · ${s.win}승 ${s.loss}패 · ${jrRes(s)}</h3>`
     + `<img data-key="${esc(s.key)}" alt=""><p class="hint2">그리는 중…</p>`
     + `<div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn small ghost jrcp">📋 그림 복사 (카페 붙여넣기)</button>`
     + `<button class="btn small ghost jrcv" data-key="${esc(s.key)}">📈 차트로 보기 (확대 · 이동)</button>`
@@ -4947,14 +4961,17 @@ $('jrBody').addEventListener('click', async (e) => {
   // 복사: 그림 데이터를 그대로 클립보드에 (오른쪽 클릭 '이미지 복사'는 blob: 주소가 같이 가서 카페 편집기가 못 읽음)
   if (e.target.closest('.jrcp')) {
     if (!cimg._blob) return toast('그림이 아직 없어요');
-    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': cimg._blob })]); toast('복사했어요 - 카페 글쓰기에서 Ctrl+V'); }
+    /* 금액 그림은 카페에 안 가게 - 복사는 언제나 R 그림 */
+    let bl = cimg._blob;
+    if (cimg._money) { try { bl = await jrRBlob(card.querySelector('.jrcv').dataset.key); } catch { bl = null; } if (!bl) return toast('카페용(R) 그림을 그리는 중이에요 - 몇 초 뒤 다시 눌러 주세요'); }
+    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': bl })]); toast('복사했어요 (승패 · R 그림) - 카페 글쓰기에서 Ctrl+V'); }
     catch (err) { toast('복사가 안 돼요 (' + err.message + ') - ⬇ 저장 후 사진으로 올리세요'); }
     return;
   }
   if (e.target.closest('.jrcv')) return jvOpen(e.target.closest('.jrcv').dataset.key, card.querySelector('h3').textContent);
   if (e.target.closest('.jrdl')) {
     if (!cimg._blob) return toast('그림이 아직 없어요');
-    const a = document.createElement('a'); a.href = URL.createObjectURL(cimg._blob); a.download = e.target.closest('.jrdl').dataset.name; a.click();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(cimg._blob); a.download = e.target.closest('.jrdl').dataset.name.replace(/\.png$/, cimg._money ? '_금액.png' : '.png'); a.click();
     return;
   }
   const b = e.target.closest('.jrre'); if (!b) return;
@@ -5104,12 +5121,12 @@ function jvSummary(sel) {
   }
   const f = (v) => v.toFixed(d.digits), hm = (t) => new Date(t * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
   const sel_ = new Set(sel || []);
-  $('jvInfo').innerHTML = jvSeg() + '<div class="jvtbw"><table class="jvtb"><tr><th>#</th><th>진입 → 청산</th><th>방향 · 랏</th><th>진입가</th><th>청산가</th><th>손익 $</th><th>pt</th><th>최대 이익</th><th>최대 손실</th><th>1% 대비</th></tr>'
+  $('jvInfo').innerHTML = jvSeg() + '<div class="jvtbw"><table class="jvtb"><tr><th>#</th><th>진입 → 청산</th><th>방향 · 랏</th><th>진입가</th><th>청산가</th><th>' + (d.unit === 'R' ? 'R' : '손익 $') + '</th><th>pt</th><th>최대 이익</th><th>최대 손실</th><th>1% 대비</th></tr>'
     + d.trades.map((r) => `<tr data-n="${r.n}" class="${sel_.has(r.n) ? 'sel' : ''}"><td>#${r.n}</td><td>${hm(r.open)} → ${hm(r.close)}</td>`
       + `<td class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</td><td>${f(r.po)}</td><td>${f(r.pc)}</td>`
       + `<td class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}</td><td class="${r.pt >= 0 ? 'u' : 'd'}">${r.pt >= 0 ? '+' : ''}${r.pt}</td>`
       + `<td class="u">+${r.fav}</td><td class="d">-${r.adv}</td><td class="${r.over ? 'd' : ''}">${r.x ? r.x + '배' : '-'}</td></tr>`).join('')
-    + `</table></div><span class="m">줄을 누르면 차트가 그 거래로 이동 · 합계 ${d.trades.reduce((a, r) => a + r.pnl, 0) >= 0 ? '+' : ''}${d.trades.reduce((a, r) => a + r.pnl, 0).toFixed(2)}$</span>`;
+    + `</table></div><span class="m">줄을 누르면 차트가 그 거래로 이동 · 합계 ${d.trades.reduce((a, r) => a + r.pnl, 0) >= 0 ? '+' : ''}${d.trades.reduce((a, r) => a + r.pnl, 0).toFixed(2)}${d.unit === 'R' ? 'R' : '$'}</span>`;
   if (sel_.size) { const tr = $('jvInfo').querySelector('tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
 }
 $('jvInfo').addEventListener('click', (e) => {
@@ -5127,7 +5144,7 @@ function jvTradeInfo(ts) {
   if (jvPane === 'trades') return jvSummary(hit.map((r) => r.n));      // 표에서 그 거래 줄을 표시
   const f = (v) => v.toFixed(d.digits);
   $('jvInfo').innerHTML = hit.map((r) => `<b>#${r.n}</b> <span class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</span> · `
-    + `${jvFmtT(r.open)} ${f(r.po)} → ${jvFmtT(r.close)} ${f(r.pc)} · <span class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}$ (${r.pt >= 0 ? '+' : ''}${r.pt}pt)</span>`
+    + `${jvFmtT(r.open)} ${f(r.po)} → ${jvFmtT(r.close)} ${f(r.pc)} · <span class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}${d.unit === 'R' ? 'R' : '$'} (${r.pt >= 0 ? '+' : ''}${r.pt}pt)</span>`
     + ` · 최대 이익 <span class="u">+${r.fav}</span> · 최대 손실 <span class="d">-${r.adv}</span>`
     + (r.x ? ` · 1% 대비 <span class="${r.over ? 'd' : ''}">${r.x}배</span>` : '')).join('<br>');
 }
@@ -5135,7 +5152,7 @@ async function jvLoad() {
   const tok = jv.key + jv.tf;
   document.querySelectorAll('#jvTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === jv.tf));
   $('jvInfo').textContent = '불러오는 중…';
-  let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf); } catch (e) { $('jvInfo').textContent = e.message; return; }
+  let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf + (jrMoney ? '&money=1' : '')); } catch (e) { $('jvInfo').textContent = e.message; return; }
   if (tok !== jv.key + jv.tf || $('jv').hidden) return;
   jv.data = d;
   jvSubKill();

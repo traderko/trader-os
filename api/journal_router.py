@@ -2,7 +2,7 @@
 #
 # 매매일지 자동 차트 (웹 '일지' 탭) - 그리기는 services/journal.py
 #   GET /journal?day=2026-12-10&account_number=…   그날(한국 07:00 기준) 거래 묶음 목록 (그림 없이 - 빠름)
-#   GET /journal/png/{key}?redraw=1                 묶음 그림 PNG - 아직 없으면 그리기 시작하고 {"pending": true} (202)
+#   GET /journal/png/{key}?redraw=1&money=1         묶음 그림 PNG (money=1: 금액 그림 - 웹 일지 '💵 금액 보기' · 없으면 R 그림, 카페 글은 언제나 R) - 아직 없으면 그리기 시작하고 {"pending": true} (202)
 #                                                   redraw=1: 저장된 그림을 지우고 다시 그림 (웹 '다시 그리기')
 #                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
 #   GET /journal/chart/{key}?tf=5m                  조작 가능한 차트(웹 Lightweight Charts)용 봉 · 거래 · 가격선 (1m · 5m · 1h)
@@ -25,19 +25,19 @@ router = APIRouter(prefix="/journal", tags=["journal"])
 
 
 @router.get("")
-async def day_list(day: str | None = None, account_number: int | None = None, db: AsyncSession = Depends(get_db)):
+async def day_list(day: str | None = None, account_number: int | None = None, money: bool = False, db: AsyncSession = Depends(get_db)):
     try:
         d = date.fromisoformat(day) if day else journal.trading_day()
     except ValueError:
         raise HTTPException(400, "날짜는 2026-12-10 처럼")
     acc = await get_account_or_default(db, account_number) if account_number else None
     return {"day": d.isoformat(), "today": journal.trading_day().isoformat(),
-            "sessions": await journal.list_day(d, acc.id if acc else None)}
+            "sessions": await journal.list_day(d, acc.id if acc else None, money)}
 
 
 @router.get("/png/{key}")
-async def png(key: str, redraw: bool = False):
-    st = journal.png_status(key, redraw)
+async def png(key: str, redraw: bool = False, money: bool = False):
+    st = journal.png_status(key, redraw, money)
     if st.get("error"):
         raise HTTPException(404, st["error"])
     if st.get("pending"):
@@ -46,9 +46,9 @@ async def png(key: str, redraw: bool = False):
 
 
 @router.get("/chart/{key}")
-async def chart(key: str, tf: str = "5m"):
+async def chart(key: str, tf: str = "5m", money: bool = False):
     try:
-        return await journal.chart_data(key, tf)
+        return await journal.chart_data(key, tf, money)
     except ValueError as e:
         raise HTTPException(404, str(e))
 

@@ -7,8 +7,8 @@
 #   <26년 12월 7일 (월) - 나스닥>   사진 · 설명 · 사진 · 설명 …   (그날 거래 묶음마다 - services/journal.py 그림)
 #   …  (종목마다 날짜 순서)
 #   ---------------------------------------
-#   <일일 결과>     날마다 종목별 승패 · R (1R = 그 거래 직전 잔고의 1%) · 이긴 날 / 진 날 - 금액 · 수익률은 안 씀 (journal.show_money)
-#                   (settings "journal": {"show_money": true} 면 예전 <일일 수익률> - 손익 금액 · 잔고 대비 %)
+#   <일일 결과>     날마다 종목별 승패 · R (1R = 그 거래 직전 잔고의 1%) · 이긴 날 / 진 날
+#   카페 글은 언제나 승패 · R 만 - 손익 금액 · 잔고 · 수익률은 설정과 상관없이 절대 안 씀 (그림 · 설명 · 분석 모두)
 #   ---------------------------------------
 #   <AI 분석>       묶음마다 규칙 점검(비중 1% · 묶음 손실 10% · 방향 바꾸기 · 복수 진입 · 매물대 위치)을 모아 자동으로 씀
 #   ---------------------------------------
@@ -106,33 +106,6 @@ def _daily_r(data: dict, groups: list[str]) -> str:
     return "\n".join(lines)
 
 
-def _daily(data: dict, groups: list[str]) -> str:
-    """<일일 수익률> 본문 (금액 모드)"""
-    lines, tot, win, lose = [], 0.0, 0, 0
-    for d, by in data.items():
-        if not by:
-            continue
-        per: dict[str, float] = {}
-        bal0: dict[int, float] = {}
-        for (a, g), ts in by.items():
-            per[g] = per.get(g, 0.0) + sum(t["pnl"] for t in ts)
-            first = min(ts, key=lambda t: t["close"])
-            if first.get("bal") and (a not in bal0 or first["close"] < bal0[a][1]):
-                bal0[a] = (first["bal"], first["close"])
-        s = sum(per.values())
-        bal = sum(b for b, _ in bal0.values())
-        tot += s
-        win += s > 0
-        lose += s < 0
-        parts = " · ".join(f"{journal.LABEL.get(g, g)} {_money(per[g])}" for g in groups if g in per)
-        pct = f" ({s / bal * 100:+.2f}%)" if bal > 0 else ""
-        lines.append(f"{d.month}/{d.day} ({WD[d.weekday()]})  {parts}  →  {_money(s)}{pct}")
-    if not lines:
-        return "거래 없음"
-    lines += ["", f"합계 {_money(tot)} · 이긴 날 {win} · 진 날 {lose}"]
-    return "\n".join(lines)
-
-
 async def post(start: date, end: date, aid: int | None = None) -> dict:
     """글 틀 - blocks: text {s} · img {key, name} · note {key} · analysis"""
     _check(start, end)
@@ -160,16 +133,18 @@ async def post(start: date, end: date, aid: int | None = None) -> dict:
                 B.append({"t": "img", "key": k, "name": f"{len(keys):02d}_{d:%m%d}_{journal.LABEL.get(g, g)}_{t0:%H%M}.png"})
                 B.append({"t": "note", "key": k})
         B.append({"t": "text", "s": SEP})
-    money = journal.show_money()
-    B += [{"t": "text", "s": "<일일 수익률>" if money else "<일일 결과>"},
-          {"t": "text", "s": _daily(data, groups) if money else _daily_r(data, groups)}, {"t": "text", "s": SEP},
+    B += [{"t": "text", "s": "<일일 결과>"},
+          {"t": "text", "s": _daily_r(data, groups)}, {"t": "text", "s": SEP},
           {"t": "text", "s": "<AI 분석>"}, {"t": "analysis"}, {"t": "text", "s": SEP}, {"t": "text", "s": "감사합니다."}]
     return {"start": start.isoformat(), "end": end.isoformat(), "groups": groups, "keys": keys, "blocks": B}
 
 
 def _load(key: str) -> dict | None:
+    """R 모드 요약 (카페 글은 언제나 R)"""
+    with journal.money_mode(False):
+        path = journal.info_path(key)
     try:
-        with open(journal.info_path(key), encoding="utf-8") as fp:
+        with open(path, encoding="utf-8") as fp:
             return json.load(fp)
     except (FileNotFoundError, ValueError):
         return None
@@ -180,7 +155,7 @@ def note_text(info: dict) -> str:
     bal = info.get("bal") or 0
     rows = info.get("rows") or []
     wl = f" · {sum(1 for r in rows if r['pnl'] > 0)}승 {sum(1 for r in rows if r['pnl'] < 0)}패" if rows else ""
-    out = [f"{t(info['t0'])}~{t(info['t1'])} · {info['n']}건{wl} · {journal.pnl_txt(info['pnl'], bal)}"]
+    out = [f"{t(info['t0'])}~{t(info['t1'])} · {info['n']}건{wl} · {journal.pnl_txt(info['pnl'], bal, False)}"]
     out += (info.get("lines") or [])[1:]                  # 첫 줄(건수 · 손익)은 위와 같음
     if info.get("good"):
         out.append(f"👍 잘한 것: {info['good']}")
@@ -195,8 +170,10 @@ def note(key: str) -> dict:
     if info:
         return {"text": note_text(info)}
     # 예전에 그린 그림(요약 JSON 이 없음)은 다시 그려서 요약을 만듦
-    redraw = os.path.exists(journal._png_path(key)) and not (journal._jobs.get(key) and not journal._jobs[key].done())
-    st = journal.png_status(key, redraw)
+    with journal.money_mode(False):
+        jk = journal.job_key(key)
+        redraw = os.path.exists(journal._png_path(key)) and not (journal._jobs.get(jk) and not journal._jobs[jk].done())
+    st = journal.png_status(key, redraw, money=False)
     if st.get("error"):
         return {"error": st["error"]}
     info = _load(key)
@@ -211,7 +188,7 @@ async def analysis(start: date, end: date, aid: int | None = None) -> dict:
     infos = [(k, i) for k, i in infos if i]
     if not infos:
         return {"text": "(그림을 다 그린 뒤에 만들어져요)", "missing": missing}
-    money = journal.show_money()
+    money = False                                         # 카페 글은 언제나 R
     # 금액 모드가 아니면 손익을 R 로 (1R = 그 묶음 첫 거래 직전 잔고의 1%) - 아래 계산은 그대로, 단위만 바뀜
     rs = [dict(r, pnl=r["pnl"] if money else (journal.r_of(r["pnl"], i.get("bal") or 0) or 0.0)) for _, i in infos for r in i.get("rows") or []]
     _v = (lambda i: i["pnl"]) if money else (lambda i: journal.r_of(i["pnl"], i.get("bal") or 0) or 0.0)   # noqa: E731

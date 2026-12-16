@@ -26,6 +26,8 @@
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import asyncio
 import io
 import json
@@ -65,10 +67,28 @@ STYLE = 9                    # 그림 모양을 바꾸면 올림 - 저장해 둔
 
 # 금액 대신 R (기본) - 일지 그림 · 묶음 설명 · 카페 글 · 텔레그램 일지에 손익 금액 · 잔고 · 수익률 % 를 쓰지 않고
 #   승패와 R 로만 (1R = 그 묶음 첫 거래 직전 잔고의 1% = 규칙의 비중 1%). 금액은 거래내역에만.
-#   settings.json "journal": {"show_money": true} 면 예전처럼 금액 · % (그림 · 요약은 모드마다 따로 저장)
+#   웹 일지 탭: '💵 금액 보기' 버튼을 누르면 그 화면만 금액 · % (요청마다 money=1 - money_mode)
+#   카페 글 (services/cafe_post.py): 언제나 R - 금액은 절대 안 씀
+#   텔레그램 일지: settings.json "journal": {"show_money": true} 면 금액 (그림 · 요약은 모드마다 따로 저장)
+_MONEY: contextvars.ContextVar = contextvars.ContextVar("journal_money", default=None)
+
+
 def show_money() -> bool:
+    v = _MONEY.get()
+    if v is not None:
+        return bool(v)
     from services.settings_service import get_settings
     return bool((get_settings().get("journal") or {}).get("show_money", False))
+
+
+@contextlib.contextmanager
+def money_mode(on: bool | None):
+    """이 안에서만 금액 모드를 정함 (None = 설정대로) - 여기서 시작한 그리기 작업도 같은 모드로 그림"""
+    tok = _MONEY.set(on)
+    try:
+        yield
+    finally:
+        _MONEY.reset(tok)
 
 
 def r_of(pnl: float, bal: float) -> float | None:
@@ -183,9 +203,14 @@ def _zone_spot(is_buy: bool, price: float, z: dict | None) -> str:
     return "끝자락" if f <= 1 / 3 else "중간" if f <= 2 / 3 else "불리"
 
 
+def _sess_bal(sess: list[dict]) -> float:
+    """묶음 잔고 = 먼저 청산한 거래의 직전 잔고 (1R = 이것의 1%)"""
+    return next((t["bal"] for t in sorted(sess, key=lambda x: x["close"]) if t.get("bal")), 0.0) or 0.0
+
+
 def review(group: str, sess: list[dict], rs: list[dict], m1: list[dict], cs: float, z: dict | None) -> dict:
     """규칙 점검 결과 {lines, bad, good, unit, bal, dd, ...}"""
-    bal = next((t["bal"] for t in sorted(sess, key=lambda x: x["close"]) if t.get("bal")), 0.0) or 0.0
+    bal = _sess_bal(sess)
     step = STEP.get(group)
     unit = bal * 0.01 / (step * cs) if bal > 0 and step and cs > 0 else 0.0
     ml = MIN_LOT.get(group, 0.01)
@@ -927,13 +952,28 @@ def _png_path(key: str) -> str:
     return os.path.join(_png_dir(), f"{key}.v{STYLE}{_mode_sfx()}.png")
 
 
+def _txt_path(key: str) -> str:
+    return os.path.join(_png_dir(), key + _mode_sfx() + ".txt")
+
+
+def job_key(key: str) -> str:
+    """그리는 작업 이름 - 금액 · R 그림은 따로 그림"""
+    return key + _mode_sfx()
+
+
 def sess_key(d: date, aid: int, group: str, sess: list[dict]) -> str:
     tk = sorted(t["ticket"] for t in sess)
     return f"{d:%Y%m%d}_{aid}_{group}_{tk[0]}_{tk[-1]}_{len(tk)}"
 
 
-async def list_day(d: date, aid: int | None = None) -> list[dict]:
-    """그날 묶음 목록 (그림 없이 - 빠름)"""
+async def list_day(d: date, aid: int | None = None, money: bool = False) -> list[dict]:
+    """그날 묶음 목록 (그림 없이 - 빠름) · r = 묶음 결과 R (그림 · 설명과 같은 기준) · pnl(금액)은 money 일 때만"""
+    with money_mode(money):
+        return await _list_day(d, aid)
+
+
+async def _list_day(d: date, aid: int | None) -> list[dict]:
+    money = show_money()
     f, t = day_range(d)
     out = []
     for (a, g), ts in sorted((await _trades(f, t, aid)).items()):
@@ -941,7 +981,9 @@ async def list_day(d: date, aid: int | None = None) -> list[dict]:
             rs = rows(s)
             out.append({"key": sess_key(d, a, g, s), "account_id": a, "group": g, "label": LABEL.get(g, g),
                         "t0": min(x["open"] for x in s), "t1": max(x["close"] for x in s), "n": len(s), "rows": len(rs),
-                        "pnl": round(sum(x["pnl"] for x in s), 2),
+                        "pnl": round(sum(x["pnl"] for x in s), 2) if money else None,
+                        "r": round(r_of(sum(x["pnl"] for x in s), _sess_bal(s)) or 0.0, 2),
+                        "win": sum(1 for x in s if x["pnl"] > 0), "loss": sum(1 for x in s if x["pnl"] < 0),
                         "ready": os.path.exists(_png_path(sess_key(d, a, g, s)))})
     out.sort(key=lambda x: x["t0"])
     return out
@@ -966,7 +1008,7 @@ async def _make(key: str) -> None:
     with open(path + ".tmp", "wb") as fp:
         fp.write(png)
     os.replace(path + ".tmp", path)
-    with open(os.path.join(_png_dir(), key + ".txt"), "w", encoding="utf-8") as fp:
+    with open(_txt_path(key), "w", encoding="utf-8") as fp:
         fp.write(msg)
     with open(info_path(key), "w", encoding="utf-8") as fp:
         json.dump(info, fp, ensure_ascii=False)
@@ -982,13 +1024,24 @@ CHART_TF = {"1m": (3 * 3600, 2 * 3600), "5m": (14 * 3600, 8 * 3600), "1h": (10 *
 _chart_cache: dict[tuple[str, str], tuple[float, dict]] = {}
 
 
-async def chart_data(key: str, tf: str) -> dict:
+async def chart_data(key: str, tf: str, money: bool = False) -> dict:
+    """money=False 면 거래 손익을 R 로 바꿔 보냄 (pnl 자리에 R · unit:"R")"""
+    with money_mode(money):
+        res = await _chart_data(key, tf)
+    if money:
+        return res
+    bal = res.get("bal") or 0
+    return {**res, "unit": "R", "trades": [dict(r, pnl=round(r_of(r["pnl"], bal) or 0.0, 2)) for r in res["trades"]]}
+
+
+async def _chart_data(key: str, tf: str) -> dict:
     """{group, label, tf, digits, candles:[{time,open,high,low,close}], trades:[…], levels:[{name, price}], lines:[…]}
     캔들 시각 = UTC epoch 초 (웹이 한국 시각으로 보여 줌) · 10분 동안 기억"""
     import re
     if not re.fullmatch(r"\d{8}_\d+_[a-z]+_\d+_\d+_\d+", key or "") or tf not in CHART_TF:
         raise ValueError("잘못된 요청")
-    hit = _chart_cache.get((key, tf))
+    ck = (key, tf + _mode_sfx())
+    hit = _chart_cache.get(ck)
     if hit and time.time() - hit[0] < 600:
         return hit[1]
     from services import grid, symbols, zones
@@ -1032,8 +1085,9 @@ async def chart_data(key: str, tf: str) -> dict:
     res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1, "boxes": boxes,
            "t0": int(t0), "t1": int(t1), "candles": candles, "trades": out_rows,
            "levels": [{"name": n, "price": p} for n, p in lv],
-           "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid)}
-    _chart_cache[(key, tf)] = (time.time(), res)
+           "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid),
+           "bal": rv.get("bal") or 0, "unit": "$"}
+    _chart_cache[ck] = (time.time(), res)
     for k in [k for k, v in _chart_cache.items() if time.time() - v[0] > 600]:
         _chart_cache.pop(k, None)
     return res
@@ -1070,24 +1124,31 @@ async def ob_boxes(aid: int, g: str, t_from: float, end: float) -> list[dict]:
              "label": f"{nm} 시가박스"} for nm, ot, h, l in opening_boxes(c1h_all, t_from, end)]
 
 
-def png_status(key: str, redraw: bool = False) -> dict:
-    """{ready, path} 또는 그리는 중 {pending} · 실패 {error} - 없으면 그리기 시작 · redraw = 저장된 그림을 지우고 다시"""
+def png_status(key: str, redraw: bool = False, money: bool | None = False) -> dict:
+    """{ready, path} 또는 그리는 중 {pending} · 실패 {error} - 없으면 그리기 시작 · redraw = 저장된 그림을 지우고 다시
+    money: True 금액 그림 · False R 그림 (기본 - 카페 글도 이것) · None 설정대로"""
+    with money_mode(money):
+        return _png_status(key, redraw)
+
+
+def _png_status(key: str, redraw: bool) -> dict:
     import re
     if not re.fullmatch(r"\d{8}_\d+_[a-z]+_\d+_\d+_\d+", key or ""):
         return {"error": "잘못된 묶음 이름"}
     path = _png_path(key)
-    if redraw and not (_jobs.get(key) and not _jobs[key].done()):
-        _jobs.pop(key, None)
-        for p in (path, os.path.join(_png_dir(), key + ".txt"), info_path(key)):
+    jk = job_key(key)
+    if redraw and not (_jobs.get(jk) and not _jobs[jk].done()):
+        _jobs.pop(jk, None)
+        for p in (path, _txt_path(key), info_path(key)):
             try:
                 os.remove(p)
             except FileNotFoundError:
                 pass
     if os.path.exists(path):
         return {"ready": True, "path": path}
-    job = _jobs.get(key)
+    job = _jobs.get(jk)
     if job and job.done():
-        _jobs.pop(key, None)
+        _jobs.pop(jk, None)
         err = job.exception()
         if err:
             return {"error": str(err)}
@@ -1095,7 +1156,7 @@ def png_status(key: str, redraw: bool = False) -> dict:
     if not job:
         for k in [k for k, j in _jobs.items() if j.done()]:
             _jobs.pop(k, None)
-        _jobs[key] = asyncio.get_running_loop().create_task(_make(key))
+        _jobs[jk] = asyncio.get_running_loop().create_task(_make(key))
     return {"pending": True}
 
 
@@ -1245,18 +1306,21 @@ async def worst_cmd(live, client, token, cid: str, arg: str = "") -> None:
 async def send_key(live, client, token, cid: str, key: str) -> None:
     """묶음 하나 그림 보내기 (나쁜순 번호 버튼) - 그려 둔 게 있으면 그대로, 없으면 그려서"""
     try:
-        st = png_status(key)
+        st = png_status(key, money=None)                  # 텔레그램은 설정대로 (기본 R)
         if st.get("pending"):
-            job = _jobs.get(key)
+            with money_mode(None):
+                job = _jobs.get(job_key(key))
             if job:
                 await asyncio.wait({job})
-            st = png_status(key)
+            st = png_status(key, money=None)
         if st.get("error"):
             raise ValueError(st["error"])
         with open(st["path"], "rb") as fp:
             png = fp.read()
         try:
-            with open(os.path.join(_png_dir(), key + ".txt"), encoding="utf-8") as fp:
+            with money_mode(None):
+                tp = _txt_path(key)
+            with open(tp, encoding="utf-8") as fp:
                 msg = fp.read()
         except Exception:
             msg = "📒 매매일지"
