@@ -973,6 +973,27 @@ async def update_status(check: bool = False):
     return updater.summary()
 
 
+@router.get("/api/update/source")
+async def update_source_get():
+    """업데이트 받을 저장소 · 토큰이 있나 (토큰 자체는 안 돌려줌)"""
+    from services import updater
+    info = updater.release_info()
+    return {**updater.source_public(), "using": info["repo"] if info else None}
+
+
+@router.put("/api/update/source")
+async def update_source_put(body: dict):
+    """{repo?, token?} - 준 것만 바꿈, 빈 글자 = 지움 (repo 를 지우면 설치 파일에 적힌 저장소로)"""
+    from services import updater
+    try:
+        out = updater.set_source(body.get("repo"), body.get("token"))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    print(f"[update] 업데이트 받을 곳: {out['repo'] or '(설치 파일 기본)'} · 토큰 {'있음' if out['has_token'] else '없음'}")
+    info = updater.release_info()
+    return {**out, "using": info["repo"] if info else None}
+
+
 @router.get("/api/update/downloads")
 async def update_downloads(refresh: bool = False):
     """GitHub 릴리스별 다운로드 횟수 (업데이트 탭)"""

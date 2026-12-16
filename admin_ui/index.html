@@ -826,6 +826,18 @@
       <h2>업데이트</h2>
       <div id="updBody"><div class="empty">확인 중…</div></div>
     </div>
+    <div class="panel">
+      <h2>업데이트 받을 곳</h2>
+      <p class="hint">비워 두면 설치 파일에 적힌 공개 저장소에서 받습니다. <b>private 저장소</b>로 옮겼다면 저장소와 GitHub 토큰(그 저장소 <b>Contents 읽기 전용</b>, fine-grained)을 넣으세요. 토큰은 이 서버의 data/update 폴더에만 저장되고 화면에 다시 보이지 않습니다.</p>
+      <dl class="kv">
+        <dt>지금 받는 곳</dt><dd id="srcUsing">-</dd>
+        <dt>저장소</dt><dd><input id="srcRepo" placeholder="예: traderko/trader-os-private" style="width:100%;max-width:360px;font-size:16px" autocomplete="off"></dd>
+        <dt>GitHub 토큰</dt><dd><input id="srcToken" type="password" placeholder="github_pat_…" style="width:100%;max-width:360px;font-size:16px" autocomplete="new-password">
+          <div class="hint" id="srcTokState"></div></dd>
+      </dl>
+      <button class="btn primary" id="srcSave">저장하고 확인</button>
+      <button class="btn" id="srcTokDel" style="margin-left:6px">토큰 지우기</button>
+    </div>
   </section>
 </main>
 
@@ -1971,6 +1983,26 @@ function renderUpdate(u) {
     <div style="margin-top:12px">${action}</div>
     ${u.available && (u.notes_all || L.notes) ? `<h3 style="margin-top:16px">바뀐 점 <small style="font-weight:400;color:var(--muted)">(${esc(u.current)} 다음부터 ${esc(L.version)}까지${(L.between || []).length > 1 ? ` · ${(L.between || []).filter((x) => x.version !== u.current).length}개 버전` : ''})</small></h3><pre class="log" style="height:auto;max-height:480px">${esc(u.notes_all || L.notes)}</pre>` : ''}`;
 }
+function renderSource(s) {
+  $('srcUsing').textContent = s.using || '-';
+  if (document.activeElement !== $('srcRepo')) $('srcRepo').value = s.repo || '';
+  $('srcTokState').textContent = s.has_token ? '✅ 토큰 넣어 둠 (바꾸려면 새로 입력)' : '토큰 없음 (공개 저장소면 필요 없음)';
+}
+async function loadSource() { try { renderSource(await api('update/source')); } catch {} }
+$('srcSave').onclick = async () => {
+  const body = { repo: $('srcRepo').value };
+  if ($('srcToken').value.trim()) body.token = $('srcToken').value;
+  try {
+    renderSource(await api('update/source', { method: 'PUT', body: JSON.stringify(body) }));
+    $('srcToken').value = '';
+    toast('저장했습니다. 새 버전을 확인합니다…'); loadUpdate(true);
+  } catch (err) { toast(err.message, true); }
+};
+$('srcTokDel').onclick = async () => {
+  if (!confirm('GitHub 토큰을 지울까요? private 저장소면 업데이트를 못 받게 됩니다.')) return;
+  try { renderSource(await api('update/source', { method: 'PUT', body: JSON.stringify({ token: '' }) })); toast('토큰을 지웠습니다.'); } catch (err) { toast(err.message, true); }
+};
+loadSource();
 async function loadUpdate(check) {
   try { renderUpdate(await api('update' + (check ? '?check=true' : ''))); }
   catch (e) { $('updBody').innerHTML = `<div class="warnbar">${esc(e.message)}</div>`; }

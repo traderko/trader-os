@@ -47,11 +47,63 @@ status: dict = {"checking": False, "downloading": False, "error": None, "progres
 _lock = threading.Lock()
 
 
+# 업데이트 받을 곳 바꾸기 (관리 화면 업데이트 탭) - private 저장소로 옮길 때: 저장소 + 읽기 전용 토큰
+#   data/update/source.json {"repo": "owner/name", "token": "github_pat_…"} - 설정 파일(settings.json)과 따로 둠 (설정 화면 API 에 안 나가게)
+#   토큰이 있으면 GitHub API 를 로그인해서 부르고, 설치 zip 은 API 자산 주소로 받음 (private 은 browser_download_url 이 안 열림)
+SOURCE_FILE = os.path.join(UPDATE_DIR, "source.json")
+
+
+def source() -> dict:
+    try:
+        with open(SOURCE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        return {"repo": str(d.get("repo") or "").strip(), "token": str(d.get("token") or "").strip()}
+    except (OSError, ValueError):
+        return {"repo": "", "token": os.getenv("TRADEROS_GITHUB_TOKEN", "").strip()}
+
+
+def set_source(repo: str | None = None, token: str | None = None) -> dict:
+    """repo · token 중 준 것만 바꿈 (빈 글자 = 지움). 토큰은 돌려주지 않음"""
+    cur = source()
+    if repo is not None:
+        repo = repo.strip().strip("/")
+        if repo.startswith("https://github.com/"):
+            repo = repo[len("https://github.com/"):]
+        repo = repo.removesuffix(".git")
+        if repo and (repo.count("/") != 1 or " " in repo):
+            raise ValueError("저장소는 owner/이름 형식으로 적어 주세요 (예: traderko/trader-os-private)")
+        cur["repo"] = repo
+    if token is not None:
+        cur["token"] = token.strip()
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    tmp = SOURCE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cur, f)
+    os.replace(tmp, SOURCE_FILE)
+    return source_public()
+
+
+def source_public() -> dict:
+    s = source()
+    return {"repo": s["repo"], "has_token": bool(s["token"])}
+
+
+def _hdr(accept: str = "application/vnd.github+json") -> dict:
+    h = {"Accept": accept, "User-Agent": "TraderOS-updater"}
+    tok = source()["token"]
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    return h
+
+
 def release_info() -> dict | None:
     try:
         with open(RELEASE_FILE, encoding="utf-8") as f:
             info = json.load(f)
         if info.get("version") and info.get("repo"):
+            src = source()["repo"]
+            if src:
+                info = {**info, "repo": src}
             return info
     except (OSError, ValueError):
         pass
@@ -151,10 +203,12 @@ async def check(notify: bool = True) -> dict:
     status.update(checking=True, error=None)
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as c:
-            r = await c.get(f"{GITHUB_API}/repos/{info['repo']}/releases/latest",
-                            headers={"Accept": "application/vnd.github+json", "User-Agent": "TraderOS-updater"})
+            r = await c.get(f"{GITHUB_API}/repos/{info['repo']}/releases/latest", headers=_hdr())
         if r.status_code == 404:
-            raise RuntimeError("릴리스가 아직 없습니다.")
+            raise RuntimeError(f"{info['repo']} 에 릴리스가 없거나 볼 수 없습니다"
+                               + ("" if source()["token"] else " (private 저장소면 업데이트 탭에서 토큰을 넣어 주세요)") + ".")
+        if r.status_code == 401:
+            raise RuntimeError("GitHub 토큰이 맞지 않거나 만료됐습니다 - 업데이트 탭에서 다시 넣어 주세요.")
         r.raise_for_status()
         rel = r.json()
         asset = next((a for a in rel.get("assets") or []
@@ -166,6 +220,7 @@ async def check(notify: bool = True) -> dict:
             "url": rel.get("html_url"),
             "published_at": rel.get("published_at"),
             "asset_url": asset.get("browser_download_url") if asset else None,
+            "asset_api": asset.get("url") if asset else None,           # 토큰으로 받을 때 (private 저장소)
             "asset_size": asset.get("size") if asset else None,
             "asset_digest": asset.get("digest") if asset else None,   # "sha256:..." (GitHub 가 알려주면)
         }
@@ -214,7 +269,7 @@ async def downloads(force: bool = False) -> dict:
     async with httpx.AsyncClient(timeout=20, follow_redirects=True) as c:
         for page in (1, 2, 3):
             r = await c.get(f"{GITHUB_API}/repos/{repo}/releases", params={"per_page": 100, "page": page},
-                            headers={"Accept": "application/vnd.github+json", "User-Agent": "TraderOS-updater"})
+                            headers=_hdr())
             r.raise_for_status()
             rows = r.json()
             for rel in rows:
@@ -241,7 +296,7 @@ async def _between(repo: str, current: str, latest: dict) -> list[dict]:
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as c:
             for page in (1, 2, 3):
                 r = await c.get(f"{GITHUB_API}/repos/{repo}/releases", params={"per_page": 50, "page": page},
-                                headers={"Accept": "application/vnd.github+json", "User-Agent": "TraderOS-updater"})
+                                headers=_hdr())
                 r.raise_for_status()
                 rows = r.json()
                 for rel in rows:
@@ -418,14 +473,16 @@ def _download_and_extract(latest: dict) -> None:
     url = latest.get("asset_url")
     if not url:
         raise RuntimeError("이 릴리스에 설치 파일(zip)이 없습니다.")
+    headers = {"User-Agent": "TraderOS-updater"}
+    if source()["token"] and latest.get("asset_api"):          # private: API 자산 주소 + 토큰 (옮겨 가는 저장 서버로는 토큰을 안 보냄 - httpx)
+        url, headers = latest["asset_api"], _hdr("application/octet-stream")
     if os.path.exists(NEW_DIR):
         shutil.rmtree(NEW_DIR)
     os.makedirs(NEW_DIR, exist_ok=True)
     zpath = os.path.join(UPDATE_DIR, f"TraderOS-{latest['version']}.zip")
     h = hashlib.sha256()
     done = 0
-    with httpx.stream("GET", url, timeout=120, follow_redirects=True,
-                      headers={"User-Agent": "TraderOS-updater"}) as r:
+    with httpx.stream("GET", url, timeout=120, follow_redirects=True, headers=headers) as r:
         r.raise_for_status()
         total = int(r.headers.get("content-length") or latest.get("asset_size") or 0)
         with open(zpath, "wb") as f:
