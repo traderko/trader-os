@@ -621,6 +621,23 @@
   .tagrow.none .l { color: var(--muted); font-weight: 500; }
   .tagf { font-weight: 500; font-size: 13px; color: var(--accent); } .tagf .btn { margin-left: 4px; }
   .stags { color: var(--accent); }
+  /* 🤝 기부 - 글자 크게 */
+  .dn h3 { margin: 0; font-size: 18px; }
+  .dnhd { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .dntot { font-size: 15px; color: var(--muted); }
+  .dntot b { color: var(--text, inherit); font-size: 16px; }
+  .dnform { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 12px; }
+  .dnform label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
+  .dnform input, .dnform select { font-size: 16px; padding: 8px 10px; min-height: 40px; }
+  .dnform #dnAmt { width: 140px; }
+  .dnform .dnmemo { flex: 1; min-width: 200px; }
+  .dnform .dnmemo input { width: 100%; box-sizing: border-box; }
+  .dnform .btn { font-size: 16px; min-height: 40px; }
+  .dnrow { display: flex; align-items: center; gap: 12px; padding: 10px 4px; border-top: 1px solid var(--line); font-size: 16px; flex-wrap: wrap; }
+  .dnrow .t { min-width: 150px; color: var(--muted); }
+  .dnrow .a { min-width: 110px; font-weight: 700; text-align: right; }
+  .dnrow .m { flex: 1; min-width: 120px; }
+  .dnrow .btn.small { font-size: 14px; padding: 6px 10px; }
   .hint2 { font-size: 11.5px; color: var(--muted); line-height: 1.6; margin: 0 0 6px; }
   #gModeHint { padding-top: 10px; }   /* 방향·방식 버튼과 띄움 (margin 은 겹쳐서 padding) */
   /* 구간매매 */
@@ -968,6 +985,19 @@
   <section class="panel"><div class="chart" id="pBalance"></div></section>
   <section class="panel"><div class="chart" id="pBars"></div></section>
   <section class="panel list" style="padding:0"><div id="pRows"></div></section>
+  <!-- 기부 기록 - 손익 '이미지로 저장' 에는 안 들어감 (section 이 아니라 div) -->
+  <div class="panel dn" id="dnPanel">
+    <div class="dnhd"><h3>🤝 기부</h3><span class="dntot" id="dnTot"></span></div>
+    <div class="dnform">
+      <label>날짜 · 시각<input type="datetime-local" id="dnAt"></label>
+      <label>금액<input type="number" id="dnAmt" min="0" step="any" inputmode="decimal" placeholder="10000"></label>
+      <label>단위<select id="dnCur"><option value="KRW">원</option><option value="USD">달러 $</option></select></label>
+      <label class="dnmemo">어디에 (메모)<input type="text" id="dnMemo" maxlength="200" placeholder="예: 유니세프 정기후원"></label>
+      <button class="btn" id="dnAdd">추가</button>
+      <button class="btn ghost" id="dnCancel" hidden>고치기 취소</button>
+    </div>
+    <div id="dnList"><div class="empty">불러오는 중…</div></div>
+  </div>
 </section>
 
 <!-- 매매통계 -->
@@ -3641,8 +3671,46 @@ $('pNext').onclick = () => { pYm = pMode === 'year' ? { ...pYm, y: pYm.y + 1 } :
 $('pAll').onchange = () => loadPnl();
 
 let pnlData = null;
+/* ── 🤝 기부 기록 (손익 탭 아래) - data/donations.json ── */
+let dnEdit = null;
+const dnFmt = (v, cur) => cur === 'USD' ? '$' + Number(v).toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Number(v).toLocaleString('ko-KR') + '원';
+const dnSumTxt = (o) => { const k = Object.keys(o || {}); return k.length ? k.map((c) => dnFmt(o[c], c)).join(' + ') : '0원'; };
+const dnAtTxt = (at) => { const [d, t] = at.split('T'); const [y, m, dd] = d.split('-'); return `${y}. ${m}. ${dd} ${t}`; };
+function dnReset(now) { dnEdit = null; $('dnAt').value = now || ''; $('dnAmt').value = ''; $('dnMemo').value = ''; $('dnAdd').textContent = '추가'; $('dnCancel').hidden = true; }
+async function loadDonations(keepForm) {
+  let d; try { d = await api('/donations'); } catch (e) { $('dnList').innerHTML = `<div class="empty">기부 기록을 못 불러왔어요 - ${esc(e.message)}</div>`; return; }
+  if (!dnEdit) { if (!keepForm) dnReset(d.now); else if (!$('dnAt').value) $('dnAt').value = d.now; }
+  $('dnTot').innerHTML = `이번 달 <b>${dnSumTxt(d.total.month)}</b> · 올해 <b>${dnSumTxt(d.total.year)}</b> · 전체 <b>${dnSumTxt(d.total.all)}</b> (${d.count}번)`;
+  $('dnList').innerHTML = d.rows.length ? d.rows.map((r) => `<div class="dnrow" data-id="${esc(r.id)}"><span class="t">${dnAtTxt(r.at)}</span><span class="a">${dnFmt(r.amount, r.cur)}</span><span class="m">${esc(r.memo || '')}</span><button class="btn small ghost dned">고치기</button><button class="btn small ghost dndel">지우기</button></div>`).join('')
+    : '<div class="empty">아직 기록이 없어요. 위에 날짜 · 시각과 금액을 넣고 추가를 눌러 주세요.</div>';
+  $('dnList')._rows = d.rows;
+}
+$('dnAdd').onclick = async () => {
+  const body = { at: $('dnAt').value, amount: parseFloat($('dnAmt').value), cur: $('dnCur').value, memo: $('dnMemo').value };
+  if (!body.at) return toast('날짜 · 시각을 넣어 주세요');
+  if (!(body.amount > 0)) return toast('금액을 넣어 주세요');
+  try {
+    await api('/donations' + (dnEdit ? '/' + dnEdit : ''), { method: dnEdit ? 'PUT' : 'POST', body: JSON.stringify(body) });
+    toast(dnEdit ? '고쳤어요' : '기부 기록을 추가했어요');
+    dnEdit = null; await loadDonations();
+  } catch (e) { toast('저장 실패 - ' + e.message); }
+};
+$('dnCancel').onclick = () => loadDonations();
+$('dnList').onclick = async (e) => {
+  const row = e.target.closest('.dnrow'); if (!row) return;
+  const r = ($('dnList')._rows || []).find((x) => x.id === row.dataset.id); if (!r) return;
+  if (e.target.closest('.dned')) {
+    dnEdit = r.id; $('dnAt').value = r.at; $('dnAmt').value = r.amount; $('dnCur').value = r.cur; $('dnMemo').value = r.memo || '';
+    $('dnAdd').textContent = '고친 내용 저장'; $('dnCancel').hidden = false; $('dnAt').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  } else if (e.target.closest('.dndel')) {
+    if (!confirm(`${dnAtTxt(r.at)} ${dnFmt(r.amount, r.cur)} 기록을 지울까요?`)) return;
+    try { await api('/donations/' + r.id, { method: 'DELETE' }); toast('지웠어요'); if (dnEdit === r.id) dnEdit = null; loadDonations(true); } catch (err) { toast('지우기 실패 - ' + err.message); }
+  }
+};
+
 async function loadPnl() {
   if (!acc) return;
+  loadDonations(true);
   const yearMode = pMode === 'year';
   $('pLabel').textContent = yearMode ? `${pYm.y}년` : `${pYm.y}. ${pad2(pYm.m)}`;
   $('pAllWrap').style.display = yearMode ? '' : 'none';

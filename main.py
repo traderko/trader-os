@@ -631,6 +631,8 @@ from api import journal_router as _journal_router  # 매매일지 자동 차트 
 app.include_router(_journal_router.router)
 from api import live_router as _live_router        # 실시간 차트 (웹 '⚡ 실시간' 탭)
 app.include_router(_live_router.router)
+from api import donation_router as _donation_router  # 기부 기록 (웹 '📅 손익' 탭 아래 🤝 기부)
+app.include_router(_donation_router.router)
 
 
 # 개인용 기능 (파일이 있을 때만 - 공개판에는 없음)

@@ -21,7 +21,7 @@ TraderOS 를 처음 쓰는 분을 위한 설명서입니다. 기능마다 **무�
 | 지키기 | [거래 잠금](lock.md) · [지표 발표일 잠금](events.md) · [일일 손실 한도](loss-limit.md) · [자동 손절](autosl.md) · [손절 없는 포지션 자동청산](nosl.md) · [물타기 차단](noavg.md) · [장 성격](regime.md) · [더캔이지추격깨 우위표](edge-table.md) · [1시간봉 되돌림](retrace.md) · [평가손실 경고](float-loss.md) · [손실회피 체크](loss-aversion.md) · [역방향 진입 경고](countertrend.md) · [증거금 경고 · 잠금](margin.md) |
 | 보기 | [웹 화면 둘러보기](web.md) · [실시간 현황](live.md) · [⚡ 실시간 차트 · 차트 주문](chart.md) · [알림 중요도](alerts.md) · [거래 분석 탭](analysis.md) · [매매일지 자동 차트](journal.md) · [근거 태그 · 근거별 성과](reasons.md) |
 | 시장 · 주문 | [KTR · 장 시작 브리핑](ktr.md) · [구간매매](grid.md) · [돌파캔들(BOB) 알림](bob.md) · [매물대](zones.md) |
-| 돈 | [출금 알림](withdraw.md) · [출금 지갑 잔고](wallet.md) |
+| 돈 | [출금 알림](withdraw.md) · [출금 지갑 잔고](wallet.md) · [🤝 기부 기록](donation.md) |
 | 생활 | [아침 날씨 · 컨디션 체크](weather.md) |
 | 전체 | [텔레그램 명령 전체 목록](commands.md) (자동으로 만들어짐) |
 
