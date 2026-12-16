@@ -1535,6 +1535,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/우위표") or text.startswith("/edge")):
                         from services import edge_table          # 더캔이지추격깨 우위표
                         await edge_table.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/기부") or text.startswith("/donate")):
+                        from services import donation            # 기부 기록 넣기 · 목록 · 지우기
+                        await donation.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/되돌림") or text.startswith("/retrace")):
                         from services import retrace             # 1시간봉 되돌림 · 알림 설정
                         await retrace.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -2032,6 +2035,7 @@ class TelegramLive:
                             {"command": "forecast", "description": "오늘 장 예측 (일봉 · 주봉) + 내 예측 · 채점 비교 (/예측 나스닥 큰 추세)"},
                             {"command": "edge", "description": "더캔이지추격깨 우위표 - 1시간·2시간봉 마감마다 (/우위표 켜기 · 골드 2h · 강할때만)"},
                             {"command": "retrace", "description": "1시간봉 되돌림 - 방금 끝난 1시간봉을 몇 % 되돌렸나 (/되돌림 알림 50 100 · 큰봉만)"},
+                            {"command": "donate", "description": "기부 기록 - /기부 30000 메모 · /기부 12/16 21:10 3만원 · /기부 지우기 번호"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},
