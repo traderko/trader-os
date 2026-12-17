@@ -18,7 +18,9 @@ MT5 에서 지난 N일(기본 365 · 최대 730) 1시간 · 2시간봉을 받아
 ── 진입 알림 경고 ────────────────────────────────────────────────────
 직접 한 진입이 방금 마감한 우위표(설정 tf · 1시간 기본)와 반대 방향이고 |합계| ≥ min(기본 4) 이면 진입 알림 맨 위에 ⚠️ 한 줄.
 막지는 않음. 같은 봉의 표는 한 번만 계산 (나눠 들어가도 빠름). 매물대 보조 판정은 빼고 계산 (빠르게 · 검증과 같은 기준).
-설정 settings "edge_warn" {enabled(기본 켜짐), min(기본 4), groups(기본 ["nasdaq"] - 검증에서 근거가 보인 종목만)}
+설정 settings "edge_warn" {enabled(기본 꺼짐), min(기본 4), groups(기본 ["nasdaq"])}
+  2026-12 1년(365일) 검증에서 나스닥도 근거가 사라짐 (같은 방향 · 강함 -0.57R vs 반대 · 강함 -0.53R) → 기본 꺼짐.
+  /우위표 검증 의 '내 거래' 줄에서 반대 · 강함이 꾸준히 나쁜 종목이 보일 때만 켜기
 텔레그램 /우위표 경고 켜기 · 끄기 · 기준 4 · 종목 나스닥 골드
 """
 from __future__ import annotations
@@ -35,6 +37,7 @@ from zoneinfo import ZoneInfo
 KST = ZoneInfo("Asia/Seoul")
 NY = ZoneInfo("America/New_York")
 NAMES = ["더블비", "캔들", "이평", "지지저항", "추세", "이격도", "깨"]
+BB_NAMES = ["수축원비", "돌파더블비", "기본더블비", "변곡더블비", "예전 더 판정"]
 R_MIN_BAL = 50.0
 WARMUP = 130          # 120이평 + 기울기 3봉 + 여유
 WIN = 200
@@ -55,7 +58,7 @@ def warn_cfg() -> dict:
         mn = 4
     gs = raw.get("groups")
     gs = [str(g) for g in gs] if isinstance(gs, list) else list(WARN_GROUPS)
-    return {"enabled": bool(raw.get("enabled", True)), "min": mn, "groups": gs}
+    return {"enabled": bool(raw.get("enabled", False)), "min": mn, "groups": gs}
 
 
 def save_warn(patch: dict) -> dict:
@@ -118,7 +121,9 @@ def table_rows(cs: list[dict], h1: list[dict], sec: int, c: dict) -> list[dict]:
         k = bisect.bisect_left(h1t, tt)
         fw = (h1[k]["c"] - x["c"]) / atr if k < len(h1) and h1t[k] == tt else None
         m = sum(b["c"] for b in win[-14:]) / 14
-        out.append({"t": x["t"], "end": tclose, "v": [r[2]["v"] for r in rows], "fw": fw, "di": 100 * (x["c"] - m) / m})
+        k = E.bb_kind(win, c["ma_fast"], c["ma_type"])
+        out.append({"t": x["t"], "end": tclose, "v": [r[2]["v"] for r in rows], "fw": fw, "di": 100 * (x["c"] - m) / m,
+                    "bb": [k["sq_v"], k["brk"], k["basic"], k["rev"], k["old"]]})
     return out
 
 
@@ -148,12 +153,18 @@ def factor_report(rows: list[dict], strong: int) -> dict:
     out["total"] = _edge(rows, tot)
     out["strong"] = _edge(rows, lambda r: _sgn(sum(r["v"])) if abs(sum(r["v"])) >= strong else 0)
     for i, nm in enumerate(NAMES):
-        f = lambda r, i=i: r["v"][i]                                        # noqa: E731
+        f = lambda r, i=i: _sgn(r["v"][i])                                  # noqa: E731
         a, b = _edge(rows[:k], f), _edge(rows[k:], f)
         out["factors"].append({"name": nm, "all": _edge(rows, f), "early": a, "late": b})
     rev = lambda r: (-1 if r["di"] >= 1 else 1 if r["di"] <= -1 else 1 if r["di"] >= .5 else -1 if r["di"] <= -.5 else 0)    # noqa: E731
     trd = lambda r: (1 if r["di"] >= .5 else -1 if r["di"] <= -.5 else 0)                                                   # noqa: E731
     out["di_rev"], out["di_trend"] = _edge(rows, rev), _edge(rows, trd)
+    sqb = lambda r: _sgn(r["bb"][0]) if r.get("bb") and abs(r["bb"][0]) == 2 else 0      # noqa: E731
+    out["sq_body"] = _edge(rows, sqb)                                     # 수축원비 몸통만
+    out["bb"] = []                                       # 더블비 종류별 (돌파 · 기본 · 변곡 · 예전 판정)
+    for i, nm in enumerate(BB_NAMES):
+        f = lambda r, i=i: _sgn((r.get("bb") or [0] * 5)[i])               # noqa: E731
+        out["bb"].append({"name": nm, "all": _edge(rows, f), "early": _edge(rows[:k], f), "late": _edge(rows[k:], f)})
     return out
 
 
@@ -189,12 +200,13 @@ def render(res: dict, days: int, strong: int) -> str:
             ns, ms, hs = fr["strong"]
             L.append(f"<b>{html.escape(r['label'])} · {E.TF_KR[tf]}봉</b> {fr['n']}개")
             L.append(f"  합계 방향 맞힌 비율 <b>{hit * 100:.0f}%</b> ({n}번) · 강할 때(±{strong}) {hs * 100:.0f}% ({ns}번) · 평균 {ms:+.2f}ATR")
-            steady = []
-            for f in fr["factors"]:
+            def mk(f):
                 e, l = f["early"][1], f["late"][1]
-                mark = "꾸준 ✅" if e > 0 and l > 0 else "꾸준히 반대 ❌" if e < 0 and l < 0 else "들쭉날쭉"
-                steady.append(f"{f['name']} {f['all'][2] * 100:.0f}% {mark}")
-            L.append("  칸: " + " · ".join(steady))
+                return "꾸준 ✅" if e > 0 and l > 0 else "꾸준히 반대 ❌" if e < 0 and l < 0 else "들쭉날쭉"
+            L.append("  칸: " + " · ".join(f"{f['name']} {f['all'][2] * 100:.0f}% {mk(f)}" for f in fr["factors"]))
+            if fr.get("bb"):
+                L.append("  더블비 나눠 보기: " + " · ".join(f"{f['name']} {f['all'][2] * 100:.0f}% ({f['all'][0]}번) {mk(f)}" for f in fr["bb"])
+                         + (f" · 수축원비 몸통만 {fr['sq_body'][2] * 100:.0f}% ({fr['sq_body'][0]}번)" if fr.get("sq_body") else ""))
             L.append(f"  이격도 과열 역방향(지금) {fr['di_rev'][2] * 100:.0f}% vs 순방향 {fr['di_trend'][2] * 100:.0f}%")
         tr = r.get("trades")
         if tr:

@@ -8,11 +8,20 @@
   격  이격도      DI = 100 × (종가 − 14이평) ÷ 14이평
   깨  깨          오늘 시가 · 시가봉 위/아래 + 오늘 고가 · 저가 갱신
 
-칸마다 +1 매수 · -1 매도 · 0 중립, 합계(-7 ~ +7)가 + 면 매수 · - 면 매도 · 0 이면 중립. |합계| ≥ strong(기본 5) 이면 '강한 우위'
+칸마다 +1 매수 · -1 매도 · 0 중립 (더 칸의 수축원비 몸통만 ±2), 합계(-8 ~ +8)가 + 면 매수 · - 면 매도 · 0 이면 중립. |합계| ≥ strong(기본 5) 이면 '강한 우위'
 (트뷰 스크립트의 alertcondition ±5 와 같음). 모두 방금 끝난 봉(트뷰 '직전 확정 봉') 기준.
 
 판단 규칙 (트뷰 스크립트 그대로 · ※ 는 서버에서 덧붙인 것)
-  더  밴드마다: 종가 > 상단 = +1(돌파 마감) · 고가만 > 상단 = -1(찌르고 꼬리) · 종가 < 하단 = -1 · 저가만 < 하단 = +1 → 두 밴드 합의 부호
+  더  (2026-12 사용자 정의로 바꿈 - 예전: 밴드마다 돌파 +1 / 꼬리 -1 을 더한 부호)
+      돌파더블비  두 밴드(종가 20/2 · 시가 4/4) 모두 넘어서 마감 → 그 방향 (상단 +1 · 하단 -1)
+      기본더블비  추세 중 되돌림: 20이평 우상향(3봉 전보다 위)인데 저가가 하단 밴드 하나 이상 찌름 → +1
+                  20이평 우하향인데 고가가 상단 밴드 하나 이상 찌름 → -1
+      변곡더블비  두 밴드 모두 찌르고 꼬리로 (밴드 안에서) 마감 → 반대 방향 (상단 꼬리 -1 · 하단 꼬리 +1)
+      수축원비    (가장 먼저 · 더블비보다 강함) 시가 4/4 볼린저 폭이 최근 20봉 평균 폭의 절반 이하로 오므라든 봉에서
+                  하단에 닿으면 상방 · 상단에 닿으면 하방. 몸통으로 닿으면 ±2 · 꼬리로만 닿으면 ±1
+                  (양쪽에 다 닿으면 몸통이 닿은 쪽 하나만, 몸통도 양쪽이면 판정 안 함)
+      먼저 맞는 것 하나 (수축원비 → 돌파 → 기본 → 변곡) · 설명에 밴드 폭 확장/수축
+      그래서 더 칸만 -2 ~ +2, 합계는 -8 ~ +8
   캔  망치(아래꼬리 ≥ 몸통×2, 위꼬리 ≤ 봉 25%) +1 · 역망치(반대) -1 · 도지(몸통 ≤ 10%) 0 · 꽉찬 봉(몸통 ≥ 70%) 양봉 +1 / 음봉 -1
   이  부호(정배열 + 20이평 3봉 기울기 + 120이평 3봉 기울기)   ※ 최근 5봉 골든 · 데드크로스 표시
   지  전 봉 종가 ≥ 시가봉 고가이고 이번 봉이 고가까지 내려왔다 위에서 마감 = +1(상단 지지)
@@ -64,7 +73,7 @@ def cfg() -> dict:
     out["di_mode"] = raw.get("di_mode") if raw.get("di_mode") in ("rev", "trend") else DEFAULTS["di_mode"]
     out["only_strong"] = bool(raw.get("only_strong", DEFAULTS["only_strong"]))
     for k, lo, hi, cast in (("ma_fast", 3, 200, int), ("ma_slow", 10, 400, int), ("di_len", 2, 100, int),
-                            ("di_trend", 0.05, 10.0, float), ("di_ob", 0.1, 20.0, float), ("strong", 1, 7, int)):
+                            ("di_trend", 0.05, 10.0, float), ("di_ob", 0.1, 20.0, float), ("strong", 1, 8, int)):
         try:
             out[k] = min(hi, max(lo, cast(raw.get(k, DEFAULTS[k]))))
         except (TypeError, ValueError):
@@ -141,14 +150,80 @@ def _bb_state(src: list[float], n: int, k: float, x: dict) -> tuple[str, int]:
     return s + (" · 확장" if up - lo > up0 - lo0 else " · 수축"), b
 
 
-def double_bb(cs: list[dict]) -> dict:
-    """더블비 - 종가 볼린저(20,2) + 시가 볼린저(4,4)"""
-    if len(cs) < 21:
-        return {"v": 0, "txt": "봉이 모자라요"}
+SQ_K, SQ_N = 0.5, 20          # 수축원비: 4/4 폭이 최근 SQ_N 봉 평균 폭의 SQ_K 배 이하
+
+
+def squeeze_bb(cs: list[dict]) -> tuple[int, str]:
+    """수축원비 (시가 4/4 볼린저만) → (점수 -2~+2, 설명) - 하단 닿음 = 상방 · 상단 닿음 = 하방, 몸통 ±2 · 꼬리 ±1"""
+    if len(cs) < SQ_N + 5:
+        return 0, ""
+    op = [y["o"] for y in cs]
+    widths = []
+    for j in range(len(op) - SQ_N, len(op)):
+        b = _bb(op[:j + 1], 4, 4.0)
+        widths.append(b[1] - b[2])
+    w, avg = widths[-1], sum(widths) / len(widths)
+    if not avg or w > SQ_K * avg:
+        return 0, ""
+    _, up, lo = _bb(op, 4, 4.0)
     x = cs[-1]
-    sa, ba = _bb_state([y["c"] for y in cs], 20, 2.0, x)
-    sb, bb = _bb_state([y["o"] for y in cs], 4, 4.0, x)
-    return {"v": _sgn(ba + bb), "txt": f"20/2 {sa} | 4/4 {sb}"}
+    bt, bb = max(x["o"], x["c"]), min(x["o"], x["c"])
+    lo_w, up_w = x["l"] <= lo, x["h"] >= up                # 꼬리 포함 닿음
+    lo_b, up_b = bb <= lo, bt >= up                        # 몸통이 닿음
+    pct = f"폭 평소의 {w / avg:.0%}"
+    if lo_b and not up_b:
+        return 2, f"⭐ 수축원비 - 오므라든 4/4 하단에 몸통 (상방 · 강함) · {pct}"
+    if up_b and not lo_b:
+        return -2, f"⭐ 수축원비 - 오므라든 4/4 상단에 몸통 (하방 · 강함) · {pct}"
+    if lo_b and up_b:
+        return 0, f"수축원비 - 몸통이 4/4 위아래 다 닿음 (방향 판정 안 함) · {pct}"
+    if lo_w and not up_w:
+        return 1, f"⭐ 수축원비 - 오므라든 4/4 하단에 꼬리 (상방) · {pct}"
+    if up_w and not lo_w:
+        return -1, f"⭐ 수축원비 - 오므라든 4/4 상단에 꼬리 (하방) · {pct}"
+    if lo_w and up_w:
+        return 0, f"수축원비 - 꼬리가 4/4 위아래 다 닿음 (방향 판정 안 함) · {pct}"
+    return 0, f"4/4 수축 중 ({pct}) · 아직 안 닿음"
+
+
+def bb_kind(cs: list[dict], fast: int = 20, typ: str = "SMA") -> dict:
+    """더블비 종류 - {"sq_v": 수축원비 -2~+2, "brk": 돌파 ±1, "basic": 기본 ±1, "rev": 변곡 ±1, "old": 예전 판정,
+    "ma": 20이평 기울기, "sq": 20/2 수축(1)/확장(-1)}"""
+    x = cs[-1]
+    cl, op = [y["c"] for y in cs], [y["o"] for y in cs]
+    _, u20, l20 = _bb(cl, 20, 2.0)
+    _, u4, l4 = _bb(op, 4, 4.0)
+    _, u20o, l20o = _bb(cl[:-1], 20, 2.0)
+    brk = 1 if x["c"] > u20 and x["c"] > u4 else -1 if x["c"] < l20 and x["c"] < l4 else 0
+    rev = (-1 if x["h"] > u20 and x["h"] > u4 and x["c"] <= u20 and x["c"] <= u4 else
+           1 if x["l"] < l20 and x["l"] < l4 and x["c"] >= l20 and x["c"] >= l4 else 0)
+    ms = _ma_series(cl, fast, typ)
+    slope = _sgn(ms[-1] - ms[-4]) if len(ms) >= 4 and ms[-4] is not None else 0
+    basic = 1 if slope > 0 and x["l"] < max(l20, l4) else -1 if slope < 0 and x["h"] > min(u20, u4) else 0
+    old = _sgn(_bb_state(cl, 20, 2.0, x)[1] + _bb_state(op, 4, 4.0, x)[1])
+    sq_v, sq_t = squeeze_bb(cs)
+    return {"sq_v": sq_v, "sq_t": sq_t, "brk": brk, "basic": basic, "rev": rev, "old": old, "ma": slope,
+            "sq": 1 if u20 - l20 < u20o - l20o else -1, "u20": u20, "l20": l20, "u4": u4, "l4": l4}
+
+
+def double_bb(cs: list[dict], fast: int = 20, typ: str = "SMA") -> dict:
+    """더블비 - 수축원비 → 돌파더블비 → 기본더블비 → 변곡더블비 (먼저 맞는 것 하나)"""
+    if len(cs) < 25:
+        return {"v": 0, "txt": "봉이 모자라요"}
+    k = bb_kind(cs, fast, typ)
+    w = " · 밴드 수축" if k["sq"] > 0 else " · 밴드 확장"
+    if k["sq_v"]:
+        return {"v": k["sq_v"], "txt": k["sq_t"]}
+    w += f" | {k['sq_t']}" if k["sq_t"] else ""
+    if k["brk"]:
+        return {"v": k["brk"], "txt": f"돌파더블비 - 두 밴드 {'위로 돌파' if k['brk'] > 0 else '아래로 이탈'} 마감" + w}
+    if k["basic"]:
+        return {"v": k["basic"], "txt": f"기본더블비 - {fast}이평 {'우상향 · 하단' if k['basic'] > 0 else '우하향 · 상단'} 찌름 (되돌림)" + w}
+    if k["rev"]:
+        return {"v": k["rev"], "txt": f"변곡더블비 - 두 밴드 {'상단' if k['rev'] < 0 else '하단'} 찌르고 꼬리 마감" + w}
+    x = cs[-1]
+    where = ("상단 근처" if x["c"] > (k["u20"] + k["l20"]) / 2 else "하단 근처")
+    return {"v": 0, "txt": f"해당 없음 (밴드 안 · {where} · {fast}이평 {'우상향' if k['ma'] > 0 else '우하향' if k['ma'] < 0 else '평평'})" + w}
 
 
 # ── ② 캔들 ────────────────────────────────────────────────────────
@@ -379,7 +454,7 @@ def evaluate(cs: list[dict], h1: list[dict], bdate, c: dict, zones: list | None 
              hm=None) -> list[tuple[str, str, dict]]:
     """cs 의 마지막 봉(끝난 봉) 기준 7칸"""
     day = day_info(cs[-1], h1, bdate)
-    return [("더", "더블비", double_bb(cs)), ("캔", "캔들", candle(cs)),
+    return [("더", "더블비", double_bb(cs, c["ma_fast"], c["ma_type"])), ("캔", "캔들", candle(cs)),
             ("이", "이평", ma_view(cs, c["ma_fast"], c["ma_slow"], c["ma_type"])),
             ("지", "지지저항", sr_view(cs, day, zones, zatr)), ("추", "추세", trend_view(cs)),
             ("격", "이격도", di_view(cs, c["di_len"], c["di_trend"], c["di_ob"], c["di_mode"])),
@@ -402,12 +477,12 @@ def render(label: str, tf: str, closed_at: str, price: float | None, rows: list[
     lines = [f"📊 <b>더캔이지추격깨</b> · {html.escape(label)} · {TF_KR[tf]}봉 ({closed_at} 마감)"
              + (f"\n지금 {_f(price)}" if price is not None else ""), ""]
     for k, name, r in rows:
-        lines.append(f"{ICON[r['v']]} <b>{k}</b> {name} · {html.escape(r['txt'])}")
-    lines += ["", f"합계 <b>{sc:+d} / 7</b>  →  <b>{verdict(sc, strong)}</b>"]
+        lines.append(f"{ICON[_sgn(r['v'])] * max(1, abs(r['v']))} <b>{k}</b> {name} · {html.escape(r['txt'])}")
+    lines += ["", f"합계 <b>{sc:+d} / 8</b>  →  <b>{verdict(sc, strong)}</b>"]
     if hist:
         lines += ["", f"<b>최근 {len(hist)}봉</b> (왼쪽 오래된 봉 → 오른쪽 방금)"]
         for i, (k, name, _) in enumerate(rows):
-            lines.append(f"{k} " + "".join(ICON[h[1][i]] for h in hist))
+            lines.append(f"{k} " + "".join(ICON[_sgn(h[1][i])] for h in hist))
         lines.append("합계 " + " ".join(f"{sum(h[1]):+d}" for h in hist))
         lines.append(f"<i>{hist[0][0]} ~ {hist[-1][0]} 마감</i>")
     lines.append(f"<i>정리표일 뿐 진입 신호는 아니에요 · ±{strong} 이상이면 강한 우위</i>")
