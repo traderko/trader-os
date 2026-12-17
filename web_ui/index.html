@@ -5223,7 +5223,8 @@ class JvBoxes {
 let jvPane = store.get('jvPane', 'trades');
 function jvSeg() {
   return `<div class="jvseg"><button data-p="trades" class="${jvPane === 'trades' ? 'on' : ''}">거래내역 ${jv.data ? jv.data.trades.length : ''}</button>`
-    + `<button data-p="rules" class="${jvPane === 'rules' ? 'on' : ''}">규칙 점검</button></div>`;
+    + `<button data-p="rules" class="${jvPane === 'rules' ? 'on' : ''}">규칙 점검</button></div>`
+    + (jv.data && jv.data.offline ? '<div class="m">⚠️ MT5 가 꺼져 있어 저장된 1분봉으로 그렸어요 (시가는 직전 종가 · 매물대 없음). MT5 를 켜면 원래대로.</div>' : '');
 }
 function jvSummary(sel) {
   const d = jv.data; if (!d) return;

@@ -61,6 +61,8 @@ async def chart(key: str, tf: str = "5m", money: bool = False):
         return await journal.chart_data(key, tf, money)
     except ValueError as e:
         raise HTTPException(404, str(e))
+    except Exception as e:                       # 그 밖의 실패도 500 대신 읽을 수 있는 말로
+        raise HTTPException(503, f"차트를 못 만들었어요: {e}")
 
 
 def _range(start: str, end: str) -> tuple[date, date]:

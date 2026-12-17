@@ -852,8 +852,82 @@ async def _m1(aid: int, group: str, t0: float, t1: float) -> list[dict]:
     rows_ = await worker_get(aid, "/rates", {"symbol": group, "timeframe": "M1",
                                              "from_ts": datetime.fromtimestamp(t0, UTC).isoformat(),
                                              "to_ts": datetime.fromtimestamp(t1, UTC).isoformat()})
-    return [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r["close"]), "o": float(r["open"])}
-            for r in rows_]
+    out = [{"t": int(r["time"]), "h": float(r["high"]), "l": float(r["low"]), "c": float(r["close"]), "o": float(r["open"])}
+           for r in rows_]
+    await asyncio.to_thread(_keep_m1, group, out)
+    return out
+
+
+def _keep_m1(group: str, cs: list[dict]) -> None:
+    """받은 1분봉을 data/analysis.db 에도 넣어 둠 - MT5 가 꺼져 있을 때 일지 차트를 이것으로 (마감한 봉만)"""
+    try:
+        from services import analysis, symbols
+        now = time.time()
+        rows_ = [(symbols.display_name(group), c["t"], c["h"], c["l"], c["c"]) for c in cs if c["t"] + 60 <= now]
+        if rows_:
+            with analysis._lock:
+                db_ = analysis._db()
+                db_.executemany("INSERT OR REPLACE INTO bars VALUES (?,?,?,?,?)", rows_)
+                db_.commit()
+    except Exception as e:
+        print(f"[journal] 1분봉 저장 실패 (무시): {e}")
+
+
+def _stored(group: str, sec: int, t0: float, t1: float) -> list[dict]:
+    """MT5 가 꺼져 있을 때 - 거래 분석이 저장해 둔 1분봉(data/analysis.db)으로 봉 만들기
+    시가가 저장돼 있지 않아 시가 = 직전 1분봉 종가 · 분석 탭이 받아 둔 날짜만 있음"""
+    from services import analysis, symbols
+    try:
+        with analysis._lock:
+            names = [r[0] for r in analysis._db().execute("SELECT DISTINCT symbol FROM bars").fetchall()]
+    except Exception:
+        return []
+    best: list = []
+    for nm in names:
+        gi = symbols.group_of(nm)
+        if not gi or gi["key"] != group:
+            continue
+        b = analysis._bars(nm, int(t0) - 60, int(t1))
+        if len(b) > len(best):
+            best = b
+    out: list[dict] = []
+    prev = None
+    for t, h, l, c in best:
+        if t < t0 and prev is None:
+            prev = c
+            continue
+        if t < t0:
+            prev = c
+            continue
+        k = t // sec * sec
+        if out and out[-1]["t"] == k:
+            x = out[-1]
+            x["h"], x["l"], x["c"] = max(x["h"], h), min(x["l"], l), c
+        else:
+            out.append({"t": k, "o": prev if prev is not None else c, "h": h, "l": l, "c": c, "v": 0})
+        prev = c
+    return out
+
+
+_OFFLINE = contextvars.ContextVar("journal_offline", default=None)   # 차트를 저장된 봉으로 그렸으면 [True]
+
+
+async def _cs(aid: int, group: str, tf: str, f: float, end: float) -> list[dict]:
+    """grid._candles (MT5) - 못 받으면 저장된 1분봉으로 · 그것도 없으면 알기 쉬운 오류"""
+    from services import grid
+    sec = {"1m": 60, "5m": 300, "10m": 600, "1h": 3600, "2h": 7200}[tf]
+    try:
+        if tf == "1m":
+            return await _m1(aid, group, f, end)
+        return await grid._candles(aid, group, "mt5", tf, datetime.fromtimestamp(f, KST), datetime.fromtimestamp(end, KST))
+    except Exception as e:
+        cs = await asyncio.to_thread(_stored, group, sec, f, end)
+        if not cs:
+            raise ValueError("MT5 가 꺼져 있어서 봉을 받지 못했어요 (저장된 1분봉도 없는 날이에요). MT5 를 켜고 다시 열어 주세요.") from e
+        flag = _OFFLINE.get()
+        if flag is not None:
+            flag.append(True)
+        return cs
 
 
 async def _lead(fetch, t_need: float, sec: int, n: int = 125, back0: float | None = None) -> list[dict]:
@@ -1164,18 +1238,22 @@ async def _chart_data(key: str, tf: str) -> dict:
     before, after = CHART_TF[tf]
     end = min(time.time(), t1 + after)
     sec = {"1m": 60, "5m": 300, "1h": 3600}[tf]
-    if tf == "1m":
-        cs = await _lead(lambda f: _m1(aid, g, f, end), t0 - before, sec)
-    else:
-        cs = await _lead(lambda f: grid._candles(aid, g, "mt5", tf, datetime.fromtimestamp(f, KST), datetime.fromtimestamp(end, KST)),
-                         t0 - before, sec)
-    m1 = cs if tf == "1m" else []
-    if not m1:
+    off = []
+    tok = _OFFLINE.set(off)
+    try:
+        cs = await _lead(lambda f: _cs(aid, g, tf, f, end), t0 - before, sec)
+        m1 = cs if tf == "1m" else []
+        if not m1:
+            try:
+                m1 = await _cs(aid, g, "1m", t0 - 120, t1 + 60)
+            except Exception:
+                m1 = []
         try:
-            m1 = await _m1(aid, g, t0 - 120, t1 + 60)
-        except Exception:
-            m1 = []
-    c1h = await grid._candles(aid, g, "mt5", "1h", datetime.fromtimestamp(t0 - 12 * 86400, KST), datetime.fromtimestamp(t0, KST))
+            c1h = await _cs(aid, g, "1h", t0 - 12 * 86400, t0)
+        except ValueError:
+            c1h = []
+    finally:
+        _OFFLINE.reset(tok)
     h_before = [c for c in c1h if c["t"] + 3600 <= t0]
     lv = zones.key_levels(h_before) if h_before else []
     gi = next((x for x in symbols.groups() if x["key"] == g), None)
@@ -1194,14 +1272,22 @@ async def _chart_data(key: str, tf: str) -> dict:
         o = c.get("o") if c.get("o") is not None else (prev if prev is not None else c["c"])
         candles.append({"time": int(c["t"]), "open": o, "high": c["h"], "low": c["l"], "close": c["c"]})
         prev = c["c"]
-    boxes = await zone_boxes(aid, g, t0, cache=False)
-    boxes += await ob_boxes(aid, g, (t0 - 86400) if tf == "1h" else (t0 - before), end)   # 1시간봉은 그날 것만
+    if off:                                               # MT5 꺼짐 - 매물대 계산(워커 필요)은 건너뜀
+        boxes = []
+    else:
+        boxes = await zone_boxes(aid, g, t0, cache=False)
+    try:
+        boxes += await ob_boxes(aid, g, (t0 - 86400) if tf == "1h" else (t0 - before), end)   # 1시간봉은 그날 것만
+    except ValueError:
+        pass
     res = {"group": g, "label": LABEL.get(g, g), "tf": tf, "digits": 2 if g in ("gold", "oil") else 1, "boxes": boxes,
            "t0": int(t0), "t1": int(t1), "candles": candles, "trades": out_rows,
            "levels": [{"name": n, "price": p} for n, p in lv],
            "lines": rv["lines"], "good": rv.get("good"), "bad": rv.get("bad"), "account": await _acc_name(aid),
-           "bal": rv.get("bal") or 0, "unit": "$"}
-    _chart_cache[ck] = (time.time(), res)
+           "bal": rv.get("bal") or 0, "unit": "$",
+           "offline": bool(off)}
+    if not off:                                           # 저장된 봉으로 그린 건 기억하지 않음 (MT5 켜면 바로 제대로)
+        _chart_cache[ck] = (time.time(), res)
     for k in [k for k, v in _chart_cache.items() if time.time() - v[0] > 600]:
         _chart_cache.pop(k, None)
     return res
@@ -1232,8 +1318,7 @@ async def zone_boxes(aid: int, g: str, at: float, cache: bool = False) -> list[d
 
 async def ob_boxes(aid: int, g: str, t_from: float, end: float) -> list[dict]:
     """t_from ~ end 사이 장마다 시가박스 [{t0, t1, lo, hi, kind:"ob", color, label}]"""
-    from services import grid
-    c1h_all = await grid._candles(aid, g, "mt5", "1h", datetime.fromtimestamp(t_from - 86400, KST), datetime.fromtimestamp(end, KST))
+    c1h_all = await _cs(aid, g, "1h", t_from - 86400, end)
     return [{"t0": int(ot), "t1": int(ot + 86400), "lo": l, "hi": h, "kind": "ob", "color": C_OB_SESS.get(nm, C_OB),
              "label": f"{nm} 시가박스"} for nm, ot, h, l in opening_boxes(c1h_all, t_from, end)]
 
