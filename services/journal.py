@@ -840,7 +840,7 @@ async def _trades(day_from: float, day_to: float, aid: int | None = None) -> dic
             if not g or t.open_time is None or t.close_time is None:
                 continue
             out.setdefault((t.account_id, g["key"]), []).append({
-                "ticket": t.ticket, "open": _ts(t.open_time), "close": _ts(t.close_time), "side": (t.position or "").upper(),
+                "id": t.id, "ticket": t.ticket, "open": _ts(t.open_time), "close": _ts(t.close_time), "side": (t.position or "").upper(),
                 "vol": float(t.volume or 0), "po": float(t.price_open or 0), "pc": float(t.price_close or 0),
                 "pnl": float(t.profit or 0) + float(t.commission or 0), "bal": float(t.balance_before or 0), "magic": t.magic})
     return out
@@ -996,6 +996,110 @@ async def _list_day(d: date, aid: int | None) -> list[dict]:
                         "ready": os.path.exists(_png_path(sess_key(d, a, g, s)))})
     out.sort(key=lambda x: x["t0"])
     return out
+
+
+# ── 🏆 잘한 거래 · 잘못한 거래 (웹 일지 탭 · 텔레그램 /베스트) ──────────────────────
+RANK_MAX_DAYS = 366
+
+
+async def ranked(d_from: date, d_to: date, aid: int | None = None, n: int = 10, money: bool = False) -> dict:
+    """기간 안 묶음을 결과 순으로 - 가장 잘한 n · 가장 잘못한 n
+    순위 기준: R (1R = 묶음 직전 잔고의 1% · 잔고 $50 미만은 R 이 없어 순위에서 빠짐) · money=True 면 손익 금액
+    묶음마다: 날짜 · 종목 · 방향 · 거래 수 · 승패 · 들고 간 시간 · 진입 근거 · 손실회피 답"""
+    if (d_to - d_from).days > RANK_MAX_DAYS:
+        d_from = d_to - timedelta(days=RANK_MAX_DAYS)
+    items, skipped = [], 0
+    d = d_from
+    while d <= d_to:
+        if True:
+            f, t = day_range(d)
+            for (a, g), ts in (await _trades(f, t, aid)).items():
+                for s_ in sessions(ts):
+                    pnl = sum(x["pnl"] for x in s_)
+                    r = r_of(pnl, _sess_bal(s_))
+                    if r is None and not money:
+                        skipped += 1
+                        continue
+                    vb = sum(x["vol"] for x in s_ if x["side"].startswith("B"))
+                    vs = sum(x["vol"] for x in s_ if x["side"].startswith("S"))
+                    items.append({"key": sess_key(d, a, g, s_), "day": d.isoformat(), "group": g, "label": LABEL.get(g, g),
+                                  "account_id": a, "t0": min(x["open"] for x in s_), "t1": max(x["close"] for x in s_),
+                                  "n": len(s_), "win": sum(1 for x in s_ if x["pnl"] > 0), "loss": sum(1 for x in s_ if x["pnl"] < 0),
+                                  "side": "매수" if vb > vs else "매도" if vs > vb else "양쪽", "vol": round(vb + vs, 2),
+                                  "r": None if r is None else round(r, 2), "pnl": round(pnl, 2) if money else None,
+                                  "ids": [x["id"] for x in s_ if x.get("id")]})
+        d += timedelta(days=1)
+    val = (lambda x: x["pnl"]) if money else (lambda x: x["r"])        # noqa: E731
+    items.sort(key=val, reverse=True)
+    best = [x for x in items if val(x) > 0][:n]
+    worst = [x for x in reversed(items) if val(x) < 0][:n]
+    await _rank_tags(best + worst)
+    for x in best + worst:
+        x.pop("ids", None)
+    pos = [val(x) for x in items if val(x) > 0]
+    neg = [val(x) for x in items if val(x) < 0]
+    return {"from": d_from.isoformat(), "to": d_to.isoformat(), "money": money, "count": len(items), "skipped": skipped,
+            "best": best, "worst": worst,
+            "share": {"best_sum": round(sum(val(x) for x in best), 2), "pos_sum": round(sum(pos), 2),
+                      "worst_sum": round(sum(val(x) for x in worst), 2), "neg_sum": round(sum(neg), 2)}}
+
+
+async def _rank_tags(items: list[dict]) -> None:
+    """묶음마다 진입 근거 (내가 고른 것 + ❔ 추정) · 손실회피 답"""
+    ids = [i for x in items for i in x.get("ids") or []]
+    for x in items:
+        x["tags"], x["la"] = [], None
+    if not ids:
+        return
+    from sqlalchemy import select
+    from db.session import AsyncSessionLocal
+    from db.models.trade import Trade
+    from db.models.trade_tag import TradeTag, TagType
+    from db.models.trade_tag_map import TradeTagMap
+    async with AsyncSessionLocal() as db:
+        tg = (await db.execute(select(TradeTagMap.trade_id, TradeTag.name, TradeTagMap.auto).join(TradeTag, TradeTag.id == TradeTagMap.tag_id)
+                               .where(TradeTagMap.trade_id.in_(ids), TradeTag.type == TagType("entry")))).all()
+        la = {}
+        try:
+            la = dict((await db.execute(select(Trade.id, Trade.loss_aversion).where(Trade.id.in_(ids)))).all())
+        except Exception:
+            pass
+    by: dict[int, list[str]] = {}
+    for tid, name, auto in tg:
+        by.setdefault(tid, []).append(name + ("❔" if auto else ""))
+    for x in items:
+        seen: list[str] = []
+        for i in x.get("ids") or []:
+            for nm in by.get(i, []):
+                if nm not in seen and nm.rstrip("❔") not in seen:
+                    seen.append(nm)
+            if la.get(i) and not x["la"]:
+                x["la"] = la[i]
+        x["tags"] = seen[:4]
+
+
+def rank_text(res: dict, k: int = 5) -> str:
+    """텔레그램 /베스트 글"""
+    import html as _h
+    u = (lambda v: f"{v:+,.2f}$") if res["money"] else (lambda v: f"{v:+.2f}R")      # noqa: E731
+    def line(i, x):
+        t0 = datetime.fromtimestamp(x["t0"], KST)
+        hold = int((x["t1"] - x["t0"]) // 60)
+        tags = (" · " + ", ".join(_h.escape(t) for t in x["tags"])) if x["tags"] else " · 근거 없음"
+        return (f"{i}. <b>{u(x['pnl'] if res['money'] else x['r'])}</b> {t0:%m/%d %H:%M} {_h.escape(x['label'])} {x['side']} "
+                f"{x['n']}건 {x['win']}승 {x['loss']}패 · {hold // 60}시간 {hold % 60}분{tags}")
+    sh = res["share"]
+    L = [f"🏆 <b>잘한 거래 · 잘못한 거래</b> · {res['from'][5:]} ~ {res['to'][5:]} · 묶음 {res['count']}개", "", "<b>👍 가장 잘한</b>"]
+    L += [line(i, x) for i, x in enumerate(res["best"][:k], 1)] or ["없음"]
+    L += ["", "<b>👎 가장 잘못한</b>"]
+    L += [line(i, x) for i, x in enumerate(res["worst"][:k], 1)] or ["없음"]
+    if sh["pos_sum"] and sh["neg_sum"]:
+        L += ["", f"<i>위 {min(k, len(res['best']))}개가 이익의 {sum((x['pnl'] if res['money'] else x['r']) for x in res['best'][:k]) / sh['pos_sum'] * 100:.0f}% · "
+                  f"아래 {min(k, len(res['worst']))}개가 손실의 {sum((x['pnl'] if res['money'] else x['r']) for x in res['worst'][:k]) / sh['neg_sum'] * 100:.0f}%</i>"]
+    if res["skipped"]:
+        L.append(f"<i>잔고가 작아(${R_MIN_BAL:g} 미만) R 이 없는 묶음 {res['skipped']}개는 뺌</i>")
+    L.append("<i>/베스트 [일수] [개수] - 예: /베스트 90 10 · 웹 일지 탭 🏆 에서 차트로</i>")
+    return "\n".join(L)
 
 
 async def _find(key: str) -> tuple[int, str, list[dict]]:

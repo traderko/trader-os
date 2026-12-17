@@ -1541,6 +1541,26 @@ class TelegramLive:
                     elif mine and (text.startswith("/기부") or text.startswith("/donate")):
                         from services import donation            # 기부 기록 넣기 · 목록 · 지우기 + 기부 몫 (했음 · 켜기 · 비율 → services/donate.py)
                         await donation.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/베스트") or text.startswith("/best")):
+                        from datetime import timedelta as _td
+                        from services import journal as _jr          # 🏆 잘한 · 잘못한 묶음 (지난 며칠 · 기본 30)
+                        _w = raw.split()[1:]                             # /베스트 [일수] [개수] - 예: /베스트 90 10 · /베스트 10개 · /베스트 90일
+                        _n, _k, _plain = 30, 5, []
+                        for _x in _w:
+                            if _x.endswith("개") and _x[:-1].isdigit():
+                                _k = int(_x[:-1])
+                            elif _x.endswith("일") and _x[:-1].isdigit():
+                                _n = int(_x[:-1])
+                            elif _x.isdigit():
+                                _plain.append(int(_x))
+                        if _plain:
+                            _n = _plain[0]
+                        if len(_plain) > 1:
+                            _k = _plain[1]
+                        _n = max(1, min(_jr.RANK_MAX_DAYS, _n))
+                        _k = max(1, min(20, _k))
+                        _to = _jr.trading_day()
+                        await self._send(client, token, cid, __import__("services.tg_text", fromlist=["cut"]).cut(_jr.rank_text(await _jr.ranked(_to - _td(days=_n - 1), _to, None, _k), _k)))
                     elif mine and (text.startswith("/쌍봉") or text.startswith("/double")):
                         from services import double_pattern      # 더블탑 · 더블바텀 알림 설정
                         await double_pattern.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -2037,6 +2057,7 @@ class TelegramLive:
                             {"command": "forecast", "description": "오늘 장 예측 (일봉 · 주봉) + 내 예측 · 채점 비교 (/예측 나스닥 큰 추세)"},
                             {"command": "edge", "description": "더캔이지추격깨 우위표 - 1시간·2시간봉 마감마다 (/우위표 켜기 · 골드 2h · 강할때만)"},
                             {"command": "retrace", "description": "1시간봉 되돌림 - 방금 끝난 1시간봉을 몇 % 되돌렸나 (/되돌림 알림 50 100 · 큰봉만)"},
+                            {"command": "best", "description": "잘한 거래 · 잘못한 거래 - /베스트 [일수] [개수] 예: /베스트 90 10 (R 순)"},
                             {"command": "double", "description": "더블탑 · 더블바텀 알림 - /쌍봉 켜기 · 끄기 · 시간봉 5m 10m 1h 2h · 기준 0.3"},
                             {"command": "backup", "description": "백업 - 거래 DB · 설정 · 기록을 압축해 지금 받기 (매일 07:30 자동 · /백업 끄기)"},
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},

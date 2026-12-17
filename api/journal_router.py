@@ -9,6 +9,7 @@
 #   GET /journal/post?start=2026-12-07&end=2026-12-11   카페 글 틀 (services/cafe_post.py) - 제목 · 날짜별 사진 자리 · 일일 결과(승패 · R)
 #   GET /journal/note/{key}                         사진 밑 설명 - 아직이면 그리기 시작하고 {"pending": true} (202)
 #   GET /journal/post/analysis?start=…&end=…        <AI 분석> - 묶음 규칙 점검을 모아서 (그림을 다 그린 뒤)
+#   GET /journal/rank?days=30&account_number=…&n=10&money=0   🏆 잘한 · 잘못한 묶음 (R 순 · money=1 이면 금액 순)
 #   그린 그림은 data/journal/ 에 저장 - 다음부터 바로
 
 from datetime import date
@@ -22,6 +23,15 @@ from services import cafe_post, journal
 from services.account import get_account_or_default
 
 router = APIRouter(prefix="/journal", tags=["journal"])
+
+
+@router.get("/rank")
+async def rank(days: int = 30, account_number: int | None = None, n: int = 10, money: bool = False, db: AsyncSession = Depends(get_db)):
+    from datetime import timedelta
+    acc = await get_account_or_default(db, account_number) if account_number else None
+    to = journal.trading_day()
+    days = max(1, min(journal.RANK_MAX_DAYS, days))
+    return await journal.ranked(to - timedelta(days=days - 1), to, acc.id if acc else None, max(1, min(30, n)), money)
 
 
 @router.get("")

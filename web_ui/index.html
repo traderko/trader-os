@@ -175,6 +175,17 @@
   .jrnav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
   .jrnav input { font-size: 16px; padding: 6px 8px; }
   .jrcard { margin: 0 0 18px; }
+  /* 🏆 잘한 · 잘못한 (services/journal.py ranked) - 글자 크게 */
+  .rk .rkcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+  .rk h3 { margin: 4px 0 8px; font-size: 18px; }
+  .rkit { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer; font-size: 16px; line-height: 1.5; background: var(--card); }
+  .rkit:hover { outline: 2px solid var(--accent); }
+  .rkit .v { font-size: 20px; font-weight: 800; margin-right: 8px; }
+  .rkit .m { color: var(--muted); font-size: 15px; }
+  .rksum { font-size: 15px; color: var(--muted); margin: 8px 0 0; }
+  .rkin { display: inline-flex; align-items: center; gap: 4px; font-size: 16px; }
+  .rkin input { width: 72px; font-size: 16px; padding: 6px 8px; min-height: 36px; }
+  .rkg { color: var(--up, #26a69a); } .rkb { color: var(--down, #ef5350); }
   /* 실시간 차트 (⚡) */
   .lvtop { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 8px; }
   .lvtop .seg { margin: 0; }
@@ -1117,7 +1128,17 @@
     <button class="btn small ghost" id="jrMoney" title="일지 화면에서만 손익 금액 · % 를 보기 (카페 글 · 그림 복사는 언제나 승패 · R)">💵 금액 보기</button>
     <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림 (카페 글을 열어 둔 상태에서는 카페 글의 그림 전부)">🔄 전부 다시 그리기</button>
     <button class="btn small" id="jrPost" title="기간을 정해 네이버 카페에 올릴 글 (날짜별 사진 · 설명 · 일일 결과(승패 · R) · 분석)">✍ 카페 글</button>
+    <button class="btn small ghost" id="jrRank" title="기간 안 묶음 중 가장 잘한 · 가장 잘못한 거래만 모아 보기 (R 순 · 금액 보기면 금액 순)">🏆 잘한 · 잘못한</button>
   </div>
+  <section class="panel rk" id="rk" hidden>
+    <div class="jrnav"><b style="font-size:18px">🏆 잘한 거래 · 잘못한 거래</b>
+      <div class="seg mini" id="rkDays"><button data-v="7">7일</button><button data-v="30">30일</button><button data-v="90">90일</button><button data-v="365">1년</button></div>
+      <label class="rkin">지난 <input type="number" id="rkDaysIn" min="1" max="366" inputmode="numeric">일</label>
+      <div class="seg mini" id="rkN" title="위 · 아래 몇 개씩"><button data-v="3">3개</button><button data-v="5">5개</button><button data-v="10">10개</button><button data-v="20">20개</button><button data-v="30">30개</button></div>
+      <label class="rkin"><input type="number" id="rkNIn" min="1" max="30" inputmode="numeric">개씩</label>
+      <button class="btn small ghost" id="rkClose">닫기</button></div>
+    <div id="rkBody"><div class="empty">불러오는 중…</div></div>
+  </section>
   <div id="cp" hidden>
     <div class="jrnav">
       <b style="font-size:17px">✍ 카페 글</b>
@@ -6549,6 +6570,49 @@ async function cpRedraw(keys) {
 }
 function cpBlobUrl(b) { return new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); }); }
 $('jrPost').onclick = () => cp.started && !$('cp').hidden ? cpHide() : cpShow();
+/* ── 🏆 잘한 · 잘못한 (GET /journal/rank) - 누르면 그 묶음 차트 (📈 차트로 보기와 같음) ── */
+let rkDays = store.get('rkDays', 30), rkN = store.get('rkN', 10), rkTok = 0;
+function rkSeg() {
+  document.querySelectorAll('#rkDays button').forEach((b) => b.classList.toggle('on', +b.dataset.v === rkDays));
+  document.querySelectorAll('#rkN button').forEach((b) => b.classList.toggle('on', +b.dataset.v === rkN));
+  if (document.activeElement !== $('rkDaysIn')) $('rkDaysIn').value = rkDays;
+  if (document.activeElement !== $('rkNIn')) $('rkNIn').value = rkN;
+}
+/* 직접 입력 - 엔터나 칸을 벗어나면 (기간 1~366일 · 개수 1~30개) */
+function rkIn(id, lo, hi, set) {
+  const el = $(id);
+  const go = () => { const v = Math.round(+el.value); if (!v) { rkSeg(); return; } set(Math.max(lo, Math.min(hi, v))); rkLoad(); };
+  el.addEventListener('change', go);
+  el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } });
+}
+rkIn('rkDaysIn', 1, 366, (v) => { rkDays = v; store.set('rkDays', v); });
+rkIn('rkNIn', 1, 30, (v) => { rkN = v; store.set('rkN', v); });
+async function rkLoad() {
+  const tok = ++rkTok; rkSeg();
+  $('rkBody').innerHTML = '<div class="empty">모으는 중… (기간이 길면 몇 초)</div>';
+  const q = new URLSearchParams({ days: rkDays, n: rkN }); if (acc) q.set('account_number', acc.account_number); if (jrMoney) q.set('money', '1');
+  let d; try { d = await api('/journal/rank?' + q); } catch (e) { if (tok === rkTok) $('rkBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (tok !== rkTok) return;
+  const u = (x) => { const v = d.money ? x.pnl : x.r; return `${v >= 0 ? '+' : ''}${v.toFixed(2)}${d.money ? '$' : 'R'}`; };
+  const item = (x, i, good) => {
+    const t0 = new Date(x.t0 * 1000), hold = Math.round((x.t1 - x.t0) / 60);
+    const when = t0.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
+    return `<div class="rkit" data-key="${esc(x.key)}" data-title="${esc(x.label + ' ' + when)}">`
+      + `<span class="v ${good ? 'rkg' : 'rkb'}">${i}. ${u(x)}</span><b>${esc(x.label)}</b> ${esc(x.side)} · ${x.n}건 ${x.win}승 ${x.loss}패<br>`
+      + `<span class="m">${esc(when)} · ${hold >= 60 ? Math.floor(hold / 60) + '시간 ' : ''}${hold % 60}분 들고 감 · `
+      + `${x.tags && x.tags.length ? '근거 ' + x.tags.map(esc).join(', ') : '근거 없음'}${x.la ? ' · 손실회피 ' + esc(x.la) : ''}</span></div>`;
+  };
+  const sh = d.share, pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '-';
+  $('rkBody').innerHTML = `<div class="rkcols"><div><h3 class="rkg">👍 가장 잘한 ${d.best.length}개</h3>${d.best.map((x, i) => item(x, i + 1, true)).join('') || '<div class="empty">없음</div>'}</div>`
+    + `<div><h3 class="rkb">👎 가장 잘못한 ${d.worst.length}개</h3>${d.worst.map((x, i) => item(x, i + 1, false)).join('') || '<div class="empty">없음</div>'}</div></div>`
+    + `<div class="rksum">${d.from} ~ ${d.to} · 묶음 ${d.count}개 · 위 ${d.best.length}개가 이익의 ${pct(sh.best_sum, sh.pos_sum)} · 아래 ${d.worst.length}개가 손실의 ${pct(sh.worst_sum, sh.neg_sum)}`
+    + `${d.skipped ? ` · 잔고가 작아 R 이 없는 묶음 ${d.skipped}개 뺌` : ''}<br>줄을 누르면 그 묶음 차트 (진입 · 청산 자리)</div>`;
+}
+$('jrRank').onclick = () => { const p = $('rk'); p.hidden = !p.hidden; if (!p.hidden) rkLoad(); };
+$('rkClose').onclick = () => { $('rk').hidden = true; };
+$('rkDays').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; rkDays = +b.dataset.v; store.set('rkDays', rkDays); rkLoad(); };
+$('rkN').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; rkN = +b.dataset.v; store.set('rkN', rkN); rkLoad(); };
+$('rkBody').onclick = (e) => { const it = e.target.closest('.rkit'); if (it) jvOpen(it.dataset.key, it.dataset.title); };
 $('cpClose').onclick = cpHide;
 $('cpMake').onclick = cpMake;
 $('cpWeek').onclick = () => { cpWeekOf(jrToday); cpMake(); };
