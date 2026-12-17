@@ -29,7 +29,9 @@
       전 봉 종가 ≤ 시가봉 저가이고 저가까지 올라왔다 아래에서 마감 = -1(하단 저항)
       ※ 시가봉 판정이 없으면 매물대 0.5 ATR 안 지지 +1 · 저항 -1 (트뷰엔 없는 보조)
   추  3봉 피벗: 저점↑ 고점↑ = +1 · 저점↓ 고점↓ = -1   ※ 추세선(마지막 두 저점/고점) 유지 여부 · 마지막 파동 되돌림 % 표시
-  격  DI ≥ +1.0 과매수 · ≤ -1.0 과매도 (역추세: 과매수 -1 / 순추세: +1) · ≥ +0.5 상승추세지속형 +1 · ≤ -0.5 -1
+  격  DI ≥ +1.0 과매수 · ≤ -1.0 과매도 (역추세: 과매수 -1 / 순추세: +1)
+      0.5 부근(0.4 ~ 0.6) 상승추세지속형 +1 · -0.4 ~ -0.6 하락추세지속형 -1
+      0.6 ~ 1.0 은 '강세' · -0.6 ~ -1.0 은 '약세' (0점 - 과매수 · 과매도로 가는 중) · ±0.4 안은 중심 부근
   깨  부호(시가 위/아래 + 시가봉 위/아래 + 오늘 고가 갱신 - 저가 갱신)
 
 설정 data/settings.json "edge_table": {enabled, groups, tf(1h|2h), ma_type(SMA|EMA), ma_fast, ma_slow, di_len, di_trend, di_ob,
@@ -52,7 +54,7 @@ TF_KR = {"1h": "1시간", "2h": "2시간"}
 ROWS = [("더", "더블비"), ("캔", "캔들"), ("이", "이평"), ("지", "지지저항"), ("추", "추세"), ("격", "이격도"), ("깨", "시가")]
 ICON = {1: "🟢", -1: "🔴", 0: "⚪"}
 DEFAULTS = {"enabled": False, "groups": ["nasdaq", "gold"], "tf": "1h", "ma_type": "SMA", "ma_fast": 20, "ma_slow": 120,
-            "di_len": 14, "di_trend": 0.5, "di_ob": 1.0, "di_mode": "rev", "strong": 5, "only_strong": False}
+            "di_len": 14, "di_trend": 0.5, "di_band": 0.1, "di_ob": 1.0, "di_mode": "rev", "strong": 5, "only_strong": False}
 HIST = 8                     # 표 아래 '최근 봉' 줄 (트뷰 패널의 봉 아래 색 네모)
 WIN_LIVE = 200               # 실시간 차트 위 우위표 - 받을 봉 수 (120이평 + 여유)
 LOOP_SEC = 60
@@ -75,7 +77,7 @@ def cfg() -> dict:
     out["di_mode"] = raw.get("di_mode") if raw.get("di_mode") in ("rev", "trend") else DEFAULTS["di_mode"]
     out["only_strong"] = bool(raw.get("only_strong", DEFAULTS["only_strong"]))
     for k, lo, hi, cast in (("ma_fast", 3, 200, int), ("ma_slow", 10, 400, int), ("di_len", 2, 100, int),
-                            ("di_trend", 0.05, 10.0, float), ("di_ob", 0.1, 20.0, float), ("strong", 1, 8, int)):
+                            ("di_trend", 0.05, 10.0, float), ("di_band", 0.0, 5.0, float), ("di_ob", 0.1, 20.0, float), ("strong", 1, 8, int)):
         try:
             out[k] = min(hi, max(lo, cast(raw.get(k, DEFAULTS[k]))))
         except (TypeError, ValueError):
@@ -84,6 +86,7 @@ def cfg() -> dict:
         out["ma_fast"], out["ma_slow"] = DEFAULTS["ma_fast"], DEFAULTS["ma_slow"]
     if out["di_trend"] >= out["di_ob"]:
         out["di_trend"], out["di_ob"] = DEFAULTS["di_trend"], DEFAULTS["di_ob"]
+    out["di_band"] = min(out["di_band"], out["di_trend"], out["di_ob"] - out["di_trend"])   # 추세지속형 칸이 0 · 과매수를 넘지 않게
     return out
 
 
@@ -403,8 +406,9 @@ def trend_view(cs: list[dict], pv: int = 3) -> dict:
 
 
 # ── ⑥ 이격도 ──────────────────────────────────────────────────────
-def di_view(cs: list[dict], n: int = 14, trend: float = 0.5, ob: float = 1.0, mode: str = "rev") -> dict:
-    """트뷰 Perfect RSI + DI 와 같은 DI = 100 × (종가 − n이평) ÷ n이평"""
+def di_view(cs: list[dict], n: int = 14, trend: float = 0.5, ob: float = 1.0, mode: str = "rev", band: float = 0.1) -> dict:
+    """트뷰 Perfect RSI + DI 와 같은 DI = 100 × (종가 − n이평) ÷ n이평
+    추세지속형은 trend 부근(trend ± band, 기본 0.4 ~ 0.6)만 · 그 위 ~ 과매수 전은 강세 · 약세 0점"""
     c = [x["c"] for x in cs]
     if len(c) < n:
         return {"v": 0, "txt": "봉이 모자라요"}
@@ -415,9 +419,13 @@ def di_view(cs: list[dict], n: int = 14, trend: float = 0.5, ob: float = 1.0, mo
         v, z = sign, "과매수" + (" → 되돌림 쪽" if mode == "rev" else " → 힘 강함")
     elif di <= -ob:
         v, z = -sign, "과매도" + (" → 반등 쪽" if mode == "rev" else " → 힘 약함")
-    elif di >= trend:
+    elif di > trend + band:
+        v, z = 0, "강세 · 과매수 전"
+    elif di < -trend - band:
+        v, z = 0, "약세 · 과매도 전"
+    elif di >= trend - band:
         v, z = 1, "상승추세지속형"
-    elif di <= -trend:
+    elif di <= -trend + band:
         v, z = -1, "하락추세지속형"
     else:
         v, z = 0, "중심 부근"
@@ -459,7 +467,7 @@ def evaluate(cs: list[dict], h1: list[dict], bdate, c: dict, zones: list | None 
     return [("더", "더블비", double_bb(cs, c["ma_fast"], c["ma_type"])), ("캔", "캔들", candle(cs)),
             ("이", "이평", ma_view(cs, c["ma_fast"], c["ma_slow"], c["ma_type"])),
             ("지", "지지저항", sr_view(cs, day, zones, zatr)), ("추", "추세", trend_view(cs)),
-            ("격", "이격도", di_view(cs, c["di_len"], c["di_trend"], c["di_ob"], c["di_mode"])),
+            ("격", "이격도", di_view(cs, c["di_len"], c["di_trend"], c["di_ob"], c["di_mode"], c["di_band"])),
             ("깨", "깨", break_view(cs, day, hm))]
 
 
