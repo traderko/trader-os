@@ -2096,7 +2096,8 @@ function bkRender(b) {
   bkTypeChange();
   $('bkCodef').innerHTML = !b.codef ? '<p class="hint">CODEF 키가 없습니다. 아래에 넣고 [키 저장]을 누르세요.</p>'
     : `<p>CODEF 키 <code>${esc(b.codef_id)}</code> · 연결한 은행: ${(b.orgs || []).length ? b.orgs.map((o) =>
-        `<span class="pill" style="margin-right:6px">${esc(o.name)} <small class="muted">(${esc(o.login)})</small> <a href="#" data-unlink="${o.organization}" title="연결 해제">✕</a></span>`).join('') : '없음'}</p>`;
+        `<span class="pill" style="margin-right:6px">${esc(o.name)} <small class="muted">(${esc(o.login)})</small> <a href="#" data-unlink="${o.organization}" title="연결 해제">✕</a></span>`).join('') : '없음'}</p>`
+      + (b.codef_ended ? `<p class="hint" style="font-size:15px;color:#e0a000">⏹ CODEF 데모가 끝나 ${new Date(b.codef_ended * 1000).toLocaleString('ko-KR')} 부터 자동 조회를 멈췄어요. 마지막 잔액은 아래 직접 입력으로 옮겼어요. 키를 다시 넣거나 은행을 다시 연결하면 다시 조회해요.</p>` : '');
   $('bkConnect').style.display = b.codef ? 'flex' : 'none';
   $('bkKeyClear').hidden = !b.codef;
 }

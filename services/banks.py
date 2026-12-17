@@ -8,6 +8,11 @@
               (은행 비밀번호는 CODEF 공개키로 암호화해서 CODEF 로만 보내고, 이 서버에는 남기지 않음)
               데모는 하루 100회까지라 은행 조회는 1시간에 한 번 (손으로 새로고침해도 10분 안에는 다시 안 부름)
               결과는 data/banks_state.json 에 저장해 두고 그걸 보여 줌
+  데모 종료  : 데모는 신청일부터 30일만 됨 (정식은 영업 계약 · 기업용). 끝나면 →
+              ① 토큰 · 권한 · 만료 오류로 모든 은행이 ENDED_AUTH_N 번 연속 실패, 또는 이유와 상관없이 ENDED_ANY_N 번(하루) 연속 실패
+              ② CODEF 조회를 멈추고, 은행마다 마지막으로 받은 잔액을 '직접 입력' 으로 옮김 (이미 같은 이름이 있으면 그대로 둠)
+              ③ 텔레그램으로 한 번 알림 → 그 뒤로는 /잔고 은행 이름 금액 (14일마다 '업데이트할까요?' 는 직접 입력과 같음)
+              관리 화면에서 CODEF 키를 다시 넣거나 은행을 다시 연결하면 다시 조회함
 """
 from __future__ import annotations
 
@@ -24,6 +29,9 @@ CODEF_API = "https://development.codef.io"          # 데모 (정식은 api.code
 REFRESH_SEC = 3600
 STALE_DAYS = 14
 MIN_GAP_SEC = 600
+ENDED_AUTH_N = 3            # 토큰 · 권한 · 만료 오류로 모든 은행 실패가 이만큼 연속 (1시간마다라 3시간) → 데모 종료로 봄
+ENDED_ANY_N = 24            # 이유와 상관없이 모든 은행 실패가 이만큼 연속 (하루) → 데모 종료로 봄 (은행 점검은 보통 몇 시간)
+AUTH_WORDS = ("토큰", "인증", "권한", "만료", "계약", "서비스", "token", "auth", "401", "403", "expire")
 # CODEF 기관 코드 (CODEF 은행 API 명세 2026.11.10 '기관별 개발현황' 기준, 보유계좌 조회 되는 곳)
 #   BANKS_ID   : 인터넷뱅킹 아이디·비밀번호로 되는 곳
 #   BANKS_CERT : 공동인증서(파일 signCert.der · signPri.key + 인증서 비밀번호)로 되는 곳 - 아이디가 안 되는 은행 포함
@@ -75,6 +83,7 @@ def cfg() -> dict:
         "orgs": [{"organization": o, "name": BANKS.get(o, o), "login": "인증서" if (raw.get("org_login") or {}).get(o) == "0" else "아이디"}
                  for o in raw.get("orgs") or []],
         "banks": BANKS, "banks_id": BANKS_ID, "banks_cert": BANKS_CERT,
+        "codef_ended": (_load_state().get("ended") or {}).get("at", 0),     # 데모 종료로 조회를 멈춘 시각 (0 = 아님)
     }
 
 
@@ -122,6 +131,7 @@ def set_codef_keys(client_id: str, client_secret: str, public_key: str) -> None:
     cur["codef_enc"] = _enc({"client_id": client_id, "client_secret": client_secret, "public_key": public_key})
     _put(cur)
     _token.clear()
+    _resume()
 
 
 def clear_codef() -> None:
@@ -225,6 +235,7 @@ async def connect_bank(organization: str, login_id: str, password: str, birth: s
         b[organization] = birth
         cur["birth_enc"] = _enc(b)                    # 조회 때도 생년월일을 달라는 은행이 있어 (암호화해서) 둠
     _put(cur)
+    _resume()
     _save_state(dict(_load_state(), at=0))            # 다음 조회를 바로
 
 
@@ -271,8 +282,41 @@ def _save_state(st: dict) -> None:
         pass
 
 
+def _resume() -> None:
+    """키를 다시 넣거나 은행을 다시 연결함 → 데모 종료 표시를 지우고 다시 조회"""
+    st = _load_state()
+    if st.get("ended") or st.get("fail"):
+        st.pop("ended", None)
+        st.pop("fail", None)
+        st["at"] = 0
+        _save_state(st)
+
+
+def _end(st: dict, why: str) -> dict:
+    """데모 종료 - 조회를 멈추고 은행마다 마지막 잔액을 직접 입력으로 옮김"""
+    names = {m["name"] for m in cfg()["manual"]}
+    moved = []
+    items = list(cfg()["manual"])
+    for b in st.get("banks") or []:
+        name = b.get("name") or b.get("organization")
+        if not name or name in names:
+            continue
+        items.append({"name": name, "amount": float(b.get("amount") or 0)})
+        moved.append({"name": name, "amount": float(b.get("amount") or 0), "at": int(b.get("ok_at") or st.get("ok_at") or 0)})
+        names.add(name)
+    if moved:
+        set_manual(items)
+    st = {"at": int(time.time()), "banks": [], "reminded": st.get("reminded") or {},
+          "ended": {"at": int(time.time()), "why": why[:200], "moved": moved, "notified": False}}
+    _save_state(st)
+    print(f"[banks] CODEF 데모 종료로 봄 - 조회 멈춤 · 직접 입력으로 옮김 {[m['name'] for m in moved]} ({why[:100]})")
+    return st
+
+
 async def refresh_codef(force: bool = False) -> dict:
     st = _load_state()
+    if st.get("ended"):                                   # 데모 종료 - 더 부르지 않음 (키 · 연결을 다시 하면 _resume)
+        return st
     raw = _raw()
     orgs = raw.get("orgs") or []
     connected = (_dec(raw.get("connected_enc")) or {}).get("id")
@@ -299,7 +343,20 @@ async def refresh_codef(force: bool = False) -> dict:
                 old = next((b for b in st.get("banks") or [] if b.get("organization") == o), None)
                 banks.append(dict(old or {"organization": o, "name": BANKS.get(o, o), "accounts": [], "amount": 0.0},
                                   ok=False, error=str(e)[:200]))
-    st = {"at": int(time.time()), "banks": banks, "reminded": st.get("reminded") or {}}
+    now = int(time.time())
+    for b in banks:                                       # 마지막으로 잘 받은 시각 (직접 입력으로 옮길 때 알려 줌)
+        old = next((x for x in st.get("banks") or [] if x.get("organization") == b["organization"]), {})
+        b["ok_at"] = now if b.get("ok") else old.get("ok_at", 0)
+    fail = dict(st.get("fail") or {})
+    if banks and all(not b.get("ok") for b in banks):
+        errs = " / ".join(b.get("error", "") for b in banks)
+        auth = any(w in errs.lower() for w in AUTH_WORDS)
+        fail = {"n": int(fail.get("n", 0)) + 1, "auth": int(fail.get("auth", 0)) + 1 if auth else 0, "last": errs[:200]}
+    else:
+        fail = {}
+    st = {"at": now, "banks": banks, "reminded": st.get("reminded") or {}, "fail": fail}
+    if fail and (fail["auth"] >= ENDED_AUTH_N or fail["n"] >= ENDED_ANY_N):
+        return _end(st, fail["last"])
     _save_state(st)
     return st
 
@@ -318,8 +375,26 @@ async def summary(force: bool = False) -> dict:
 
 
 async def stale_reminders(send) -> None:
-    """직접 입력한 은행 잔액이 오래됐으면 알림 (wallets.loop 에서 5분마다 부름)"""
+    """직접 입력한 은행 잔액이 오래됐으면 알림 (wallets.loop 에서 5분마다 부름) · CODEF 데모 종료 알림 한 번"""
     st = _load_state()
+    end = st.get("ended")
+    if end and not end.get("notified"):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        kst = ZoneInfo("Asia/Seoul")
+        lines = ["🏦 <b>CODEF 데모가 끝나서 은행 자동 조회를 멈췄어요</b> (데모는 30일만 · 정식은 기업용 계약)"]
+        for m in end.get("moved") or []:
+            when = datetime.fromtimestamp(m["at"], kst).strftime("%m/%d %H:%M") + " 기준" if m.get("at") else "마지막 값"
+            lines.append(f"• {m['name']} {m['amount']:,.0f}원 ({when}) → 직접 입력으로 옮겼어요")
+        lines.append("앞으로 바뀌면 <code>/잔고 은행 이름 금액</code> (예: <code>/잔고 은행 전북 1234000</code>). "
+                     f"{STALE_DAYS}일 넘게 그대로면 한 번 물어볼게요.")
+        try:
+            await send("\n".join(lines))
+            end["notified"] = True
+            st["ended"] = end
+            _save_state(st)
+        except Exception as e:
+            print(f"[banks] 데모 종료 알림 실패: {e}")
     rem = st.get("reminded") or {}
     now = time.time()
     changed = False
