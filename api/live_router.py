@@ -290,6 +290,60 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
             "digits": 2 if group in ("gold", "oil") else 1, "candles": cs, "positions": pos, "risk": rk}
 
 
+_edge_cache: dict[tuple, dict] = {}
+
+
+@router.get("/{account_number}/edge")
+async def edge(account_number: int, group: str, tf: str = "1h", db: AsyncSession = Depends(get_db)):
+    """실시간 차트 위 더캔이지추격깨 우위표 - 차트 봉 간격으로, 방금 마감한 봉 기준 7칸 + 최근 8봉 (services/edge_table.py)
+    같은 마감 봉이면 다시 계산하지 않음 · 매물대 보조 판정은 저장된 것이 바로 있을 때만"""
+    from services import edge_table as E
+    if tf not in TF:
+        raise HTTPException(400, "tf 는 " + " · ".join(TF))
+    acc = await _acc(db, account_number)
+    sec, now = TF[tf][1], time.time()
+    try:
+        raw = await _rates(acc.id, group, tf, now - sec, now + 60, count=E.WIN_LIVE + 2)
+        h1raw = raw if tf == "1h" else await _rates(acc.id, group, "1h", now - 3600, now + 60, count=150)
+    except Exception as e:
+        raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
+    conv = lambda xs, s: [{"t": x["time"], "o": x["open"], "h": x["high"], "l": x["low"], "c": x["close"]}   # noqa: E731
+                          for x in xs if x["time"] + s <= now]
+    cs, h1 = conv(raw, sec), conv(h1raw, 3600)
+    if len(cs) < 30:
+        raise HTTPException(400, "봉이 모자라요")
+    key = (acc.id, group, tf, cs[-1]["t"])
+    if key in _edge_cache:
+        return _edge_cache[key]
+    c = E.cfg()
+    zl, zatr = [], None
+    try:                                                      # ※ 매물대 - 저장된 결과가 금방 나올 때만 (없으면 시가봉 판정만)
+        import asyncio
+        from services import zones
+        zr = await asyncio.wait_for(zones.compute(acc.id, group), 3)
+        zl = [z for z in list(zones._entry_zones(zr)) + [("거래량 봉우리", z["lo"], z["hi"]) for z in zr.get("zones") or []]
+              + ([("1시간 120이평", zr["ma"], zr["ma"])] if zr.get("ma") else []) if z[2] >= z[1]]
+        zatr = zr.get("atr")
+    except Exception:
+        pass
+    bdate = lambda t: E._broker_date(t, datetime.fromtimestamp(t, timezone.utc))     # noqa: E731
+    rows = E.evaluate(cs, h1, bdate, c, zl, zatr)
+    hist = []
+    for j in range(E.HIST - 1, 0, -1):
+        sub = cs[:len(cs) - j]
+        if len(sub) >= 30:
+            hist.append({"t": sub[-1]["t"] + sec, "v": [r[2]["v"] for r in E.evaluate(sub, h1, bdate, c, zl, zatr)]})
+    hist.append({"t": cs[-1]["t"] + sec, "v": [r[2]["v"] for r in rows]})
+    sc = E.score_of(rows)
+    out = {"group": group, "tf": tf, "closed_t": cs[-1]["t"] + sec, "score": sc, "strong": c["strong"],
+           "verdict": E.verdict(sc, c["strong"]), "zones": bool(zl),
+           "rows": [{"k": k, "name": nm, "v": r["v"], "txt": r["txt"]} for k, nm, r in rows], "hist": hist}
+    if len(_edge_cache) > 200:
+        _edge_cache.clear()
+    _edge_cache[key] = out
+    return out
+
+
 @router.get("/{account_number}/boxes")
 async def boxes(account_number: int, group: str, tf: str = "1m", db: AsyncSession = Depends(get_db)):
     from services import grid, zones

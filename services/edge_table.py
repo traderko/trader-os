@@ -54,6 +54,7 @@ ICON = {1: "🟢", -1: "🔴", 0: "⚪"}
 DEFAULTS = {"enabled": False, "groups": ["nasdaq", "gold"], "tf": "1h", "ma_type": "SMA", "ma_fast": 20, "ma_slow": 120,
             "di_len": 14, "di_trend": 0.5, "di_ob": 1.0, "di_mode": "rev", "strong": 5, "only_strong": False}
 HIST = 8                     # 표 아래 '최근 봉' 줄 (트뷰 패널의 봉 아래 색 네모)
+WIN_LIVE = 200               # 실시간 차트 위 우위표 - 받을 봉 수 (120이평 + 여유)
 LOOP_SEC = 60
 FRESH_SEC = 15 * 60          # 마감한 지 이 시간 안일 때만 자동으로 보냄 (서버를 켠 순간 옛 봉을 보내지 않게)
 NEAR_ATR = 0.5               # 지지저항: 이 ATR 안이면 '근접'
