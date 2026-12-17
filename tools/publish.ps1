@@ -19,6 +19,12 @@
 # Release tag message: commit titles since the previous tag (made automatically).
 # Release page text: .github/workflows/release.yml writes it from the full commit messages since the previous tag.
 #
+# Public repo (traderko/trader-os - other users update from it; this repo's origin is the private one):
+#   put a file public.now in the repo folder (content = version like 0.18.132, empty = latest tag) and then ship.now.
+#   publish.ps1 then ONLY pushes that tagged version to the public repo (main = that commit + the tag, so its
+#   GitHub Actions builds the public release) and stops - no commit, no new tag. Remote "public" is added if missing.
+#   Claude does this only when the user asks to publish to the public repo.
+#
 # Safety: stops before committing if data/, secrets/, uploads/, logs/, venv/ or a .env file would be committed,
 # or if a changed file looks like it contains a secret (tools/check_secrets.py).
 
@@ -94,6 +100,30 @@ function AutoMessage($files) {
 }
 
 try {
+    $publicFlag = Join-Path $repo 'public.now'
+    if (Test-Path $publicFlag) {
+        Step "public repo : push a released version"
+        $want = ''
+        try { $want = ((Get-Content -Raw -Encoding UTF8 $publicFlag) + '').Trim() } catch { }
+        Remove-Item $publicFlag -ErrorAction SilentlyContinue
+        $pubUrl = 'https://github.com/traderko/trader-os.git'
+        if (-not (@(Git remote) -contains 'public')) { Git remote add public $pubUrl | Out-Null; Write-Host "   remote 'public' added" }
+        Git fetch -q --tags origin | Out-Null
+        if (-not $want) {
+            $tv = @(Git tag --list 'v*' | ForEach-Object { $v = $_.ToString().TrimStart('v'); try { [version]$v } catch { $null } } | Where-Object { $_ } | Sort-Object)
+            if (-not $tv.Count) { throw "no version tag to publish" }
+            $want = $tv[-1].ToString()
+        }
+        $ptag = 'v' + $want.TrimStart('v')
+        if (-not (Git tag --list $ptag)) { throw "tag $ptag not found" }
+        Write-Host "   pushing $ptag to public main ..."
+        Git push -q public "$($ptag)^{commit}:refs/heads/main" | Out-Null
+        Git push -q public "refs/tags/$($ptag)" | Out-Null
+        Write-Host "   public repo now at $ptag - its GitHub Actions builds the release (1-2 min)" -ForegroundColor Green
+        Write-Host "   https://github.com/traderko/trader-os/releases"
+        exit 0
+    }
+
     Step "TraderOS : commit + push"
     # guide: rebuild docs/guide/commands.md and warn about bot commands without a guide page (tools/guide_check.py)
     try {

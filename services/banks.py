@@ -386,7 +386,7 @@ async def stale_reminders(send) -> None:
         for m in end.get("moved") or []:
             when = datetime.fromtimestamp(m["at"], kst).strftime("%m/%d %H:%M") + " 기준" if m.get("at") else "마지막 값"
             lines.append(f"• {m['name']} {m['amount']:,.0f}원 ({when}) → 직접 입력으로 옮겼어요")
-        lines.append("앞으로 바뀌면 <code>/잔고 은행 이름 금액</code> (예: <code>/잔고 은행 전북 1234000</code>). "
+        lines.append("앞으로 바뀌면 <code>/잔고 은행 이름 금액</code> (예: <code>/잔고 은행 국민 1234000</code>). "
                      f"{STALE_DAYS}일 넘게 그대로면 한 번 물어볼게요.")
         try:
             await send("\n".join(lines))

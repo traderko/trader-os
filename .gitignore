@@ -21,3 +21,4 @@ publish.msg
 
 # ship_watch.bat trigger file (Claude drops it, the watcher deletes it)
 ship.now
+public.now
