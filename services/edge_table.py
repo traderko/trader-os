@@ -24,7 +24,8 @@
 
 설정 data/settings.json "edge_table": {enabled, groups, tf(1h|2h), ma_type(SMA|EMA), ma_fast, ma_slow, di_len, di_trend, di_ob,
       di_mode(rev|trend), strong, only_strong}  기본 꺼짐
-텔레그램 /우위표 (/edge) - 지금 표 · 켜기 · 끄기 · 주기 1h|2h · 종목 나스닥 골드 · 강할때만 · 다보내기
+텔레그램 /우위표 (/edge) - 지금 표 · 켜기 · 끄기 · 주기 1h|2h · 종목 나스닥 골드 · 강할때만 · 다보내기 · 검증 [일수]
+검증 · 진입 알림 '우위표 반대' 경고는 services/edge_check.py
 """
 from __future__ import annotations
 
@@ -552,7 +553,9 @@ async def loop() -> None:
 # ══ 텔레그램 /우위표 ═════════════════════════════════════════════════
 HELP = ("<i>/우위표 - 지금 표 (설정한 종목)\n/우위표 골드 2h - 그 종목 · 시간봉으로 한 번\n"
         "/우위표 켜기 · 끄기 - 봉이 마감할 때마다 자동으로\n/우위표 주기 1h | 2h\n/우위표 종목 나스닥 골드\n"
-        "/우위표 강할때만 · 다보내기 - 합계 ±5 이상일 때만 자동으로 보낼지</i>")
+        "/우위표 강할때만 · 다보내기 - 합계 ±5 이상일 때만 자동으로 보낼지\n"
+        "/우위표 검증 [일수] - 지난 1년(기본) 표가 맞았는지 · 칸별 · 내 거래와 비교\n"
+        "/우위표 경고 - 표와 강하게 반대로 진입하면 ⚠️ (기본 나스닥만 · 켜기 · 끄기 · 기준 4 · 종목)</i>")
 
 
 def _gkey(word: str) -> str | None:
@@ -592,6 +595,14 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     elif w and w[0] in ("다보내기", "all"):
         save_cfg({"only_strong": False})
         head = "✅ 봉이 마감할 때마다 다 보냅니다\n"
+    elif w and w[0] in ("경고", "warn"):
+        from services import edge_check                  # 우위표 반대 진입 경고 설정
+        await edge_check.warn_cmd(live, client, token, cid, w[1:])
+        return
+    elif w and w[0] in ("검증", "check", "backtest"):
+        from services import edge_check                  # 지난 N일 다시 매겨 보기 (services/edge_check.py)
+        await edge_check.cmd(live, client, token, cid, " ".join(w[1:]))
+        return
     elif w and w[0] in ("종목", "groups"):
         gs = [g for g in (_gkey(x) for x in w[1:]) if g]
         if gs:

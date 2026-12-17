@@ -519,6 +519,15 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                             title = "⚠️ " + title
                 except Exception as e:
                     print(f"[trade] 주간 저점 판단 실패: {e}")
+                try:                          # 우위표 반대 진입 경고 (services/edge_check.py)
+                    from services import edge_check
+                    ew = await edge_check.entry_note(account_id, data.symbol, data.position)
+                    if ew:
+                        body = ew + "\n\n" + body
+                        if not title.startswith("⚠️"):
+                            title = "⚠️ " + title
+                except Exception as e:
+                    print(f"[trade] 우위표 반대 판단 실패: {e}")
                 note = await asyncio.wait_for(zones.entry_note(account_id, data.symbol, data.position, avg, vol or data.volume, cs), 8)
                 if note:
                     body = body + "\n\n" + note
