@@ -1,4 +1,4 @@
-"""단타 점검표 7칸 (직선님 영상 'Trade Checklist' 그대로) - 실시간 차트 아래 표 (api/live_router.py /live/{계좌}/check)
+"""단타 점검표 7칸 (유튜브 영상 https://youtu.be/1LA4e7sJqbI 의 'Trade Checklist' 그대로) - 실시간 차트 아래 표 (api/live_router.py /live/{계좌}/check)
 
   우위 신호 5칸
     1 일봉 캔들      오늘 일봉이 양봉이면 매수 · 음봉이면 매도 (오늘은 이 방향만)

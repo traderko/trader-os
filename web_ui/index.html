@@ -927,7 +927,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
-    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ck" title="단타 점검표 7칸 (직선님 영상) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
+    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvSync" title="차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 어디에 저장할지 - 💾 이 브라우저만 / ☁️ 서버(폰 · PC 같이)">💾 브라우저 저장</button>
@@ -5820,7 +5820,7 @@ function ckDraw() {
   });
   h += '</table><div class="cksum"><b class="b">매수 ' + buy + '</b><b class="s">매도 ' + sell + '</b>'
     + `<b class="p">${side ? side + ' 우위' : '중립'} ${pct.toFixed(2)}%</b>${side && pct >= 60 ? ' ✅ 60% 넘음' : ''}</div>`
-    + '<div class="ckn">% 는 ' + vs.length + '칸 중 맞은 칸의 비율이에요 (이길 확률 아님) · 칸을 누르면 직접 바꿔요</div>';
+    + '<div class="ckn">% 는 ' + vs.length + '칸 중 맞은 칸의 비율이에요 (이길 확률 아님) · 칸을 누르면 직접 바꿔요 · <a href="https://youtu.be/1LA4e7sJqbI" target="_blank" rel="noopener">출처 영상</a></div>';
   b.innerHTML = h; b.hidden = false;
 }
 $('ckBox').addEventListener('click', (e) => {
