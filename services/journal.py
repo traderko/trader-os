@@ -62,7 +62,7 @@ C_AM_R, C_AM_S, C_BOB_U, C_BOB_D = "#FF5252", "#26C281", "#00E676", "#FF4081"
 C_OB_SESS = {"아시아": "#FFD54F", "유로": "#29B6F6", "미장": "#CE93D8"}   # 장마다 시가박스 색 (노랑 · 하늘 · 보라)
 C_BULL, C_BEAR = "#00FF00", "#F23645"              # 캔들 (트레이딩뷰와 같게)
 C_MA120, C_BB4, C_BB20 = "#FF9800", "#B22833", "#B8B8B8"   # 120 이평 · 볼린저(4,4 시가) · 볼린저(20,2 종가)
-STYLE = 9                    # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
+STYLE = 10                   # 그림 모양을 바꾸면 올림 - 저장해 둔 예전 그림을 다시 그리게
 
 
 # 금액 대신 R (기본) - 일지 그림 · 묶음 설명 · 카페 글 · 텔레그램 일지에 손익 금액 · 잔고 · 수익률 % 를 쓰지 않고
@@ -91,8 +91,12 @@ def money_mode(on: bool | None):
         _MONEY.reset(tok)
 
 
+R_MIN_BAL = 50.0     # 잔고가 이보다 작으면 R 을 안 씀 - $5 잔고면 1R = 5센트라 -300R 처럼 부풀어 일지 · 카페 글을 망침 (/통계 와 같은 기준)
+
+
 def r_of(pnl: float, bal: float) -> float | None:
-    return pnl / (bal * 0.01) if bal and bal > 0 else None
+    """R = 손익 ÷ 잔고의 1%. 잔고를 모르거나 R_MIN_BAL 미만이면 None (R 생략)"""
+    return pnl / (bal * 0.01) if bal and bal >= R_MIN_BAL else None
 
 
 def pnl_txt(pnl: float, bal: float, money: bool | None = None) -> str:
@@ -100,7 +104,10 @@ def pnl_txt(pnl: float, bal: float, money: bool | None = None) -> str:
     if show_money() if money is None else money:
         return f"{pnl:+,.2f}$" + (f" ({pnl / bal * 100:+.1f}%)" if bal and bal > 0 else "")
     r = r_of(pnl, bal)
-    return f"{r:+.2f}R" if r is not None else ("이익" if pnl > 0 else "손실" if pnl < 0 else "본전")
+    if r is not None:
+        return f"{r:+.2f}R"
+    word = "이익" if pnl > 0 else "손실" if pnl < 0 else "본전"
+    return word + (" (잔고가 작아 R 생략)" if bal and bal > 0 else "")
 
 
 def _mode_sfx() -> str:
@@ -766,8 +773,10 @@ def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: li
     # 표
     at = fig.add_axes(R["tb"])
     at.axis("off")
-    hdr = ["#", "진입 → 청산", "방향 · 랏", "손익 $" if money else "R", "pt", "최대 이익", "최대 손실", "1% 대비"]
-    rcell = (lambda v: f"{v:+,.2f}") if money or not rv["bal"] else (lambda v: f"{v / (rv['bal'] * 0.01):+.2f}")
+    r1 = r_of(1.0, rv["bal"])                             # 1달러가 몇 R (잔고를 모르거나 작으면 None → 이익/손실만 - R 모드에서 금액이 새지 않게)
+    hdr = ["#", "진입 → 청산", "방향 · 랏", "손익 $" if money else "R" if r1 is not None else "결과", "pt", "최대 이익", "최대 손실", "1% 대비"]
+    rcell = ((lambda v: f"{v:+,.2f}") if money else (lambda v: f"{v * r1:+.2f}") if r1 is not None
+             else (lambda v: "이익" if v > 0 else "손실" if v < 0 else "본전"))
     show = list(enumerate(rs, 1))
     if len(show) > MAX_ROWS:
         show = show[:MAX_ROWS // 2] + [None] + show[-(MAX_ROWS // 2 - 1):]
@@ -982,7 +991,7 @@ async def _list_day(d: date, aid: int | None) -> list[dict]:
             out.append({"key": sess_key(d, a, g, s), "account_id": a, "group": g, "label": LABEL.get(g, g),
                         "t0": min(x["open"] for x in s), "t1": max(x["close"] for x in s), "n": len(s), "rows": len(rs),
                         "pnl": round(sum(x["pnl"] for x in s), 2) if money else None,
-                        "r": round(r_of(sum(x["pnl"] for x in s), _sess_bal(s)) or 0.0, 2),
+                        "r": (lambda v: None if v is None else round(v, 2))(r_of(sum(x["pnl"] for x in s), _sess_bal(s))),
                         "win": sum(1 for x in s if x["pnl"] > 0), "loss": sum(1 for x in s if x["pnl"] < 0),
                         "ready": os.path.exists(_png_path(sess_key(d, a, g, s)))})
     out.sort(key=lambda x: x["t0"])
@@ -1031,7 +1040,8 @@ async def chart_data(key: str, tf: str, money: bool = False) -> dict:
     if money:
         return res
     bal = res.get("bal") or 0
-    return {**res, "unit": "R", "trades": [dict(r, pnl=round(r_of(r["pnl"], bal) or 0.0, 2)) for r in res["trades"]]}
+    rv = r_of(1.0, bal)                                   # 잔고가 작으면 None → 거래마다 R 없이 (웹은 '-')
+    return {**res, "unit": "R", "trades": [dict(r, pnl=None if rv is None else round(r["pnl"] * rv, 2)) for r in res["trades"]]}
 
 
 async def _chart_data(key: str, tf: str) -> dict:

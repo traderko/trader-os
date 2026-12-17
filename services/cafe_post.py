@@ -75,34 +75,44 @@ def _check(start: date, end: date) -> None:
         raise ValueError(f"기간은 {MAX_DAYS}일까지")
 
 
-def _r(t: dict) -> float:
-    """거래 하나의 R - 1R = 그 거래 직전 잔고의 1%"""
-    return journal.r_of(t["pnl"], t.get("bal") or 0) or 0.0
+def _r(t: dict) -> float | None:
+    """거래 하나의 R - 1R = 그 거래 직전 잔고의 1%. 잔고가 작으면(journal.R_MIN_BAL 미만) None - R 셈에서 뺌"""
+    return journal.r_of(t["pnl"], t.get("bal") or 0)
 
 
 def _daily_r(data: dict, groups: list[str]) -> str:
     """<일일 결과> 본문 - 승패 · R 만"""
-    lines, tr, dw, dl, tw, tl = [], 0.0, 0, 0, 0, 0
+    lines, tr, dw, dl, tw, tl, skip = [], 0.0, 0, 0, 0, 0, 0
     for d, by in data.items():
         if not by:
             continue
         per: dict[str, list] = {}
         for (a, g), ts in by.items():
-            p = per.setdefault(g, [0, 0, 0.0])
+            p = per.setdefault(g, [0, 0, 0.0, 0])          # 승 · 패 · R 합 · R 있는 거래 수
             p[0] += sum(1 for t in ts if t["pnl"] > 0)
             p[1] += sum(1 for t in ts if t["pnl"] < 0)
-            p[2] += sum(_r(t) for t in ts)
+            for t in ts:
+                v = _r(t)
+                if v is None:
+                    skip += 1
+                else:
+                    p[2] += v
+                    p[3] += 1
+        has = any(p[3] for p in per.values())
         r = sum(p[2] for p in per.values())
         w, l = sum(p[0] for p in per.values()), sum(p[1] for p in per.values())
         tr, tw, tl = tr + r, tw + w, tl + l
-        dw += r > 0
-        dl += r < 0
-        parts = " · ".join(f"{journal.LABEL.get(g, g)} {per[g][0]}승 {per[g][1]}패 {per[g][2]:+.1f}R" for g in groups if g in per)
-        lines.append(f"{d.month}/{d.day} ({WD[d.weekday()]})  {parts}  →  {r:+.1f}R")
+        if has:                                           # 이긴 날 / 진 날은 R 로 (R 이 없는 날은 승패만)
+            dw += r > 0
+            dl += r < 0
+        rt = lambda q: f" {q[2]:+.1f}R" if q[3] else ""    # noqa: E731
+        parts = " · ".join(f"{journal.LABEL.get(g, g)} {per[g][0]}승 {per[g][1]}패{rt(per[g])}" for g in groups if g in per)
+        lines.append(f"{d.month}/{d.day} ({WD[d.weekday()]})  {parts}" + (f"  →  {r:+.1f}R" if has else "  (잔고가 작아 R 생략)"))
     if not lines:
         return "거래 없음"
     rate = f" (승률 {tw / (tw + tl) * 100:.0f}%)" if tw + tl else ""
-    lines += ["", f"합계 {tw}승 {tl}패{rate} · {tr:+.1f}R · 이긴 날 {dw} · 진 날 {dl}", "(1R = 잔고의 1% · 규칙의 비중 1%)"]
+    lines += ["", f"합계 {tw}승 {tl}패{rate} · {tr:+.1f}R · 이긴 날 {dw} · 진 날 {dl}",
+              "(1R = 잔고의 1% · 규칙의 비중 1%" + (f" · 잔고 ${journal.R_MIN_BAL:g} 미만이던 거래 {skip}건은 R 에서 뺌)" if skip else ")")]
     return "\n".join(lines)
 
 
@@ -190,12 +200,17 @@ async def analysis(start: date, end: date, aid: int | None = None) -> dict:
         return {"text": "(그림을 다 그린 뒤에 만들어져요)", "missing": missing}
     money = False                                         # 카페 글은 언제나 R
     # 금액 모드가 아니면 손익을 R 로 (1R = 그 묶음 첫 거래 직전 잔고의 1%) - 아래 계산은 그대로, 단위만 바뀜
-    rs = [dict(r, pnl=r["pnl"] if money else (journal.r_of(r["pnl"], i.get("bal") or 0) or 0.0)) for _, i in infos for r in i.get("rows") or []]
-    _v = (lambda i: i["pnl"]) if money else (lambda i: journal.r_of(i["pnl"], i.get("bal") or 0) or 0.0)   # noqa: E731
-    _u = _money if money else (lambda v: f"{v:+.2f}R")                                                      # noqa: E731
-    pnl = sum(_v(i) for _, i in infos)
-    wins = [r["pnl"] for r in rs if r["pnl"] > 0]
-    losses = [r["pnl"] for r in rs if r["pnl"] < 0]
+    # m = 원래 손익(승패 셈) · pnl = R (잔고가 작으면 None - R 셈에서만 뺌)
+    rs = [dict(r, m=r["pnl"], pnl=r["pnl"] if money else journal.r_of(r["pnl"], i.get("bal") or 0)) for _, i in infos for r in i.get("rows") or []]
+    _v = (lambda i: i["pnl"]) if money else (lambda i: journal.r_of(i["pnl"], i.get("bal") or 0))   # noqa: E731
+    _u = _money if money else (lambda v: f"{v:+.2f}R")                                               # noqa: E731
+    _sum = lambda xs: sum(x for x in xs if x is not None)                                            # noqa: E731
+    pnl = _sum(_v(i) for _, i in infos)
+    r_skip = sum(1 for _, i in infos if _v(i) is None)
+    n_win = sum(1 for r in rs if r["m"] > 0)
+    n_loss = sum(1 for r in rs if r["m"] < 0)
+    wins = [r["pnl"] for r in rs if r["m"] > 0 and r["pnl"] is not None]
+    losses = [r["pnl"] for r in rs if r["m"] < 0 and r["pnl"] is not None]
     aw = sum(wins) / len(wins) if wins else 0.0
     al = sum(losses) / len(losses) if losses else 0.0
     over = sum(1 for r in rs if r["over"])
@@ -211,11 +226,13 @@ async def analysis(start: date, end: date, aid: int | None = None) -> dict:
             spots[k] = spots.get(k, 0) + v
     day_of = lambda k: f"{int(k[4:6])}/{int(k[6:8])}"     # noqa: E731
 
-    L = [f"묶음 {len(infos)}개 · 거래 {sum(i['n'] for _, i in infos)}건 ({len(rs)}줄) · {len(wins)}승 {len(losses)}패 · "
-         + ("손익 " if money else "결과 ") + _u(pnl)]
+    L = [f"묶음 {len(infos)}개 · 거래 {sum(i['n'] for _, i in infos)}건 ({len(rs)}줄) · {n_win}승 {n_loss}패 · "
+         + ("손익 " if money else "결과 ") + _u(pnl)
+         + (f" (잔고가 작던 묶음 {r_skip}개는 R 에서 뺌)" if r_skip else "")]
     if rs:
         rr = f" · 손익비 {aw / -al:.2f}" if al else ""
-        L.append(f"· 줄 기준 승률 {len(wins) / len(rs) * 100:.0f}% · 평균 이익 {_u(aw)} / 평균 손실 {_u(al)}{rr}")
+        L.append(f"· 줄 기준 승률 {n_win / len(rs) * 100:.0f}%"
+                 + (f" · 평균 이익 {_u(aw)} / 평균 손실 {_u(al)}{rr}" if wins or losses else ""))
     L.append(f"· 비중: 1% 기준의 {journal.WARN_X:g}배 넘긴 진입 {over}줄 / {len(rs)}줄 · 가장 큰 진입 {maxx:.1f}배")
     L.append(f"· 묶음 손실 최대 {dd:.1f}% ({day_of(worst_k)} {journal.LABEL.get(worst['group'], worst['group'])})"
              + f" · 10% 넘긴 묶음 {dd10}개")
@@ -230,7 +247,8 @@ async def analysis(start: date, end: date, aid: int | None = None) -> dict:
         for g in sorted(by, key=_gorder):
             grs = [r for i in by[g] for r in i.get("rows") or []]
             w = sum(1 for r in grs if r["pnl"] > 0)
-            parts.append(f"{journal.LABEL.get(g, g)} {_u(sum(_v(i) for i in by[g]))} (승률 {w / len(grs) * 100:.0f}%)" if grs else "")
+            gv = [_v(i) for i in by[g] if _v(i) is not None]
+            parts.append(f"{journal.LABEL.get(g, g)} {_u(sum(gv)) if gv else ''} (승률 {w / len(grs) * 100:.0f}%)".replace("  (", " (") if grs else "")
         L.append("· 종목별: " + " · ".join(p for p in parts if p))
 
     # 잘한 점: 비중을 지킨 이익 중 가장 큰 것

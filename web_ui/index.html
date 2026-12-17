@@ -4291,13 +4291,23 @@ function buildStatTrades(trades, grouped) {
       open: new Date(Math.min(...ms.map((t) => t._o))), close: new Date(Math.max(...ms.map((t) => t._c))),
       openPrice: wavg((t) => t.price_open), closePrice: wavg((t) => t.price_close ?? t.price_open),
       net: ms.reduce((s, t) => s + tNet(t), 0),
+      r: stR(ms),
     };
   }).sort((a, b) => a.close - b.close);
 }
 
+/* R = 손익 ÷ 청산 직전 잔고의 1% (거래마다 · 텔레그램 /통계 · 일지와 같은 기준). 잔고 $50 미만이면 R 에서 뺌 (부풀지 않게) */
+const R_MIN_BAL = 50;
+function stR(ms) {
+  let r = 0, n = 0;
+  for (const t of ms) { const b = Number(t.balance_before); if (b >= R_MIN_BAL) { r += tNet(t) / (b * 0.01); n++; } }
+  return n ? r : null;
+}
+const rTxt = (s) => s.rN ? `${s.rSum >= 0 ? '+' : ''}${s.rSum.toFixed(1)}R · 평균 ${s.rAvg >= 0 ? '+' : ''}${s.rAvg.toFixed(2)}R` : '';
 function summarize(ts) {
-  let wins = 0, losses = 0, gw = 0, gl = 0, net = 0, vol = 0, eq = 0, peak = 0, mdd = 0, streak = 0, maxStreak = 0;
+  let wins = 0, losses = 0, gw = 0, gl = 0, net = 0, vol = 0, eq = 0, peak = 0, mdd = 0, streak = 0, maxStreak = 0, rSum = 0, rN = 0;
   for (const t of ts) {
+    if (t.r != null) { rSum += t.r; rN++; }
     net += t.net; vol += t.volume;
     if (t.net > BE_EPS) { wins++; gw += t.net; streak = 0; }
     else if (t.net < -BE_EPS) { losses++; gl += -t.net; streak++; maxStreak = Math.max(maxStreak, streak); }
@@ -4306,6 +4316,7 @@ function summarize(ts) {
   const avgWin = wins ? gw / wins : 0, avgLoss = losses ? gl / losses : 0;
   return {
     trades: ts.length, wins, losses, be: ts.length - wins - losses, net, gw, gl, vol, mdd, maxStreak, avgWin, avgLoss,
+    rSum, rN, rAvg: rN ? rSum / rN : null,
     winRate: wins + losses ? wins / (wins + losses) : null,
     payoff: avgLoss ? avgWin / avgLoss : null, pf: gl ? gw / gl : null,
     exp: ts.length ? net / ts.length : null, exp001: vol > 0 ? net / vol * 0.01 : null,
@@ -4480,7 +4491,7 @@ function tagStatsHtml(ts) {
       <div class="l">${esc(r.name)}<small>${r.s.trades}건${loss ? '' : ` · ${r.s.wins}승 ${r.s.losses}패`}</small></div>
       <div>${loss ? `<div class="s num" style="margin:0">평균 ${fix2(r.s.trades ? r.s.net / r.s.trades : null)} · 0.01랏당 ${fix2(r.s.exp001)}</div>`
         : `<div class="meter"><i style="width:${((r.s.winRate || 0) * 100).toFixed(1)}%"></i></div>
-        <div class="s num">승률 ${pct1(r.s.winRate)} · 손익비 ${fix2(r.s.payoff)} · 기대값 ${fix2(r.s.exp)} · PF ${fix2(r.s.pf)}</div>`}</div>
+        <div class="s num">승률 ${pct1(r.s.winRate)}${r.s.rN ? ` · <b class="${cls(r.s.rSum)}">${rTxt(r.s)}</b>` : ''} · 손익비 ${fix2(r.s.payoff)} · 기대값 ${fix2(r.s.exp)} · PF ${fix2(r.s.pf)}</div>`}</div>
       <div class="r num ${cls(r.s.net)}">${signed(r.s.net)}</div>
     </div>`;
   return `<h3 class="sec">근거별 성과</h3>
@@ -4524,6 +4535,7 @@ function renderStats() {
       <div class="big"><small>승률</small><span class="num">${pct1(S.winRate)}</span><em>${S.wins}승 ${S.losses}패 ${S.be}무</em></div>
       <div class="big"><small>순손익</small><span class="num ${cls(S.net)}">${signed(S.net)}</span><em>${S.trades}건</em></div>
       <div class="big"><small>Profit Factor</small><span class="num">${fix2(S.pf)}</span><em>총이익 ÷ 총손실</em></div>
+      ${S.rN ? `<div class="big"><small>R 합계 · 기대값</small><span class="num ${cls(S.rSum)}">${S.rSum >= 0 ? '+' : ''}${S.rSum.toFixed(1)}R</span><em>평균 ${S.rAvg >= 0 ? '+' : ''}${S.rAvg.toFixed(2)}R / 건${S.rN < S.trades ? ` · ${S.trades - S.rN}건 R 제외 (잔고 $${R_MIN_BAL} 미만 · 기록 없음)` : ''}</em></div>` : ''}
       <div><small>기대값 / 건</small><span class="num ${cls(S.exp)}">${fix2(S.exp)}</span></div>
       <div><small>기대값 / 0.01랏</small><span class="num ${cls(S.exp001)}">${fix2(S.exp001)}</span></div>
       <div><small>손익비</small><span class="num">${fix2(S.payoff)}</span></div>
@@ -4546,7 +4558,7 @@ function renderStats() {
       ${groups.map((g) => `<div class="brow">
         <div class="l">${esc(g.label)}<small>${g.s.trades}건</small></div>
         <div><div class="meter"><i style="width:${((g.s.winRate || 0) * 100).toFixed(1)}%"></i></div>
-          <div class="s num">승률 ${pct1(g.s.winRate)} · 기대값 ${fix2(g.s.exp)} · 0.01랏당 ${fix2(g.s.exp001)}</div></div>
+          <div class="s num">승률 ${pct1(g.s.winRate)}${g.s.rN ? ` · <b class="${cls(g.s.rSum)}">${rTxt(g.s)}</b>` : ''} · 기대값 ${fix2(g.s.exp)} · 0.01랏당 ${fix2(g.s.exp001)}</div></div>
         <div class="r num ${cls(g.s.net)}">${signed(g.s.net)}</div>
       </div>`).join('')}
     </section>
@@ -5003,6 +5015,7 @@ async function jrImg(img, key, tok, redraw) {
   }
 }
 function jrRes(s) {
+  if (!(jrMoney && s.pnl != null) && s.r == null) return '<span class="muted">R 생략 (잔고가 작음)</span>';
   const v = jrMoney && s.pnl != null ? s.pnl : s.r, u = jrMoney && s.pnl != null ? '$' : 'R';
   return `<span style="color:${v >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${v >= 0 ? '+' : ''}${v.toFixed(2)}${u}</span>`;
 }
@@ -5192,9 +5205,9 @@ function jvSummary(sel) {
   $('jvInfo').innerHTML = jvSeg() + '<div class="jvtbw"><table class="jvtb"><tr><th>#</th><th>진입 → 청산</th><th>방향 · 랏</th><th>진입가</th><th>청산가</th><th>' + (d.unit === 'R' ? 'R' : '손익 $') + '</th><th>pt</th><th>최대 이익</th><th>최대 손실</th><th>1% 대비</th></tr>'
     + d.trades.map((r) => `<tr data-n="${r.n}" class="${sel_.has(r.n) ? 'sel' : ''}"><td>#${r.n}</td><td>${hm(r.open)} → ${hm(r.close)}</td>`
       + `<td class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</td><td>${f(r.po)}</td><td>${f(r.pc)}</td>`
-      + `<td class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}</td><td class="${r.pt >= 0 ? 'u' : 'd'}">${r.pt >= 0 ? '+' : ''}${r.pt}</td>`
+      + `<td class="${r.pnl == null ? '' : r.pnl >= 0 ? 'u' : 'd'}">${r.pnl == null ? '-' : (r.pnl >= 0 ? '+' : '') + r.pnl.toFixed(2)}</td><td class="${r.pt >= 0 ? 'u' : 'd'}">${r.pt >= 0 ? '+' : ''}${r.pt}</td>`
       + `<td class="u">+${r.fav}</td><td class="d">-${r.adv}</td><td class="${r.over ? 'd' : ''}">${r.x ? r.x + '배' : '-'}</td></tr>`).join('')
-    + `</table></div><span class="m">줄을 누르면 차트가 그 거래로 이동 · 합계 ${d.trades.reduce((a, r) => a + r.pnl, 0) >= 0 ? '+' : ''}${d.trades.reduce((a, r) => a + r.pnl, 0).toFixed(2)}${d.unit === 'R' ? 'R' : '$'}</span>`;
+    + `</table></div><span class="m">줄을 누르면 차트가 그 거래로 이동 · 합계 ${d.trades.some((r) => r.pnl == null) ? 'R 생략 (잔고가 작음)' : (d.trades.reduce((a, r) => a + r.pnl, 0) >= 0 ? '+' : '') + d.trades.reduce((a, r) => a + r.pnl, 0).toFixed(2) + (d.unit === 'R' ? 'R' : '$')}</span>`;
   if (sel_.size) { const tr = $('jvInfo').querySelector('tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
 }
 $('jvInfo').addEventListener('click', (e) => {
@@ -5212,7 +5225,7 @@ function jvTradeInfo(ts) {
   if (jvPane === 'trades') return jvSummary(hit.map((r) => r.n));      // 표에서 그 거래 줄을 표시
   const f = (v) => v.toFixed(d.digits);
   $('jvInfo').innerHTML = hit.map((r) => `<b>#${r.n}</b> <span class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</span> · `
-    + `${jvFmtT(r.open)} ${f(r.po)} → ${jvFmtT(r.close)} ${f(r.pc)} · <span class="${r.pnl >= 0 ? 'u' : 'd'}">${r.pnl >= 0 ? '+' : ''}${r.pnl.toFixed(2)}${d.unit === 'R' ? 'R' : '$'} (${r.pt >= 0 ? '+' : ''}${r.pt}pt)</span>`
+    + `${jvFmtT(r.open)} ${f(r.po)} → ${jvFmtT(r.close)} ${f(r.pc)} · <span class="${r.pnl == null ? '' : r.pnl >= 0 ? 'u' : 'd'}">${r.pnl == null ? 'R 생략' : (r.pnl >= 0 ? '+' : '') + r.pnl.toFixed(2) + (d.unit === 'R' ? 'R' : '$')} (${r.pt >= 0 ? '+' : ''}${r.pt}pt)</span>`
     + ` · 최대 이익 <span class="u">+${r.fav}</span> · 최대 손실 <span class="d">-${r.adv}</span>`
     + (r.x ? ` · 1% 대비 <span class="${r.over ? 'd' : ''}">${r.x}배</span>` : '')).join('<br>');
 }

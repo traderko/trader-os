@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from services.tg_text import cut as _tg_cut   # 텔레그램 4096자 - 서식 태그 안 깨지게 자르기
 import html
 import time
 
@@ -86,7 +87,7 @@ async def _type_view(ptype: str) -> tuple[str, dict]:
                    {"text": f"✏️ {i} 수정", "callback_data": f"ph:e:{r.id}"},
                    {"text": f"🗑 {i} 삭제", "callback_data": f"ph:d:{r.id}"}])
     kb.append([{"text": "➕ 추가", "callback_data": f"ph:a:{ptype}"[:64]}, {"text": "⬅ 종류", "callback_data": "ph:l"}])
-    return "\n".join(lines)[:3900], {"inline_keyboard": kb}
+    return _tg_cut("\n".join(lines), 3900), {"inline_keyboard": kb}
 
 
 async def _edit_or_send(live, client, token, cid, message_id, text, markup) -> None:
