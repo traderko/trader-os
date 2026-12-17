@@ -198,6 +198,20 @@
   /* 장 성격 · 우위표 - 차트 아래 (포지션 칸 맨 위) · 누르면 설명이 바로 밑에 펼쳐짐 */
   .lvbadges { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
   .lvbadges .rgbadge, .lvbadges .etbadge { position: static; max-width: 100%; white-space: normal; }
+  /* 단타 점검표 7칸 (services/checklist7.py) */
+  .ckbox { margin: 0 0 10px; font-size: calc(var(--lvfs, 15px) + 1px); }
+  .ckbox table { border-collapse: collapse; width: 100%; }
+  .ckbox th, .ckbox td { border: 1px solid #2A2E39; padding: 6px 8px; text-align: left; vertical-align: middle; }
+  .ckbox th { background: #2A2E39; color: #E6E8EE; font-weight: 700; }
+  .ckbox td.ckv { text-align: center; font-weight: 700; cursor: pointer; white-space: nowrap; width: 5.5em; }
+  .ckbox td.ckv.b { background: rgba(38,166,154,.22); color: #26A69A; } .ckbox td.ckv.s { background: rgba(242,54,69,.18); color: #F23645; }
+  .ckbox td.ckv.ov { outline: 2px dashed #FFB74D; outline-offset: -3px; }
+  .ckbox td.ckt { color: var(--muted, #8A8F9C); font-size: .85em; }
+  .ckbox .cksum { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
+  .ckbox .cksum b { padding: 4px 10px; border-radius: 8px; }
+  .ckbox .cksum .b { background: rgba(38,166,154,.22); color: #26A69A; } .ckbox .cksum .s { background: rgba(242,54,69,.18); color: #F23645; }
+  .ckbox .cksum .p { background: rgba(255,183,77,.25); }
+  .ckbox .ckn { color: var(--muted, #8A8F9C); font-size: .8em; margin-top: 4px; }
   #rgPop, #etPop { position: static; width: auto; max-height: none; margin: 0 0 8px; box-shadow: none; }
   /* 장 성격 (services/regime.py) */
   .rgbadge { position: absolute; top: 6px; left: 8px; z-index: 3; background: rgba(19,23,34,.86); color: #E6E8EE; border: 1px solid #2A2E39;
@@ -913,7 +927,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
-    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button></div>
+    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ck" title="단타 점검표 7칸 (직선님 영상) - 일봉캔들 · 이평선 · 추세선(차트봉 · 일봉) · 캔들 · 볼린저 → 매수 · 매도 몇 개 · %">점검표</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvSync" title="차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 어디에 저장할지 - 💾 이 브라우저만 / ☁️ 서버(폰 · PC 같이)">💾 브라우저 저장</button>
@@ -959,6 +973,7 @@
     <div class="lvbadges"><div class="rgbadge" id="rgBadge" hidden title="장 성격 - 누르면 이유 · 과거 통계 · 내 판단"></div>
       <div class="etbadge" id="etBadge" hidden title="더캔이지추격깨 우위표 (이 차트 봉 간격 · 방금 마감한 봉) - 누르면 칸별 설명 · 최근 8봉"></div></div>
     <div class="rgpop" id="rgPop" hidden></div><div class="etpop" id="etPop" hidden></div>
+    <div class="ckbox" id="ckBox" hidden></div>
     <div class="lvrisk" id="lvRisk">불러오는 중…</div>
     <div class="risk-head"><h2>이 종목 포지션</h2><button class="btn small ghost" id="lvAll" hidden>전부 청산</button></div>
     <div id="lvPos"><div class="empty">없음</div></div>
@@ -5720,6 +5735,7 @@ async function lvTick(first) {
     }
     lvIndicators(); lvPositions(d); lvRiskBar(d.risk); lvYSave();
     if (lv.cs.length !== lv.etN) { lv.etN = lv.cs.length; etLoad(); }     /* 새 봉이 생김 = 앞 봉이 마감 → 우위표 다시 */
+    if (Date.now() - (lv.ckT || 0) > 30000 || lv.ckN !== lv.cs.length) { lv.ckT = Date.now(); lv.ckN = lv.cs.length; ckLoad(); }   /* 점검표: 새 봉 · 30초마다 (일봉 색은 실시간) */
     if (lv.loading) lvLoading(false, lv.cs.length ? '' : '봉이 없어요 (이 종목 · 타임프레임 데이터를 MT5 에서 못 받음)');
     const lc = lv.cs[lv.cs.length - 1];
     $('lvPx').textContent = lc ? lc.close.toFixed(lv.dg) : '';
@@ -5769,9 +5785,53 @@ function lvYLoad() {
 }
 // 박스 · 가격선 켜기 · 끄기 (#lvLay) - 기본 다 켬
 const LV_LAY_OF = { box: 'box', range: 'range', am_r: 'am', am_s: 'am', bob_u: 'bob', bob_d: 'bob', ob: 'ob' };
-function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, ...(store.get('lvLay', {}) || {}) }; }
+function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, ck: true, ...(store.get('lvLay', {}) || {}) }; }
 /* ── 더캔이지추격깨 우위표 (차트 위) - 새 봉이 마감할 때마다 서버에서 (같은 마감 봉은 서버가 저장해 둔 것) ── */
 const ET_IC = (v) => v > 0 ? '🟢' : v < 0 ? '🔴' : '⚪';
+/* 단타 점검표 7칸 - 칸을 누르면 직접 바꿈 (자동 → 매수 → 매도 → 중립 → 자동) · 자동 판정이 바뀌면 직접 바꾼 것은 풀림 */
+async function ckLoad() {
+  if (!lv.chart || !lvLayOn().ck) { ckDraw(); return; }
+  const key = lv.key;
+  try {
+    const d = await api(`/live/${lvAcc()}/check?` + new URLSearchParams({ group: lv.sym, tf: lv.tf }));
+    if (key !== lv.key) return;
+    if (lv.ckKey !== key) { lv.ckKey = key; lv.ckOv = {}; }
+    d.rows.forEach((r, i) => { const o = lv.ckOv[i]; if (o && o.auto !== r.v) delete lv.ckOv[i]; });
+    lv.ck = d; ckDraw();
+  } catch (e) { if (key === lv.key) { lv.ck = null; const b = $('ckBox'); b.hidden = false; b.innerHTML = '<div class="ckn">점검표: ' + esc(e.message) + '</div>'; } }
+}
+function ckDraw() {
+  const b = $('ckBox'), d = lv.ck;
+  if (!d || !lvLayOn().ck) { b.hidden = true; return; }
+  const ov = lv.ckOv || {};
+  const vs = d.rows.map((r, i) => (ov[i] ? ov[i].v : r.v));
+  const nm = (v) => (v > 0 ? '매수' : v < 0 ? '매도' : '—');
+  const buy = vs.filter((v) => v > 0).length, sell = vs.filter((v) => v < 0).length;
+  const side = buy > sell ? '매수' : sell > buy ? '매도' : '';
+  const pct = Math.max(buy, sell) / vs.length * 100;
+  let h = '<table><tr><th>신호</th><th>항목</th><th>봉</th><th>선택</th><th>근거</th></tr>';
+  let last = '';
+  d.rows.forEach((r, i) => {
+    const v = vs[i];
+    h += `<tr><td>${r.grp !== last ? (r.grp === '우위' ? '우위 5' : '진입 2') : ''}</td><td>${esc(r.name)}</td><td>${esc(r.tf)}</td>`
+      + `<td class="ckv ${v > 0 ? 'b' : v < 0 ? 's' : ''}${ov[i] ? ' ov' : ''}" data-ck="${i}" title="누르면 직접 바꿈">${nm(v)}</td>`
+      + `<td class="ckt">${esc(r.txt)}${ov[i] ? ' · 직접 바꿈 (자동: ' + nm(r.v) + ')' : ''}</td></tr>`;
+    last = r.grp;
+  });
+  h += '</table><div class="cksum"><b class="b">매수 ' + buy + '</b><b class="s">매도 ' + sell + '</b>'
+    + `<b class="p">${side ? side + ' 우위' : '중립'} ${pct.toFixed(2)}%</b>${side && pct >= 60 ? ' ✅ 60% 넘음' : ''}</div>`
+    + '<div class="ckn">% 는 7칸 중 맞은 칸의 비율이에요 (이길 확률 아님) · 칸을 누르면 직접 바꿔요</div>';
+  b.innerHTML = h; b.hidden = false;
+}
+$('ckBox').addEventListener('click', (e) => {
+  const td = e.target.closest('td[data-ck]'); if (!td || !lv.ck) return;
+  const i = Number(td.dataset.ck), auto = lv.ck.rows[i].v;
+  lv.ckOv = lv.ckOv || {};
+  const cur = lv.ckOv[i] ? lv.ckOv[i].v : null;
+  const next = cur === null ? 1 : cur === 1 ? -1 : cur === -1 ? 0 : null;   /* 자동 → 매수 → 매도 → 중립 → 자동 */
+  if (next === null) delete lv.ckOv[i]; else lv.ckOv[i] = { auto, v: next };
+  ckDraw();
+});
 async function etLoad() {
   const b = $('etBadge'), p = $('etPop');
   if (!lv.chart || !lvLayOn().edge) { b.hidden = true; p.hidden = true; return; }
@@ -6330,6 +6390,7 @@ $('lvLay').onclick = (e) => {
   if (lv.prim && lv.prim.sel != null) { lv.prim.sel = null; lv.selKey = null; }
   lvBoxDraw(); lvDrawRedraw();
   if (b.dataset.v === 'edge') { if (on.edge) etLoad(); else etDraw(); }
+  if (b.dataset.v === 'ck') { if (on.ck) ckLoad(); else ckDraw(); }
 };
 lvLayBtns();
 $('lvInd').onclick = (e) => {

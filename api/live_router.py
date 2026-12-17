@@ -293,6 +293,39 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
 _edge_cache: dict[tuple, dict] = {}
 
 
+_check_cache: dict = {}
+
+
+@router.get("/{account_number}/check")
+async def check(account_number: int, group: str, tf: str = "5m", db: AsyncSession = Depends(get_db)):
+    """실시간 차트 아래 단타 점검표 7칸 (services/checklist7.py) - 차트 봉 간격 + 일봉 · 20초 동안 같은 결과"""
+    from services import checklist7 as K
+    if tf not in TF:
+        raise HTTPException(400, "tf 는 " + " · ".join(TF))
+    acc = await _acc(db, account_number)
+    sec, now = TF[tf][1], time.time()
+    key = (acc.id, group, tf)
+    hit = _check_cache.get(key)
+    if hit and now - hit[0] < 20:
+        return hit[1]
+    try:
+        raw = await _rates(acc.id, group, tf, now - sec, now + 60, count=K.MA_SLOW + 60)
+        draw = raw if tf == "1d" else await _rates(acc.id, group, "1d", now - 86400, now + 60, count=K.MA_SLOW + 40)
+    except Exception as e:
+        raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
+    conv = lambda xs: [{"t": x["time"], "o": x["open"], "h": x["high"], "l": x["low"], "c": x["close"]} for x in xs]   # noqa: E731
+    cs = [x for x in conv(raw) if x["t"] + sec <= now]              # 차트 봉: 마감한 봉만
+    d1 = conv(draw)                                                 # 일봉: 오늘 진행 중인 봉 포함 (오늘 색 · 지금 가격)
+    if len(cs) < 30:
+        raise HTTPException(400, "봉이 모자라요")
+    lab = {"1m": "1분봉", "2m": "2분봉", "3m": "3분봉", "5m": "5분봉", "10m": "10분봉", "15m": "15분봉", "30m": "30분봉",
+           "1h": "1시간봉", "2h": "2시간봉", "3h": "3시간봉", "4h": "4시간봉", "8h": "8시간봉", "1d": "일봉", "1w": "주봉", "1M": "월봉"}.get(tf, tf)
+    out = K.evaluate(cs, d1, lab)
+    out.update({"group": group, "tf": tf, "closed_t": cs[-1]["t"] + sec})
+    _check_cache[key] = (now, out)
+    return out
+
+
 @router.get("/{account_number}/edge")
 async def edge(account_number: int, group: str, tf: str = "1h", db: AsyncSession = Depends(get_db)):
     """실시간 차트 위 더캔이지추격깨 우위표 - 차트 봉 간격으로, 방금 마감한 봉 기준 7칸 + 최근 8봉 (services/edge_table.py)
