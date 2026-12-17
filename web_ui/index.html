@@ -195,6 +195,10 @@
   .lvrisk.warn { background: rgba(242,54,69,.15); border: 1px solid #F23645; }
   .lvrisk b { font-size: 1.1em; }
   .lvwrap { position: relative; }
+  /* 장 성격 · 우위표 - 차트 아래 (포지션 칸 맨 위) · 누르면 설명이 바로 밑에 펼쳐짐 */
+  .lvbadges { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
+  .lvbadges .rgbadge, .lvbadges .etbadge { position: static; max-width: 100%; white-space: normal; }
+  #rgPop, #etPop { position: static; width: auto; max-height: none; margin: 0 0 8px; box-shadow: none; }
   /* 장 성격 (services/regime.py) */
   .rgbadge { position: absolute; top: 6px; left: 8px; z-index: 3; background: rgba(19,23,34,.86); color: #E6E8EE; border: 1px solid #2A2E39;
     border-radius: 8px; padding: 4px 10px; font-size: calc(var(--lvfs, 15px) + 1px); font-weight: 700; cursor: pointer; max-width: 70%; }
@@ -919,14 +923,11 @@
     <button class="btn small ghost" id="lvAtl" title="트뷰 TOS 박스 지표와 같은 자동 추세선 (변곡 왼쪽 · 오른쪽 5봉, 낮아지는 고점 = 빨강 저항 · 높아지는 저점 = 청록 지지)">📐 자동 추세선</button>
     <button class="btn small ghost" id="lvPine" title="트레이딩뷰 'TOS 박스' 지표 (매물대 · AM · BOB · 추세선) 코드를 그대로 복사 - Pine 편집기에 붙여 넣기">📋 트뷰 지표 복사</button>
   </div>
-  <div class="lvrisk" id="lvRisk">불러오는 중…</div>
   <div class="lvdbar" id="lvDBar" hidden><span id="lvDMsg"></span>
     <button class="btn small ghost" id="lvDExt">→ 오른쪽 연장</button><button class="btn small ghost" id="lvDDel">🗑 삭제</button>
     <button class="btn small ghost" id="lvDAll">모두 지우기</button><button class="btn small ghost" id="lvDDone">닫기</button></div>
   <div class="lvsb" id="lvSB" hidden><div class="lvsbt" id="lvSBT"></div></div>
-  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div>
-    <div class="rgbadge" id="rgBadge" hidden title="장 성격 - 누르면 이유 · 과거 통계 · 내 판단"></div><div class="rgpop" id="rgPop" hidden></div>
-    <div class="etbadge" id="etBadge" hidden title="더캔이지추격깨 우위표 (이 차트 봉 간격 · 방금 마감한 봉) - 누르면 칸별 설명 · 최근 8봉"></div><div class="etpop" id="etPop" hidden></div></div>
+  <div class="lvwrap"><div class="lvchart" id="lvChart"></div><div class="lvload" id="lvLoad" hidden></div></div>
   <div class="lvgrip" data-grip="main" title="위아래로 끌어 캔들 차트 높이 조절 (두 번 누르면 원래대로)"></div>
   <div class="lvsubw" id="lvSubW_rsi" hidden><div class="lvsub" id="lvSub_rsi"></div><div class="lvgrip" data-grip="sub" title="위아래로 끌어 RSI · DI 차트 높이 조절 (두 번 누르면 원래대로)"></div></div>
   <div class="lvsubw" id="lvSubW_di" hidden><div class="lvsub" id="lvSub_di"></div><div class="lvgrip" data-grip="sub" title="위아래로 끌어 RSI · DI 차트 높이 조절 (두 번 누르면 원래대로)"></div></div>
@@ -954,6 +955,11 @@
     </div>
   </section>
   <section class="panel">
+    <!-- 장 성격 · 우위표 · 1% 기준 - 차트를 가리지 않게 차트 아래 포지션 칸으로 -->
+    <div class="lvbadges"><div class="rgbadge" id="rgBadge" hidden title="장 성격 - 누르면 이유 · 과거 통계 · 내 판단"></div>
+      <div class="etbadge" id="etBadge" hidden title="더캔이지추격깨 우위표 (이 차트 봉 간격 · 방금 마감한 봉) - 누르면 칸별 설명 · 최근 8봉"></div></div>
+    <div class="rgpop" id="rgPop" hidden></div><div class="etpop" id="etPop" hidden></div>
+    <div class="lvrisk" id="lvRisk">불러오는 중…</div>
     <div class="risk-head"><h2>이 종목 포지션</h2><button class="btn small ghost" id="lvAll" hidden>전부 청산</button></div>
     <div id="lvPos"><div class="empty">없음</div></div>
   </section>
@@ -5779,8 +5785,6 @@ async function etLoad() {
 function etDraw() {
   const b = $('etBadge'), p = $('etPop'), d = lv.et;
   if (!d || !lvLayOn().edge) { b.hidden = true; p.hidden = true; return; }
-  const rg = $('rgBadge'), top = rg.hidden ? 6 : rg.offsetTop + rg.offsetHeight + 6;
-  b.style.top = top + 'px'; p.style.top = (top + 40) + 'px';
   const sc = d.score, cls = sc > 0 ? 'up' : sc < 0 ? 'down' : '';
   b.hidden = false;
   b.innerHTML = d.rows.map((r) => `<span class="c">${esc(r.k)}${ET_IC(r.v)}</span>`).join('')
