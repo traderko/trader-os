@@ -1098,7 +1098,7 @@ def rank_text(res: dict, k: int = 5) -> str:
                   f"아래 {min(k, len(res['worst']))}개가 손실의 {sum((x['pnl'] if res['money'] else x['r']) for x in res['worst'][:k]) / sh['neg_sum'] * 100:.0f}%</i>"]
     if res["skipped"]:
         L.append(f"<i>잔고가 작아(${R_MIN_BAL:g} 미만) R 이 없는 묶음 {res['skipped']}개는 뺌</i>")
-    L.append("<i>/베스트 [일수] [개수] - 예: /베스트 90 10 · 웹 일지 탭 🏆 에서 차트로</i>")
+    L.append("<i>/베스트 [일수] [개수] [금액] - 예: /베스트 90 10 · 끝에 금액을 붙이면 수익금 순 · 웹 일지 탭 🏆 에서 차트로</i>")
     return "\n".join(L)
 
 

@@ -5028,7 +5028,7 @@ let jrDay = ss.get('jrDay', null), jrToken = 0, jrToday = null;
 let jrMoney = !!store.get('jrMoney', false);
 function jrMoneyBtn() { const b = $('jrMoney'); b.textContent = jrMoney ? '📐 R로 보기' : '💵 금액 보기'; b.classList.toggle('ghost', !jrMoney); }
 jrMoneyBtn();
-$('jrMoney').onclick = () => { jrMoney = !jrMoney; store.set('jrMoney', jrMoney); jrMoneyBtn(); loadJournal(); };
+$('jrMoney').onclick = () => { jrMoney = !jrMoney; store.set('jrMoney', jrMoney); jrMoneyBtn(); loadJournal(); if (!$('rk').hidden) rkLoad(); };
 function jrPngUrl(key, redraw, money) { const q = new URLSearchParams(); if (redraw) q.set('redraw', '1'); if (money) q.set('money', '1'); const s = q.toString(); return BASE + '/journal/png/' + key + (s ? '?' + s : ''); }
 /* R 그림 받기 (금액 보기 중 복사할 때) - 아직이면 null */
 async function jrRBlob(key) { const r = await fetch(jrPngUrl(key, false, false), { cache: 'no-store' }); return r.status === 200 ? r.blob() : null; }

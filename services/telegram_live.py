@@ -1545,9 +1545,11 @@ class TelegramLive:
                         from datetime import timedelta as _td
                         from services import journal as _jr          # 🏆 잘한 · 잘못한 묶음 (지난 며칠 · 기본 30)
                         _w = raw.split()[1:]                             # /베스트 [일수] [개수] - 예: /베스트 90 10 · /베스트 10개 · /베스트 90일
-                        _n, _k, _plain = 30, 5, []
+                        _n, _k, _plain, _m = 30, 5, [], False
                         for _x in _w:
-                            if _x.endswith("개") and _x[:-1].isdigit():
+                            if _x in ("금액", "돈", "$", "money"):    # /베스트 90 10 금액 → 수익금 순
+                                _m = True
+                            elif _x.endswith("개") and _x[:-1].isdigit():
                                 _k = int(_x[:-1])
                             elif _x.endswith("일") and _x[:-1].isdigit():
                                 _n = int(_x[:-1])
@@ -1560,7 +1562,7 @@ class TelegramLive:
                         _n = max(1, min(_jr.RANK_MAX_DAYS, _n))
                         _k = max(1, min(20, _k))
                         _to = _jr.trading_day()
-                        await self._send(client, token, cid, __import__("services.tg_text", fromlist=["cut"]).cut(_jr.rank_text(await _jr.ranked(_to - _td(days=_n - 1), _to, None, _k), _k)))
+                        await self._send(client, token, cid, __import__("services.tg_text", fromlist=["cut"]).cut(_jr.rank_text(await _jr.ranked(_to - _td(days=_n - 1), _to, None, _k, money=_m), _k)))
                     elif mine and (text.startswith("/쌍봉") or text.startswith("/double")):
                         from services import double_pattern      # 더블탑 · 더블바텀 알림 설정
                         await double_pattern.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
