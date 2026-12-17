@@ -779,6 +779,11 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
             except Exception as e:
                 print(f"[trade] 맞추기 버튼 실패: {e}")
             buttons.append(row)
+        try:                                              # ⚡ 자주 쓰는 진입 근거 - 한 번 누르면 저장 (services/telegram_tags.py)
+            from services.telegram_tags import quick_rows
+            buttons += await quick_rows(db, [trade.id] if trade is not None else [])
+        except Exception as e:
+            print(f"[trade] 빠른 근거 버튼 실패: {e}")
         tag_row = _tag_button("o", [trade.id] if trade is not None else [])
         if tag_row:
             buttons.append(tag_row)

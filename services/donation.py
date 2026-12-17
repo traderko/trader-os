@@ -4,8 +4,9 @@ data/donations.json  [{id, at: "2026-12-17T01:30" (한국 시각), amount, cur: 
 웹 '📅 손익' 탭 아래 🤝 기부 (api/donation_router.py) 와 텔레그램 /기부 가 같은 파일을 씀.
 거래 · 잔고 · 손익과는 섞지 않음.
 
-텔레그램
-  /기부                              최근 10개 (번호) + 이번 달 · 올해 · 전체 합계
+텔레그램 /기부 - 기부 몫 (services/donate.py · 출금한 돈의 %) 와 한 명령
+  /기부                              기부 몫 (켜 둔 경우) + 기부 기록 최근 10개 (번호) + 이번 달 · 올해 · 전체 합계
+  /기부 했음 · 켜기 · 끄기 · 비율 10  기부 몫 (services/donate.py 가 처리)
   /기부 30000 굿네이버스             지금 시각으로 30,000원
   /기부 3만 / 3만원 / 30,000원        원 (만 · 천 단위 가능)
   /기부 $5 · 5$ · 5달러 · 5불         달러
@@ -27,8 +28,10 @@ KST = timezone(timedelta(hours=9))
 CURS = ("KRW", "USD")
 _lock = threading.Lock()
 
-HELP = ("넣기: <code>/기부 30000 굿네이버스</code> (지금 시각) · <code>/기부 12/16 21:10 3만원 메모</code> · <code>/기부 $5</code>\n"
-        "지우기: <code>/기부 지우기 번호</code> · 웹 📅 손익 탭 아래 🤝 기부 에서 고치기도 돼요")
+HELP = ("기록 넣기: <code>/기부 30000 굿네이버스</code> (지금 시각) · <code>/기부 12/16 21:10 3만원 메모</code> · <code>/기부 $5</code>\n"
+        "지우기: <code>/기부 지우기 번호</code> · 웹 📅 손익 탭 아래 🤝 기부 에서 고치기도 돼요\n"
+        "기부 몫(출금한 돈의 %): <code>/기부 했음</code> · <code>/기부 켜기</code> · <code>끄기</code> · <code>/기부 비율 10</code>")
+DUE_WORDS = ("했음", "했어", "완료", "done", "켜기", "on", "끄기", "off", "비율", "pct")
 
 
 def _path() -> str:
@@ -228,10 +231,25 @@ def parse(arg: str, now: datetime | None = None) -> dict:
     return {"at": at, "amount": amt[0], "cur": amt[1], "memo": " ".join(w[i:])}
 
 
+def _due_txt() -> str:
+    """기부 몫 (켜 둔 경우만) - 아직 안 한 것"""
+    try:
+        from services import donate
+        c = donate.cfg()
+        if not c["enabled"]:
+            return ""
+        pend = sum(x["due"] for x in donate._load().get("items", []) if not x.get("done"))
+        return (f"🤲 기부 몫 (출금의 {c['pct']:g}%) 아직 안 한 것 <b>${pend:,.2f}</b>{donate._won(pend)}"
+                + (" · 했으면 <code>/기부 했음</code>" if pend > 0.005 else "") + "\n\n")
+    except Exception as e:
+        print(f"[donation] 기부 몫 읽기 실패: {e}")
+        return ""
+
+
 def board(head: str = "") -> str:
     rows = rows_sorted()
     t = totals(rows)
-    lines = [head + "🤝 <b>기부</b>",
+    lines = [head + _due_txt() + "🤝 <b>기부 기록</b>",
              f"이번 달 <b>{sum_txt(t['month'])}</b> · 올해 <b>{sum_txt(t['year'])}</b> · 전체 <b>{sum_txt(t['all'])}</b> ({len(rows)}번)"]
     if rows:
         lines.append("")
@@ -250,6 +268,10 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     arg = (arg or "").strip()
     w = arg.split()
     head = ""
+    if w and w[0].rstrip("%") in DUE_WORDS:                 # 기부 몫 명령은 예전 그대로
+        from services import donate
+        await donate.cmd(live, client, token, cid, arg)
+        return
     if w and w[0] in ("지우기", "삭제", "del", "delete"):
         rows = rows_sorted()[:10]
         try:

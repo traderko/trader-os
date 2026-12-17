@@ -1,6 +1,7 @@
 # services/telegram_tags.py
 #
 # 체결 알림에서 진입·청산 근거 고르기 (태그). 웹 화면 거래 상세의 태그(trade_tags · trade_tag_map)와 같은 것.
+#   진입 알림  [⚡ 근거] 자주 쓰는 진입 근거 4개를 알림에 바로 - 한 번 누르면 저장 끝 (q.<태그id>, 켜기만 · 추정이면 확정)
 #   진입 알림  [🏷 진입 근거]  → 진입 태그 목록 (누를 때마다 켜기·끄기, 바로 저장)
 #   청산 알림  [🏷 청산 근거]  → 청산 태그 + 손실 태그(🔻)
 #   [➕ 새 근거] 채팅으로 이름을 보내면 태그를 만들고 바로 선택 · [✏️ 메모] 근거 글(진입/청산 근거 칸) · [✅ 완료]
@@ -63,6 +64,29 @@ def button(kind: str, ids: list[int]) -> list[dict] | None:
     if not tok:
         return None
     return [{"text": f"🏷 {KIND[kind][0]} 근거", "callback_data": f"tg:{kind}:{tok}:show"}]
+
+
+QUICK_N = 4
+
+
+async def quick_rows(db, ids: list[int]) -> list[list[dict]]:
+    """진입 알림에 붙일 '한 번에 저장' 버튼 - 내가 직접 고른 횟수가 많은 진입 근거 순 (없으면 만든 순) QUICK_N 개"""
+    tok = ids_token([i for i in ids if i])
+    if not tok:
+        return []
+    from sqlalchemy import func
+    from db.models.trade_tag import TradeTag, TagType
+    from db.models.trade_tag_map import TradeTagMap
+    used = func.count(TradeTagMap.trade_id)
+    rows = (await db.execute(
+        select(TradeTag.id, TradeTag.name, used)
+        .outerjoin(TradeTagMap, (TradeTagMap.tag_id == TradeTag.id) & TradeTagMap.auto.is_(None))
+        .where(TradeTag.type == TagType("entry"))
+        .group_by(TradeTag.id, TradeTag.name)
+        .order_by(used.desc(), TradeTag.id)
+        .limit(QUICK_N))).all()
+    btns = [{"text": f"⚡ {name}"[:30], "callback_data": f"tg:o:{tok}:q.{tid}"} for tid, name, _ in rows]
+    return [btns[i:i + 2] for i in range(0, len(btns), 2)]
 
 
 def _parse(data: str):
@@ -204,6 +228,24 @@ async def button_pressed(live, client, token, chat_id: str, data: str, message_i
     if act == "show":                          # 체결 알림의 버튼 → 고르는 메시지를 새로 보냄
         await _show(live, client, token, chat_id, kind, ids, tok, new=True)
         return ""
+    if act.startswith("q."):                  # 진입 알림의 ⚡ 버튼 - 한 번에 저장 (이미 있으면 그대로, 추정이면 확정)
+        tag_id = int(act[2:])
+        async with AsyncSessionLocal() as db:
+            tag = await db.get(TradeTag, tag_id)
+            if tag is None:
+                return "지워진 근거입니다"
+            ids, _ = await _members(db, kind, ids)
+            rows = (await db.execute(select(TradeTagMap.trade_id, TradeTagMap.auto).where(
+                TradeTagMap.tag_id == tag_id, TradeTagMap.trade_id.in_(ids)))).all()
+            have = {r[0] for r in rows}
+            if any(r[1] for r in rows):
+                from sqlalchemy import update
+                await db.execute(update(TradeTagMap).where(TradeTagMap.tag_id == tag_id, TradeTagMap.trade_id.in_(ids)).values(auto=None))
+            for i in ids:
+                if i not in have:
+                    db.add(TradeTagMap(trade_id=i, tag_id=tag_id))
+            await db.commit()
+        return f"✅ {tag.name} 저장 (빼거나 더 고르려면 🏷 진입 근거)"[:190]
     if act.startswith("t."):
         tag_id = int(act[2:])
         async with AsyncSessionLocal() as db:

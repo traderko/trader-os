@@ -1536,7 +1536,7 @@ class TelegramLive:
                         from services import edge_table          # 더캔이지추격깨 우위표
                         await edge_table.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/기부") or text.startswith("/donate")):
-                        from services import donation            # 기부 기록 넣기 · 목록 · 지우기
+                        from services import donation            # 기부 기록 넣기 · 목록 · 지우기 + 기부 몫 (했음 · 켜기 · 비율 → services/donate.py)
                         await donation.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/되돌림") or text.startswith("/retrace")):
                         from services import retrace             # 1시간봉 되돌림 · 알림 설정
@@ -1585,9 +1585,6 @@ class TelegramLive:
                     elif mine and (text.startswith("/비중") or text.startswith("/size")):
                         from services import size_rule            # 비중 1% 규칙 (진입 알림에 기준의 몇 배인지)
                         await size_rule.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/기부") or text.startswith("/donate")):
-                        from services import donate               # 기부 몫 (출금한 돈의 %)
-                        await donate.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/원화") or text.startswith("/krw")):
                         from services import fx                 # 원화 표시 켜고 끄기
                         await fx.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -2029,13 +2026,12 @@ class TelegramLive:
                             {"command": "zones", "description": "매물대 표시 · 도착 알림 (/매물대 골드)"},
                             {"command": "countertrend", "description": "역방향 진입 경고 켜기·끄기·기준 (/역방향)"},
                             {"command": "krw", "description": "손익 원화 표시 켜기·끄기 (/원화)"},
-                            {"command": "donate", "description": "기부 몫 - 출금한 돈의 10% (/기부 · 했음 · 켜기)"},
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "noavg", "description": "물타기 차단 - 손실 중 같은 방향 추가 진입은 바로 청산 (/물타기 켜기 · 끄기)"},
                             {"command": "forecast", "description": "오늘 장 예측 (일봉 · 주봉) + 내 예측 · 채점 비교 (/예측 나스닥 큰 추세)"},
                             {"command": "edge", "description": "더캔이지추격깨 우위표 - 1시간·2시간봉 마감마다 (/우위표 켜기 · 골드 2h · 강할때만)"},
                             {"command": "retrace", "description": "1시간봉 되돌림 - 방금 끝난 1시간봉을 몇 % 되돌렸나 (/되돌림 알림 50 100 · 큰봉만)"},
-                            {"command": "donate", "description": "기부 기록 - /기부 30000 메모 · /기부 12/16 21:10 3만원 · /기부 지우기 번호"},
+                            {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},

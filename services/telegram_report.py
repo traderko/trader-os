@@ -2,7 +2,8 @@
 
   /손익            → 오늘 손익 (계좌별 순손익·승률·종목별·일별, 오늘은 출금 가능액까지)
   /손익 어제|주|지난주|월|지난달 처럼 기간을 붙여도 됨
-  /통계            → 이번 달 통계 (PF·손익비·기대값·최대 연패·최대 낙폭·종목/방향/장/요일/보유 시간별)
+  /통계            → 이번 달 통계 (PF·손익비·기대값·최대 연패·최대 낙폭·종목/진입 근거/방향/장/요일/보유 시간별)
+                     묶음마다 R 합계 · 평균 R 도 (1R = 청산 직전 잔고의 1% - 일지 · 카페 글과 같은 기준)
 
 아래 버튼으로 기간·계좌·화면(손익↔통계)을 바꾸면 같은 메시지를 고쳐서 보여줌.
 버튼 콜백: rp:<p|s>:<기간>:<계좌id 또는 0=전체>
@@ -276,6 +277,17 @@ async def pnl_view(code: str, acc: int) -> tuple[str, dict]:
     return "\n".join(L)[:4000], _markup("p", code, acc, accs)
 
 
+def _r(t: Trade) -> float | None:
+    """R = 순손익 ÷ 청산 직전 잔고의 1% (규칙의 비중 1% - 일지 · 카페 글과 같은 기준). 잔고 기록이 없으면 None"""
+    b = getattr(t, "balance_before", None)
+    return _net(t) / (b * 0.01) if b and b > 0 else None
+
+
+def _rtxt(ts: list[Trade]) -> str:
+    rs = [r for r in (_r(t) for t in ts) if r is not None]
+    return f" · <b>{sum(rs):+.1f}R</b> 평균 {sum(rs) / len(rs):+.2f}R" if rs else ""
+
+
 def _bucket_lines(groups: dict, order=None) -> list[str]:
     keys = order if order is not None else sorted(groups, key=lambda k: -_basic(groups[k])["net"])
     out = []
@@ -283,7 +295,22 @@ def _bucket_lines(groups: dict, order=None) -> list[str]:
         if k not in groups:
             continue
         b = _basic(groups[k])
-        out.append(f"{_dot(b['net'])} {html.escape(str(k))}  {_s(b['net'])} · {b['n']}건 {b['wr']:.0f}%")
+        out.append(f"{_dot(b['net'])} {html.escape(str(k))}  {b['n']}건 {b['wr']:.0f}%{_rtxt(groups[k])} · {_s(b['net'])}")
+    return out
+
+
+async def _entry_tags(ids: list[int]) -> dict[int, list[str]]:
+    """거래마다 진입 근거 이름 (추정 포함 - 웹 '근거별 성과'와 같음)"""
+    if not ids:
+        return {}
+    from db.models.trade_tag import TradeTag, TagType
+    from db.models.trade_tag_map import TradeTagMap
+    out: dict[int, list[str]] = defaultdict(list)
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(select(TradeTagMap.trade_id, TradeTag.name, TradeTagMap.auto).join(TradeTag, TradeTag.id == TradeTagMap.tag_id)
+                                 .where(TradeTagMap.trade_id.in_(ids), TradeTag.type == TagType("entry")))).all()
+    for tid, name, auto in rows:
+        out[tid].append(name + ("❔" if auto else ""))
     return out
 
 
@@ -351,6 +378,10 @@ async def stats_view(code: str, acc: int) -> tuple[str, dict]:
         f"최대 연패 {B['streak']}번 · 최대 낙폭 -{_m(B['mdd'])}",
         f"최고 {_s(B['best'])} · 최악 {_s(B['worst'])}",
     ]
+    rs = [r for r in (_r(t) for t in ts) if r is not None]
+    if rs:
+        L.insert(3, f"R 합계 <b>{sum(rs):+.1f}R</b> · 기대값 <b>{sum(rs) / len(rs):+.2f}R</b>/건"
+                    + (f" (잔고 기록 있는 {len(rs)}건)" if len(rs) < len(ts) else "") + " <i>1R = 직전 잔고의 1%</i>")
     L += _equity_dd_lines(accs, acc, d0, d1)
     holds = [(t.close_time - t.open_time).total_seconds() for t in ts if t.open_time]
     hw = [(t.close_time - t.open_time).total_seconds() for t in ts if t.open_time and _net(t) > 0]
@@ -366,6 +397,16 @@ async def stats_view(code: str, acc: int) -> tuple[str, dict]:
         return g
 
     L += ["", "<b>종목별</b>"] + _bucket_lines(grp(lambda t: _sym_label(t.symbol)))
+    try:                                                  # 진입 근거별 (한 거래에 근거가 여럿이면 각각에 셈 · ❔ = 차트로 추정한 근거)
+        tags = await _entry_tags([t.id for t in ts])
+        g = defaultdict(list)
+        for t in ts:
+            for n in (tags.get(t.id) or ["근거 없음"]):
+                g[n].append(t)
+        keys = sorted(g, key=lambda k: (k == "근거 없음", -sum(r for r in (_r(t) for t in g[k]) if r is not None)))
+        L += ["", "<b>진입 근거별</b> <i>(❔ 추정)</i>"] + _bucket_lines(g, order=keys[:10])
+    except Exception as e:
+        print(f"[report] 근거별 실패: {e}")
     L += ["", "<b>방향</b>"] + _bucket_lines(grp(lambda t: "매수" if (t.position or "").lower() in ("buy", "0") else "매도"))
     L += ["", "<b>장 (진입 시각)</b>"] + _bucket_lines(grp(_session_of))
     if d0 != d1:
