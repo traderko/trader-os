@@ -5902,8 +5902,8 @@ function lvRetDraw(c, pr, vr, W) {
   for (const lvx of rows) {
     const y = lv.cand.priceToCoordinate(lvx.price); if (y == null) continue;
     const hit = lvx.zero ? false : mx >= lvx.pct, key = lvx.pct === 50 || lvx.pct === 100;
-    c.strokeStyle = hit ? 'rgba(255,183,77,.95)' : 'rgba(156,163,175,.7)';
-    c.lineWidth = (key ? 2.5 : 1.5) * pr; c.setLineDash(hit || lvx.zero ? [] : [6 * pr, 4 * pr]);
+    c.strokeStyle = hit ? 'rgba(255,183,77,.4)' : 'rgba(156,163,175,.3)';      /* 옅게 - 캔들 · 박스를 가리지 않게 (글자는 그대로 진하게) */
+    c.lineWidth = (key ? 1.2 : 1) * pr; c.setLineDash(lvx.zero ? [] : [4 * pr, 4 * pr]);
     c.beginPath(); c.moveTo(x0 * pr, y * vr); c.lineTo(W * pr, y * vr); c.stroke();
     c.fillStyle = hit ? '#FFB74D' : 'rgba(156,163,175,.95)';
     c.fillText(`${lvx.zero ? '0' : lvx.pct === 33.3 ? '33' : lvx.pct === 66.7 ? '66' : lvx.pct}%${hit ? ' ✓' : ''}`, (W - 6) * pr, (y - 2) * vr);
@@ -5916,7 +5916,7 @@ function lvRetDraw(c, pr, vr, W) {
     if (c.measureText(t).width / pr + 14 > W) t = `↩️ 되돌림 ${now.toFixed(0)}% · 최대 ${mx.toFixed(0)}%`;   /* 좁은 화면 */
     const tw = c.measureText(t).width / pr, ty = r.dir === 'down' ? yTop - 6 : yTop + 6;
     const bx = Math.max(0, Math.min(x0 + 2, W - tw - 14));                                                   /* 화면 안으로 */
-    c.fillStyle = 'rgba(19,23,34,.82)'; c.fillRect(bx * pr, (r.dir === 'down' ? ty - fs - 6 : ty) * vr, (tw + 12) * pr, (fs + 6) * vr);
+    c.fillStyle = 'rgba(19,23,34,.6)'; c.fillRect(bx * pr, (r.dir === 'down' ? ty - fs - 6 : ty) * vr, (tw + 12) * pr, (fs + 6) * vr);
     c.fillStyle = '#FFB74D'; c.fillText(t, (bx + 6) * pr, (r.dir === 'down' ? ty - 3 : ty + 3) * vr);
   }
   c.textAlign = 'left'; c.textBaseline = 'alphabetic';
