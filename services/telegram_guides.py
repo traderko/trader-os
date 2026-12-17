@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+from services.tg_text import cut as _tg_cut   # 텔레그램 4096자 - 서식 태그 안 깨지게 자르기
 import html
 
 PER = 10
@@ -58,7 +59,7 @@ def _view(page: int = 0) -> tuple[str, dict]:
         nav.append({"text": "▶", "callback_data": f"gd:p:{page + 1}"})
     if nav:
         kb.append(nav)
-    return "\n".join(lines)[:4000], {"inline_keyboard": kb}
+    return _tg_cut("\n".join(lines)), {"inline_keyboard": kb}
 
 
 # ── 상황 규칙 (손절 직후 재진입 · 과매매 …) 켜고 끄기 · 문구 ──
@@ -85,7 +86,7 @@ def _rules_view() -> tuple[str, dict]:
         kb.append([{"text": f"{'🟢' if on else '⚪'} {i + 1}. {d['label']}", "callback_data": f"gd:k:{d['key']}"}])
     lines += ["", "<i>문구 바꾸기: /지침 규칙 2 새 문구 · /지침 규칙 2 비우기\n분 · 횟수 같은 기준값은 관리 화면 '지침' 탭</i>"]
     kb.append([{"text": "📋 지침 목록 · 중요도", "callback_data": "gd:p:0"}])
-    return "\n".join(lines)[:4000], {"inline_keyboard": kb}
+    return _tg_cut("\n".join(lines)), {"inline_keyboard": kb}
 
 
 # ── 무작위 지침 간격 · 개수 · 시간대 ──

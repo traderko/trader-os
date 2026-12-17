@@ -510,6 +510,15 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                         body = body + "\n\n" + sz
                 except Exception as e:
                     print(f"[trade] 비중 판단 실패: {e}")
+                try:                          # 목 · 금 주간 저점 근처 숏 경고 (services/week_low.py)
+                    from services import week_low
+                    wl = await week_low.entry_note(account_id, data.symbol, data.position, avg)
+                    if wl:
+                        body = wl + "\n\n" + body
+                        if not title.startswith("⚠️"):
+                            title = "⚠️ " + title
+                except Exception as e:
+                    print(f"[trade] 주간 저점 판단 실패: {e}")
                 note = await asyncio.wait_for(zones.entry_note(account_id, data.symbol, data.position, avg, vol or data.volume, cs), 8)
                 if note:
                     body = body + "\n\n" + note

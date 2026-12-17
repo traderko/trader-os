@@ -25,6 +25,7 @@ BOB 상태 (종목 · 시간봉마다)
 """
 from __future__ import annotations
 
+from services.tg_text import cut as _tg_cut   # 텔레그램 4096자 - 서식 태그 안 깨지게 자르기
 import asyncio
 import html
 import json
@@ -334,7 +335,7 @@ async def status_text() -> str:
     if not markets and len(L) == 4:
         L.append("MT5 가 연결된 계좌가 없습니다.")
     L.append(f"\n<i>{UP} 상승 · {DN} 하락 · 옆 시각은 그 BOB 봉 · 종목 바꾸기: /bob 종목 gold nasdaq</i>")
-    return "\n".join(L)[:4000]
+    return _tg_cut("\n".join(L))
 
 
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:

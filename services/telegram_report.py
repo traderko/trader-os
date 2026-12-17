@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from services.tg_text import cut as _tg_cut   # 텔레그램 4096자 - 서식 태그 안 깨지게 자르기
 import html
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -274,13 +275,17 @@ async def pnl_view(code: str, acc: int) -> tuple[str, dict]:
                          f"{t.volume or 0:g}랏  {_s(_net(t))}" + (f" · {why}" if why else ""))
             if len(ts) > 15:
                 L.append(f"… 외 {len(ts) - 15}건 (웹 거래내역에서 전체)")
-    return "\n".join(L)[:4000], _markup("p", code, acc, accs)
+    return _tg_cut("\n".join(L)), _markup("p", code, acc, accs)
+
+
+R_MIN_BAL = 50.0     # 청산 직전 잔고가 이보다 작으면 R 에서 뺌 - 잔고 $5 면 1R = 5센트라 -300R 처럼 부풀어 통계 전체를 끌고 감
 
 
 def _r(t: Trade) -> float | None:
-    """R = 순손익 ÷ 청산 직전 잔고의 1% (규칙의 비중 1% - 일지 · 카페 글과 같은 기준). 잔고 기록이 없으면 None"""
+    """R = 순손익 ÷ 청산 직전 잔고의 1% (규칙의 비중 1% - 일지 · 카페 글과 같은 기준).
+    잔고 기록이 없거나 R_MIN_BAL 미만이면 None (R 셈에서 빠짐 - 금액 셈에는 그대로)"""
     b = getattr(t, "balance_before", None)
-    return _net(t) / (b * 0.01) if b and b > 0 else None
+    return _net(t) / (b * 0.01) if b and b >= R_MIN_BAL else None
 
 
 def _rtxt(ts: list[Trade]) -> str:
@@ -295,7 +300,8 @@ def _bucket_lines(groups: dict, order=None) -> list[str]:
         if k not in groups:
             continue
         b = _basic(groups[k])
-        out.append(f"{_dot(b['net'])} {html.escape(str(k))}  {b['n']}건 {b['wr']:.0f}%{_rtxt(groups[k])} · {_s(b['net'])}")
+        rs = [r for r in (_r(t) for t in groups[k]) if r is not None]
+        out.append(f"{_dot(sum(rs) if rs else b['net'])} {html.escape(str(k))}  {b['n']}건 {b['wr']:.0f}%{_rtxt(groups[k])} · {_s(b['net'])}")
     return out
 
 
@@ -381,7 +387,8 @@ async def stats_view(code: str, acc: int) -> tuple[str, dict]:
     rs = [r for r in (_r(t) for t in ts) if r is not None]
     if rs:
         L.insert(3, f"R 합계 <b>{sum(rs):+.1f}R</b> · 기대값 <b>{sum(rs) / len(rs):+.2f}R</b>/건"
-                    + (f" (잔고 기록 있는 {len(rs)}건)" if len(rs) < len(ts) else "") + " <i>1R = 직전 잔고의 1%</i>")
+                    + (f" ({len(ts) - len(rs)}건은 R 에서 뺌 - 잔고 ${R_MIN_BAL:g} 미만 · 기록 없음)" if len(rs) < len(ts) else "")
+                    + " <i>1R = 직전 잔고의 1%</i>")
     L += _equity_dd_lines(accs, acc, d0, d1)
     holds = [(t.close_time - t.open_time).total_seconds() for t in ts if t.open_time]
     hw = [(t.close_time - t.open_time).total_seconds() for t in ts if t.open_time and _net(t) > 0]
@@ -416,7 +423,7 @@ async def stats_view(code: str, acc: int) -> tuple[str, dict]:
     reasons = grp(lambda t: REASON_KR.get(t.close_reason or "", "기록 없음"))
     if len(reasons) > 1 or "기록 없음" not in reasons:
         L += ["", "<b>청산 이유</b>"] + _bucket_lines(reasons)
-    return "\n".join(L)[:4000], _markup("s", code, acc, accs)
+    return _tg_cut("\n".join(L)), _markup("s", code, acc, accs)
 
 
 # ── 텔레그램 연결 ──

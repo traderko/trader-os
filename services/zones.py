@@ -11,6 +11,7 @@
   - 가격이 박스(위아래 0.3 ATR 여유) 안으로 들어오면, 위에서 왔으면 지지 · 아래에서 왔으면 저항. 120이평은 0.3 ATR 안
   - 같은 자리는 2시간에 한 번
 익절 자리 알림 (기본 켜짐 · 🔔 중요) - 이익 중인 포지션이 있을 때 그 이익 방향의 매물대에 닿으면
+  (매물대 = 박스 · 횡보 끝 · AM · BOB · 주요 가격선(전일 · 저번주 고저 · 오늘 시가 · 지금 장 시가박스 상단 · 하단) · 120이평)
   - 매수 이익 중 + 저항 도착, 매도 이익 중 + 지지 도착 → '💰 익절 자리 도착' (계좌 · 개수 · 랏 · 지금 이익)
   - 이익을 본절까지 다 돌려주는 일(익절 못 하고 본절 청산)을 막으려는 것. /매물대 익절알림 끄기 · 켜기
 근거 (2025-10 ~ 2026-11 나스닥 · 골드)
@@ -255,10 +256,17 @@ async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool
     """cache=False: 지난 시점(매매일지 - services/journal.py) - 저장된 결과를 쓰지도 덮어쓰지도 않음"""
     now = now or datetime.now(KST)
     days = days or _load()["days"]
-    hit = _cache.get((group, days)) if cache else None
-    if hit and not fresh and (now - hit[0]) < timedelta(hours=1):
-        return hit[1]
     from services import grid
+    try:                                                     # 지금 장 시가박스(첫 1시간봉)가 다 만들어진 때 - 그 뒤엔 저장된 결과를 다시 계산
+        _sid = grid.current_session(now)
+        _opened = grid.session_open(_sid, now)
+    except Exception:
+        _sid = _opened = None
+    hit = _cache.get((group, days)) if cache else None
+    box_done = (datetime.fromtimestamp((int(_opened.timestamp()) // 3600 + 1) * 3600, KST) if _opened else None)   # 장 시작을 품은 1시간봉이 끝나는 때
+    stale_box = bool(hit and box_done and hit[0] < box_done <= now)
+    if hit and not fresh and not stale_box and (now - hit[0]) < timedelta(hours=1):
+        return hit[1]
     span = timedelta(days=days * 7 / 5 + 3)                  # 거래일 → 달력 날 (주말 포함 넉넉히)
     tf = "5m" if days <= 30 else "10m"
     fine = await grid._candles(aid, group, "mt5", tf, now - span, now)
@@ -277,6 +285,12 @@ async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool
     am = find_am(done)
     bob = find_bob(done)
     levels = key_levels(h1)
+    if _opened is not None:                                  # 시가박스 = 지금 장(아시아 · 유로 · 미장) 첫 1시간봉 고가 · 저가 (다 만들어진 뒤에만)
+        o = _opened.timestamp()
+        box = next((c for c in h1 if c["t"] <= o < c["t"] + 3600), None)
+        if box and now.timestamp() >= box["t"] + 3600:
+            name = grid.SESSIONS[_sid][0]
+            levels += [(f"{name} 시가박스 상단", box["h"]), (f"{name} 시가박스 하단", box["l"])]
     peaks = profile(fine[:-1], binw)[:SHOW_PEAKS]
     for z in peaks:
         z["ma"] = bool(ma and atr and abs(z["mid"] - ma) <= NEAR * atr)

@@ -478,6 +478,9 @@ async def lifespan(app: FastAPI):
     # 15) 매물대 도착 알림 (services/zones.py)
     from services import zones
     zones_task = asyncio.create_task(zones.loop())
+    # 15-1) 매일 자동 백업 (services/backup.py - 07:30 거래 DB · 설정 · 기록을 압축해 텔레그램으로)
+    from services import backup as _backup
+    backup_task = asyncio.create_task(_backup.loop())
     # 16) 원화 표시용 환율 (services/fx.py - 30분마다)
     from services import fx
     fx_task = asyncio.create_task(fx.loop())
@@ -504,6 +507,7 @@ async def lifespan(app: FastAPI):
     syminfo_task.cancel()
     weather_task.cancel()
     zones_task.cancel()
+    backup_task.cancel()
     fx_task.cancel()
     journal_task.cancel()
     await admin_app.stop_admin_server(admin_server, admin_task)

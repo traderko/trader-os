@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from services.tg_text import cut as _tg_cut   # 텔레그램 4096자 - 서식 태그 안 깨지게 자르기
 import asyncio
 import hashlib
 import hmac
@@ -438,7 +439,7 @@ def text(d: dict) -> str:
         L += [f"   {datetime.fromtimestamp(x['time']):%m/%d %H:%M}  +{_amt(x['coin'], x['amount'])} ({x['network']})" for x in deps]
     if not d["wallets"]:
         L.append("\n<i>개인 지갑 추가: /잔고 추가 네트워크 주소 이름 (예: /잔고 추가 tron T… 지갑1)</i>")
-    return "\n".join(L)[:4000]
+    return _tg_cut("\n".join(L))
 
 
 # ── 입금 알림 ──

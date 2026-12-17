@@ -26,6 +26,7 @@
 """
 from __future__ import annotations
 
+from services.tg_text import cut as _tg_cut   # 텔레그램 4096자 - 서식 태그 안 깨지게 자르기
 import asyncio
 import html
 import json
@@ -653,7 +654,7 @@ async def day_report(day, groups: list[str] | None = None, brief: bool = False) 
                     L.append(f"   {'↗' if d == 'up' else '↘'} {t0:%H:%M}~{t1:%H:%M} {_p(b['start'])} → {_p(b['end'])}")
             if not brief:
                 L += rows
-    return "\n".join(L)[:4000]
+    return _tg_cut("\n".join(L))
 
 
 def _day_markup(day, groups: list[str] | None) -> dict:
@@ -730,7 +731,7 @@ async def status_text() -> str:
             L.append("   <i>오늘 지난 장</i>")
             L += ["   " + x for x in done.splitlines()]
     L += ["", "<i>위 버튼: 시간봉별 알림 켜기/끄기\n지난 날: /원웨이 11/5 (또는 어제 · /원웨이 11/5 gold)\n바꾸기: /원웨이 1h 단계 3 4 · /원웨이 1h 원웨이 3 · /원웨이 5m 되돌림 2 · /원웨이 종목 gold nasdaq</i>"]
-    return "\n".join(L)[:4000]
+    return _tg_cut("\n".join(L))
 
 
 async def cmd(live, client, token, cid: str, arg: str) -> None:
