@@ -293,36 +293,18 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
 _edge_cache: dict[tuple, dict] = {}
 
 
-_check_cache: dict = {}
-
-
 @router.get("/{account_number}/check")
 async def check(account_number: int, group: str, tf: str = "5m", db: AsyncSession = Depends(get_db)):
-    """실시간 차트 아래 단타 점검표 7칸 (services/checklist7.py) - 차트 봉 간격과 상관없이 늘 5분봉 + 일봉 (+ 캔들 · 볼린저는 1시간봉도)
-    tf 는 예전 호출과 맞추려고 받기만 함 · 20초 동안 같은 결과"""
+    """실시간 차트 아래 단타 점검표 (services/checklist7.py) - 차트 봉 간격과 상관없이 늘 5분봉 + 일봉 + 1시간봉
+    tf 는 예전 호출과 맞추려고 받기만 함"""
     from services import checklist7 as K
     acc = await _acc(db, account_number)
-    tf, sec, now = K.TF, TF[K.TF][1], time.time()
-    key = (acc.id, group)
-    hit = _check_cache.get(key)
-    if hit and now - hit[0] < 20:
-        return hit[1]
     try:
-        raw = await _rates(acc.id, group, tf, now - sec, now + 60, count=K.MA_SLOW + 60)
-        draw = await _rates(acc.id, group, "1d", now - 86400, now + 60, count=K.MA_SLOW + 40)
-        hraw = await _rates(acc.id, group, "1h", now - 3600, now + 60, count=60)
+        return await K.build(acc.id, group)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
-    conv = lambda xs: [{"t": x["time"], "o": x["open"], "h": x["high"], "l": x["low"], "c": x["close"]} for x in xs]   # noqa: E731
-    cs = [x for x in conv(raw) if x["t"] + sec <= now]              # 5분봉: 마감한 봉만
-    d1 = conv(draw)                                                 # 일봉: 오늘 진행 중인 봉 포함 (오늘 색 · 지금 가격)
-    if len(cs) < 30:
-        raise HTTPException(400, "봉이 모자라요")
-    h1 = [x for x in conv(hraw) if x["t"] + 3600 <= now]          # 1시간봉: 마감한 봉만
-    out = K.evaluate(cs, d1, "5분봉", h1)
-    out.update({"group": group, "tf": tf, "closed_t": cs[-1]["t"] + sec})
-    _check_cache[key] = (now, out)
-    return out
 
 
 @router.get("/{account_number}/edge")

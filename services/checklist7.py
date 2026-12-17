@@ -126,3 +126,79 @@ def summary(rows: list[dict]) -> dict:
     pct = round(max(buy, sell) / len(rows) * 100, 2) if rows else 0
     return {"rows": rows, "buy": buy, "sell": sell, "side": side, "pct": pct, "pass": bool(side) and pct >= PASS_PCT,
             "verdict": (f"{side} 우위" if side else "중립") + (" · 60% 넘음" if side and pct >= PASS_PCT else "")}
+
+
+# ── 시세 받기 · 텔레그램 /점검표 ──────────────────────────────────
+_cache: dict = {}
+
+
+async def _rates(aid: int, group: str, mt5_tf: str, count: int) -> list[dict]:
+    from datetime import datetime, timezone
+    import time as _t
+    from services.worker_client import worker_get
+    now = _t.time()
+    q = {"symbol": group, "timeframe": mt5_tf, "count": count,
+         "from_ts": datetime.fromtimestamp(now - 86400, timezone.utc).isoformat(),
+         "to_ts": datetime.fromtimestamp(now + 60, timezone.utc).isoformat()}
+    rows = await worker_get(aid, "/rates", q, timeout=20.0)
+    out = []
+    for r in rows:
+        c = float(r.get("close") or 0)
+        out.append({"t": int(r["time"]), "o": float(r.get("open") or 0) or c, "h": float(r["high"]), "l": float(r["low"]), "c": c})
+    return sorted(out, key=lambda x: x["t"])
+
+
+async def build(aid: int, group: str) -> dict:
+    """5분봉 · 일봉 · 1시간봉을 받아 점검표 (20초 동안 같은 결과) - 웹 /live/{계좌}/check 와 텔레그램 /점검표 가 같이 씀"""
+    import time as _t
+    now = _t.time()
+    hit = _cache.get((aid, group))
+    if hit and now - hit[0] < 20:
+        return hit[1]
+    raw = await _rates(aid, group, "M5", MA_SLOW + 60)
+    d1 = await _rates(aid, group, "D1", MA_SLOW + 40)            # 오늘 진행 중인 봉 포함 (오늘 색 · 지금 가격)
+    h1 = await _rates(aid, group, "H1", 60)
+    cs = [x for x in raw if x["t"] + 300 <= now]                  # 마감한 봉만
+    h1 = [x for x in h1 if x["t"] + 3600 <= now]
+    if len(cs) < 30:
+        raise ValueError("봉이 모자라요")
+    out = evaluate(cs, d1, "5분봉", h1)
+    out.update({"group": group, "tf": TF, "closed_t": cs[-1]["t"] + 300})
+    _cache[(aid, group)] = (now, out)
+    return out
+
+
+def text(label: str, r: dict) -> str:
+    import html as _h
+    ic = lambda v: "🟢 매수" if v > 0 else "🔴 매도" if v < 0 else "⚪ —"     # noqa: E731
+    L = [f"📋 <b>{_h.escape(label)} 단타 점검표</b>"]
+    last = ""
+    for x in r["rows"]:
+        if x["grp"] != last:
+            n = sum(1 for y in r["rows"] if y["grp"] == x["grp"])
+            L.append(f"\n<b>{x['grp']} 신호 {n}칸</b>")
+            last = x["grp"]
+        L.append(f"{ic(x['v'])} · {x['name']} ({x['tf']}) - {_h.escape(x['txt'])}")
+    L.append(f"\n매수 <b>{r['buy']}</b> · 매도 <b>{r['sell']}</b> → <b>{_h.escape(r['verdict'].split(' · ')[0])} {r['pct']:.2f}%</b>"
+             + (" ✅ 60% 넘음" if r["pass"] else ""))
+    L.append(f"<i>% 는 {len(r['rows'])}칸 중 맞은 칸 비율 (이길 확률 아님) · 웹 실시간 차트 아래에서 칸을 눌러 직접 바꿀 수 있어요</i>")
+    return "\n".join(L)
+
+
+async def cmd(live, client, token, cid: str, arg: str = "") -> None:
+    """/점검표 [종목...] - 예: /점검표 · /점검표 골드"""
+    import asyncio
+    from services import edge_table, symbols
+    gs = [g for g in (edge_table._gkey(x) for x in (arg or "").split()) if g] or edge_table.cfg()["groups"]
+    aid = await edge_table._aid()
+    if aid is None:
+        await live._send(client, token, cid, "잠금을 켠 계좌가 없어 시세를 못 받아요")
+        return
+    for g in gs:
+        gi = symbols.group_by_key(g) or {}
+        label = gi.get("label") or g
+        try:
+            r = await asyncio.wait_for(build(aid, g), 40)
+            await live._send(client, token, cid, text(label, r))
+        except Exception as e:
+            await live._send(client, token, cid, f"📋 {label} 점검표를 못 만들었어요: {e} (MT5 가 켜져 있어야 해요)")

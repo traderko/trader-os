@@ -1532,6 +1532,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/장성격") or text.startswith("/regime")):
                         from services import regime             # 장 성격 · 내 판단 · 알림 설정
                         await regime.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/점검표") or text.startswith("/checklist")):
+                        from services import checklist7         # 단타 점검표 (5분봉 · 1시간봉 · 일봉)
+                        await checklist7.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/우위표") or text.startswith("/edge")):
                         from services import edge_table          # 더캔이지추격깨 우위표
                         await edge_table.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -2057,6 +2060,7 @@ class TelegramLive:
                             {"command": "nosl", "description": "손절 없는 포지션 자동청산 (/손절없음 켜기 · 10 · 대기 60)"},
                             {"command": "noavg", "description": "물타기 차단 - 손실 중 같은 방향 추가 진입은 바로 청산 (/물타기 켜기 · 끄기)"},
                             {"command": "forecast", "description": "오늘 장 예측 (일봉 · 주봉) + 내 예측 · 채점 비교 (/예측 나스닥 큰 추세)"},
+                            {"command": "checklist", "description": "단타 점검표 - 일봉캔들 · 이평선 · 추세선 · 캔들 · 볼린저 (/점검표 골드)"},
                             {"command": "edge", "description": "더캔이지추격깨 우위표 - 1시간·2시간봉 마감마다 (/우위표 켜기 · 골드 2h · 강할때만)"},
                             {"command": "retrace", "description": "1시간봉 되돌림 - 방금 끝난 1시간봉을 몇 % 되돌렸나 (/되돌림 알림 50 100 · 큰봉만)"},
                             {"command": "best", "description": "잘한 거래 · 잘못한 거래 - /베스트 [일수] [개수] 예: /베스트 90 10 (R 순)"},
