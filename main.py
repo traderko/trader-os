@@ -469,6 +469,9 @@ async def lifespan(app: FastAPI):
     # 12-3) 1시간봉 되돌림 (services/retrace.py - 방금 끝난 1시간봉을 몇 % 되돌렸나, 레벨 닿으면 알림)
     from services import retrace
     retrace_task = asyncio.create_task(retrace.loop())
+    # 12-4) 더블탑 · 더블바텀 (services/double_pattern.py - 봉 마감마다 꺾임 · 넥라인 확정 알림)
+    from services import double_pattern
+    double_task = asyncio.create_task(double_pattern.loop())
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
@@ -504,6 +507,7 @@ async def lifespan(app: FastAPI):
     forecast_task.cancel()
     edge_table_task.cancel()
     retrace_task.cancel()
+    double_task.cancel()
     syminfo_task.cancel()
     weather_task.cancel()
     zones_task.cancel()
