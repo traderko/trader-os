@@ -1076,7 +1076,8 @@ async def _list_day(d: date, aid: int | None) -> list[dict]:
 RANK_MAX_DAYS = 366
 
 
-async def ranked(d_from: date, d_to: date, aid: int | None = None, n: int = 10, money: bool = False) -> dict:
+async def ranked(d_from: date, d_to: date, aid: int | None = None, n: int = 10, money: bool = False,
+                 causes: bool = True) -> dict:
     """기간 안 묶음을 결과 순으로 - 가장 잘한 n · 가장 잘못한 n
     순위 기준: R (1R = 묶음 직전 잔고의 1% · 잔고 $50 미만은 R 이 없어 순위에서 빠짐) · money=True 면 손익 금액
     묶음마다: 날짜 · 종목 · 방향 · 거래 수 · 승패 · 들고 간 시간 · 진입 근거 · 손실회피 답"""
@@ -1108,6 +1109,12 @@ async def ranked(d_from: date, d_to: date, aid: int | None = None, n: int = 10, 
     best = [x for x in items if val(x) > 0][:n]
     worst = [x for x in reversed(items) if val(x) < 0][:n]
     await _rank_tags(best + worst)
+    if causes and worst:                                     # 잘못한 묶음마다 손절 원인 ①~④ (services/loss_cause.py)
+        from services import loss_cause
+        try:
+            await loss_cause.add_causes(worst)
+        except Exception as e:
+            print(f"[journal] 손절 원인 실패: {e}")
     for x in best + worst:
         x.pop("ids", None)
     pos = [val(x) for x in items if val(x) > 0]
@@ -1160,8 +1167,9 @@ def rank_text(res: dict, k: int = 5) -> str:
         t0 = datetime.fromtimestamp(x["t0"], KST)
         hold = int((x["t1"] - x["t0"]) // 60)
         tags = (" · " + ", ".join(_h.escape(t) for t in x["tags"])) if x["tags"] else " · 근거 없음"
+        cz = "".join(f"\n   🔍 {_h.escape(c['txt'])}" for c in (x.get("causes") or [])[:3])    # 손절 원인 (잘못한 것만)
         return (f"{i}. <b>{u(x['pnl'] if res['money'] else x['r'])}</b> {t0:%m/%d %H:%M} {_h.escape(x['label'])} {x['side']} "
-                f"{x['n']}건 {x['win']}승 {x['loss']}패 · {hold // 60}시간 {hold % 60}분{tags}")
+                f"{x['n']}건 {x['win']}승 {x['loss']}패 · {hold // 60}시간 {hold % 60}분{tags}{cz}")
     sh = res["share"]
     L = [f"🏆 <b>잘한 거래 · 잘못한 거래</b> · {res['from'][5:]} ~ {res['to'][5:]} · 묶음 {res['count']}개", "", "<b>👍 가장 잘한</b>"]
     L += [line(i, x) for i, x in enumerate(res["best"][:k], 1)] or ["없음"]
@@ -1172,7 +1180,7 @@ def rank_text(res: dict, k: int = 5) -> str:
                   f"아래 {min(k, len(res['worst']))}개가 손실의 {sum((x['pnl'] if res['money'] else x['r']) for x in res['worst'][:k]) / sh['neg_sum'] * 100:.0f}%</i>"]
     if res["skipped"]:
         L.append(f"<i>잔고가 작아(${R_MIN_BAL:g} 미만) R 이 없는 묶음 {res['skipped']}개는 뺌</i>")
-    L.append("<i>/베스트 [일수] [개수] [금액] - 예: /베스트 90 10 · 끝에 금액을 붙이면 수익금 순 · 웹 일지 탭 🏆 에서 차트로</i>")
+    L.append("<i>/베스트 [일수] [개수] [금액] - 예: /베스트 90 10 · 끝에 금액을 붙이면 수익금 순 · 웹 일지 탭 🏆 에서 차트로 · 🔍 = 손절 원인 (/손절원인)</i>")
     return "\n".join(L)
 
 

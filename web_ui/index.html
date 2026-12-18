@@ -182,6 +182,7 @@
   .rkit:hover { outline: 2px solid var(--accent); }
   .rkit .v { font-size: 20px; font-weight: 800; margin-right: 8px; }
   .rkit .m { color: var(--muted); font-size: 15px; }
+  .rkit .rkc { color: #F5A623; font-size: 15px; margin-top: 2px; }   /* 손절 원인 (services/loss_cause.py) */
   .rksum { font-size: 15px; color: var(--muted); margin: 8px 0 0; }
   .rkin { display: inline-flex; align-items: center; gap: 4px; font-size: 16px; }
   .rkin input { width: 72px; font-size: 16px; padding: 6px 8px; min-height: 36px; }
@@ -6691,13 +6692,15 @@ async function rkLoad() {
     return `<div class="rkit" data-key="${esc(x.key)}" data-title="${esc(x.label + ' ' + when)}">`
       + `<span class="v ${good ? 'rkg' : 'rkb'}">${i}. ${u(x)}</span><b>${esc(x.label)}</b> ${esc(x.side)} · ${x.n}건 ${x.win}승 ${x.loss}패<br>`
       + `<span class="m">${esc(when)} · ${hold >= 60 ? Math.floor(hold / 60) + '시간 ' : ''}${hold % 60}분 들고 감 · `
-      + `${x.tags && x.tags.length ? '근거 ' + x.tags.map(esc).join(', ') : '근거 없음'}${x.la ? ' · 손실회피 ' + esc(x.la) : ''}</span></div>`;
+      + `${x.tags && x.tags.length ? '근거 ' + x.tags.map(esc).join(', ') : '근거 없음'}${x.la ? ' · 손실회피 ' + esc(x.la) : ''}</span>`
+      + (x.causes && x.causes.length ? x.causes.map((c) => `<div class="rkc">🔍 ${esc(c.txt)}</div>`).join('') : '')
+      + `</div>`;
   };
   const sh = d.share, pct = (a, b) => b ? Math.round(a / b * 100) + '%' : '-';
   $('rkBody').innerHTML = `<div class="rkcols"><div><h3 class="rkg">👍 가장 잘한 ${d.best.length}개</h3>${d.best.map((x, i) => item(x, i + 1, true)).join('') || '<div class="empty">없음</div>'}</div>`
     + `<div><h3 class="rkb">👎 가장 잘못한 ${d.worst.length}개</h3>${d.worst.map((x, i) => item(x, i + 1, false)).join('') || '<div class="empty">없음</div>'}</div></div>`
     + `<div class="rksum">${d.from} ~ ${d.to} · 묶음 ${d.count}개 · 위 ${d.best.length}개가 이익의 ${pct(sh.best_sum, sh.pos_sum)} · 아래 ${d.worst.length}개가 손실의 ${pct(sh.worst_sum, sh.neg_sum)}`
-    + `${d.skipped ? ` · 잔고가 작아 R 이 없는 묶음 ${d.skipped}개 뺌` : ''}<br>줄을 누르면 그 묶음 차트 (진입 · 청산 자리)</div>`;
+    + `${d.skipped ? ` · 잔고가 작아 R 이 없는 묶음 ${d.skipped}개 뺌` : ''}<br>줄을 누르면 그 묶음 차트 (진입 · 청산 자리) · 🔍 = 손절 원인 (기본더블비 반대 · 120이평 반대 · 돌파봉 무시 · 미장/전일 고저 깬 뒤 역매매)</div>`;
 }
 $('jrRank').onclick = () => { const p = $('rk'); p.hidden = !p.hidden; if (!p.hidden) rkLoad(); };
 $('rkClose').onclick = () => { $('rk').hidden = true; };
