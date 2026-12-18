@@ -187,6 +187,11 @@
   .ntview h3 { font-size: 20px; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
   .ntview h3:first-child { margin-top: 4px; }
   .ntview ul { margin: 0; padding-left: 22px; } .ntview li { margin: 4px 0; } .ntview p { margin: 4px 0; }
+  .ntview img.ntimg { display: block; max-width: 220px; max-height: 260px; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in; }
+  .ntbig { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
+  .ntbig[hidden] { display: none; }
+  .ntbig img { max-width: 96vw; max-height: 94vh; border-radius: 6px; }
+  .ntbig .ntx { position: absolute; top: 12px; right: 18px; color: #fff; font-size: 30px; }
   .nttext { width: 100%; min-height: 60vh; font: 16px/1.6 ui-monospace, Menlo, Consolas, monospace; box-sizing: border-box;
     background: var(--card); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .rkit .rkc { color: #F5A623; font-size: 15px; margin-top: 2px; }   /* 손절 원인 (services/loss_cause.py) */
@@ -1129,8 +1134,9 @@
     <div id="ntEditBox" hidden>
       <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
       <textarea id="ntText" class="nttext" spellcheck="false"></textarea>
-      <div class="actions"><button class="btn" id="ntCancel">취소</button><button class="btn primary" id="ntSave">저장</button></div>
+      <div class="actions"><label class="btn" title="사진을 커서 자리에 넣어요">📷 사진 넣기<input type="file" id="ntPic" accept="image/*" hidden></label><button class="btn" id="ntCancel">취소</button><button class="btn primary" id="ntSave">저장</button></div>
     </div>
+    <div id="ntBig" class="ntbig" hidden><img id="ntBigImg" alt=""><span class="ntx">✕</span></div>
   </section>
 </section>
 <section class="tab" id="tab-events">
@@ -5811,7 +5817,8 @@ function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: t
 const ET_IC = (v) => v > 0 ? '🟢' : v < 0 ? '🔴' : '⚪';
 /* ── 📘 나의 노트 (services/notes.py · data/notes.md) ── */
 function ntRender(t) {
-  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/!\[([^\]]*)\]\(img:([A-Za-z0-9_.-]+)\)/g, (m, a, n) => `<img class="ntimg" src="${BASE}/notes/img/${n}" alt="${a}" title="${a} - 누르면 크게" loading="lazy">`);
   let h = '', ul = false;
   for (const ln of (t || '').split('\n')) {
     const li = /^\s*-\s+/.test(ln);
@@ -5830,6 +5837,21 @@ async function loadNotes() {
   } catch (e) { $('ntView').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 $('ntReload').onclick = loadNotes;
+/* 사진: 작게 보이고 누르면 크게 (다시 누르거나 ✕ · Esc 로 닫기) */
+$('ntView').addEventListener('click', (e) => { const im = e.target.closest('img.ntimg'); if (!im) return; $('ntBigImg').src = im.src; $('ntBig').hidden = false; });
+$('ntBig').onclick = () => { $('ntBig').hidden = true; };
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('ntBig').hidden) $('ntBig').hidden = true; });
+$('ntPic').onchange = async () => {
+  const f = $('ntPic').files[0]; if (!f) return;
+  try {
+    const fd = new FormData(); fd.append('file', f);
+    const r = await fetch(BASE + '/notes/img', { method: 'POST', body: fd });
+    const d = await r.json(); if (!r.ok) throw new Error(d.detail || ('HTTP ' + r.status));
+    const ta = $('ntText'), at = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, at) + '\n- ' + d.md + '\n' + ta.value.slice(at); toast('사진을 넣었어요 - 저장을 누르세요');
+  } catch (e) { toast(e.message, true); }
+  $('ntPic').value = '';
+};
 $('ntEdit').onclick = () => { $('ntText').value = lv.ntText || ''; $('ntEditBox').hidden = false; $('ntView').hidden = true; $('ntEdit').hidden = true; };
 $('ntCancel').onclick = () => { $('ntEditBox').hidden = true; $('ntView').hidden = false; $('ntEdit').hidden = false; };
 $('ntSave').onclick = async () => {

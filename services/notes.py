@@ -1,6 +1,6 @@
 """📘 나의 노트 - 대화 · 공부에서 나온 '나에게 해당되는 이야기'를 모아 두는 곳 (웹 '📘 노트' 탭 · 텔레그램 /노트)
 
-  저장: data/notes.md (마크다운 - '## 제목' 은 묶음, '- ' 은 한 줄) · 개인 내용이라 저장소에는 안 올라감
+  저장: data/notes.md (마크다운 - '## 제목' 은 묶음, '- ' 은 한 줄 · ![설명](img:이름) = 사진, data/notes_img) · 개인 내용이라 저장소에는 안 올라감
   텔레그램: /노트 (/notes) 전체 · /노트 3 = 3번째 묶음만 · /노트 추가 내용 = 맨 아래 '## 메모' 에 한 줄 더하기
   웹: 읽기 + ✏️ 고치기 (전체를 글로 고침)
 """
@@ -78,7 +78,7 @@ def _tg(sec: list[tuple[str, list[str]]], only: int | None) -> str:
             continue
         L.append(f"\n<b>{i}. {html.escape(title)}</b>" if title else "")
         for ln in lines:
-            s = html.escape(ln.strip())
+            s = html.escape(re.sub(r"!\[([^\]]*)\]\(img:[^)]+\)", r"🖼 \1 (웹 노트에서)", ln.strip()))
             s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
             L.append("• " + s[2:] if s.startswith("- ") else "  " + s)
     L.append("\n<i>/노트 3 = 3번 묶음만 · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>")

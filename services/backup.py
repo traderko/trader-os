@@ -99,6 +99,10 @@ def build() -> tuple[str, dict]:
             for f in sorted(glob.glob(os.path.join(d, "*.md"))):    # 📘 나의 노트 (notes.md)
                 z.write(f, os.path.basename(f))
                 n += 1
+            for f in sorted(glob.glob(os.path.join(d, "notes_img", "*"))):   # 노트 사진
+                if os.path.isfile(f):
+                    z.write(f, "notes_img/" + os.path.basename(f))
+                    n += 1
             for f in sorted(glob.glob(os.path.join(d, "loss_limit", "*"))):
                 if os.path.isfile(f):
                     z.write(f, "loss_limit/" + os.path.basename(f))
