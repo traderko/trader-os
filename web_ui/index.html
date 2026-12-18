@@ -1095,7 +1095,7 @@
   </section>
 
   <section class="panel">
-    <h2 class="gh">KTR <small class="muted">장 시작 봉 크기 = 구간 간격</small></h2>
+    <h2 class="gh">KTR <small class="muted">장별 변동성 = 구간 간격</small></h2>
     <div class="grow2"><span class="glab">시세</span><div class="seg mini" id="gSrc"><button data-v="mt5" class="on">MT5</button><button data-v="oanda">OANDA</button></div></div>
     <div id="gTable" class="gwrap"><div class="empty">KTR 표를 불러오는 중…</div></div>
     <div class="gktr">
@@ -4859,7 +4859,7 @@ function renderAna() {
 }
 
 // ══════════════ 구간매매 ══════════════
-// KTR(장 시작 봉 크기) 간격으로 시장가 1개 + 리밋 N-1개, 손절은 모두 같은 가격. 계산·주문은 서버 (services/grid.py)
+// KTR 간격으로 시장가 1개 + 리밋 N-1개, 손절은 모두 같은 가격. 계산·주문은 서버 (services/grid.py)
 const G = {
   sym: store.get('gsym', 'nasdaq'), side: 'buy', mode: store.get('gmode', 'ktr'),
   src: store.get('gsrc', 'mt5'), tf: store.get('gtf', '2m'), sess: 'auto', method: 'equal', stopMode: 'ktr', nMode: 'auto', stopGap: null, defGap: '1',

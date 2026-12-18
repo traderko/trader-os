@@ -13,7 +13,7 @@
   끄기 · 켜기: /ktr 브리핑 끄기 · /ktr 브리핑 켜기 (data/settings.json "ktr_brief": {"enabled", "groups"})
 
 ── 계산 ────────────────────────────────────────────────────────────
-  KTR 은 구간 탭 · /ktr 과 같은 계산 (services/grid.py - 장 시작 봉, 아시아장은 직전 + 첫 봉)
+  KTR 은 구간 탭 · /ktr 과 같은 계산 (services/grid.py)
   지난 장 KTR 은 data/analysis.db 의 ktr 표에 저장 (종목 묶음 이름으로) → 한 번 구한 날은 다시 묻지 않음
   봉이 없는 지난 날(휴장)은 0 으로 저장해 다시 묻지 않음
   시세: 잠금을 켠 계좌 중 MT5 워커가 응답하는 첫 계좌
