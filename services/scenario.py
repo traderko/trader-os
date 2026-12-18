@@ -11,6 +11,12 @@
   - 박스 · 횡보 · AM · BOB · 전일 · 저번주 고저 · 장 시가박스 · 1시간 120이평 · 직전 미장(뉴욕 09:30~16:00) 고저
   - 지금 가격 위 · 아래 가장 가까운 것과 거리 (칸 = 골드 10 · 나스닥 100포인트)
   - 둘 다 2칸 넘게 멀면 '기다리기' (지킬님: 매물대까지 멀면 매수도 매도도 패스)
+2시간 120이평 돌파 (지킬님: 1시간 장기를 뚫으면 2시간, 2시간 장기를 뚫으면 4시간에서 기본비를 맞음)
+  - 최근 12봉(24시간) 안에 2시간 종가가 120이평을 뚫었고 아직 4시간 반대 기본비가 없으면 '할 일'에 한 줄
+  - 저장된 1분봉 8/26~12/18: 2시간 돌파 뒤 24시간 안 4시간 반대 기본비 골드 33% · 나스닥 42% (아무 때나 10% · 6%)
+    그때까지 더 간 폭 중앙 1.3~1.6칸. 1시간 돌파 → 2시간은 32% · 31% (아무 때나 20% · 25%)라 약해서 안 넣음
+요일 (지킬님: 월화는 짧게, 수요일부터 길게) - 골드 하루 폭 중앙 월 7.6 · 화 7.9칸 / 수 10.4 · 목 8.9 · 금 10.3칸
+  (몸통/폭 0.44 vs 0.48~0.53) → 골드 월 · 화에 한 줄. 나스닥은 요일 차이가 없어서 안 넣음 (16~18일씩이라 참고만)
 ※ 내 거래 3개월(9~12월) 확인: 손절 쪽 매물대까지 거리만으로는 평균 R 차이가 꾸준하지 않았음 (골드만 2칸 넘게 먼 진입에서 큰 손실 비율 25% vs 15%)
   → 진입을 막지 않고 아침에 볼 카드로만
 
@@ -191,6 +197,32 @@ def plan(v: dict, near: dict, kan: float, group: str) -> list[str]:
     return L
 
 
+def break_note(h2: list[dict], h4: list[dict], kan: float) -> str | None:
+    """2시간 종가가 최근 12봉 안에 120이평을 뚫었고 그 뒤 4시간 반대 기본비가 아직 없으면 한 줄"""
+    from services.edge_table import bb_kind
+    if len(h2) < 135 or len(h4) < 30:
+        return None
+    cl = [b["c"] for b in h2]
+    ma = lambda i: sum(cl[i - 119:i + 1]) / 120          # noqa: E731
+    for i in range(len(h2) - 1, len(h2) - 13, -1):
+        d = 1 if cl[i - 1] <= ma(i - 1) and cl[i] > ma(i) else -1 if cl[i - 1] >= ma(i - 1) and cl[i] < ma(i) else 0
+        if not d:
+            continue
+        if (cl[-1] - ma(len(cl) - 1)) * d < 0:              # 다시 돌아옴
+            return None
+        t0 = h2[i]["t"]
+        for j in range(len(h4) - 1, 24, -1):
+            if h4[j]["t"] < t0:
+                break
+            if bb_kind(h4[max(0, j - 150):j + 1])["basic"] == -d:
+                return None
+        hrs = (len(h2) - 1 - i) * 2
+        return (f"2시간 120이평 {'위로' if d > 0 else '아래로'} 돌파 ({f'{hrs}시간 전' if hrs else '방금'}) → 4시간 "
+                f"{'매도' if d > 0 else '매수'} 기본비가 나오기 쉬운 자리 · {'매수' if d > 0 else '매도'} 포지션은 거기서 정리 "
+                f"(내 데이터: 24시간 안 33~42% · 평소 6~10%)")
+    return None
+
+
 # ══ 데이터 ═══════════════════════════════════════════════════════════
 async def build(aid: int, group: str, fresh: bool = False) -> dict:
     """웹 /live/{계좌}/scenario 와 텔레그램이 같이 씀 - 5분 동안 같은 결과"""
@@ -199,10 +231,11 @@ async def build(aid: int, group: str, fresh: bool = False) -> dict:
     hit = _cache.get((aid, group))
     if hit and not fresh and now - hit[0] < 300:
         return hit[1]
-    rows = []
+    rows, bars = [], {}
     for tf, name, sec, label, w in TFS:
         try:
             cs = [x for x in await K._rates(aid, group, name, COUNT) if x["t"] + sec <= now]
+            bars[tf] = cs
             r = tf_row(cs)
         except Exception as e:
             r = {"v": 0, "score": 0.0, "tags": ["못 받음"], "txt": str(getattr(e, "detail", e))[:80]}
@@ -229,6 +262,14 @@ async def build(aid: int, group: str, fresh: bool = False) -> dict:
     near = zones_near(price, cands, kan) if price else {}
     out = {"group": group, "at": now, "price": price, "rows": rows, "verdict": v, "near": near, "kan": kan,
            "plan": plan(v, near, kan, group)}
+    try:
+        bn = break_note(bars.get("2h") or [], bars.get("4h") or [], kan)
+        if bn:
+            out["plan"].insert(1, bn)
+    except Exception as e:
+        print(f"[scenario] 돌파 체크 실패: {e}")
+    if group == "gold" and datetime.now(KST).weekday() in (0, 1):
+        out["plan"].insert(1, "월 · 화는 짧게 끊어 가기 (지킬님 · 내 데이터도 골드 월화 하루 폭이 수~금보다 작음)")
     _cache[(aid, group)] = (now, out)
     return out
 
