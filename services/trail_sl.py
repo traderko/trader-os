@@ -1,6 +1,7 @@
 """이익 중 자동 스탑 - 본절 이동 + 트레일링 (SL 따라가기)
 
-  1) 본절: 이익이 +1R 이 되면 SL 을 진입가(본절)로 옮김
+  1) 본절: 이익이 +1R 이 되면 SL 을 본절로 옮김 - 본절 = 진입가 + 수수료 · 스왑만큼 (닿아도 순손익 0 근처)
+     수수료 = 진입 거래의 수수료 × 2 (나갈 때도 같은 만큼 낸다고 봄) + 수수료(fee) · 스왑은 손해일 때만
      R = 처음 본 SL 까지의 거리 (진입가 ↔ 손실 쪽 SL). SL 이 없으면 1시간봉 ATR(14) × r_atr_k (기본 1.5)
   2) 트레일링: 본절 뒤로는 '가장 좋았던 가격 - 1시간봉 ATR × trail_k (기본 1.5)' 를 따라감
      매수면 최고가에서 아래로, 매도면 최저가에서 위로 · SL 은 이익 쪽으로만 움직임 (손실 쪽으로는 절대 안 옮김)
@@ -64,10 +65,12 @@ def write_state(account_id: int, st: dict) -> None:
     os.replace(p + ".tmp", p)
 
 
-def step(is_buy: bool, o: float, cur: float, sl: float, rec: dict, atr: float, c: dict, gap: float) -> tuple[float | None, str]:
+def step(is_buy: bool, o: float, cur: float, sl: float, rec: dict, atr: float, c: dict, gap: float,
+         be_off: float = 0.0) -> tuple[float | None, str]:
     """한 포지션 한 번 확인 → (옮길 SL 또는 None, 'be' | 'trail' | '')
     rec 는 {r, best, be} - 여기서 best · be 를 고침 (r 은 처음 본 때 정해 둠)
-    sl = 지금 SL (0 이면 없음) · gap = 현재가와 SL 사이 최소 거리"""
+    sl = 지금 SL (0 이면 없음) · gap = 현재가와 SL 사이 최소 거리
+    be_off = 본절을 진입가에서 이익 쪽으로 띄우는 거리 (수수료 · 스왑을 가격으로 바꾼 것)"""
     sgn = 1 if is_buy else -1
     best = rec.get("best")
     rec["best"] = cur if best is None else (max(best, cur) if is_buy else min(best, cur))
@@ -77,7 +80,8 @@ def step(is_buy: bool, o: float, cur: float, sl: float, rec: dict, atr: float, c
     gain = (cur - o) * sgn                       # 지금 이익 거리
     if not rec.get("be") and gain < r * c["be_r"]:
         return None, ""                          # 아직 +1R 안 됨
-    cand = o                                     # 본절
+    be = o + sgn * max(be_off, 0)                # 본절 (수수료 · 스왑 포함)
+    cand = be
     kind = "trail" if rec.get("be") else "be"
     if c["trail_k"] > 0:
         t = rec["best"] - sgn * atr * c["trail_k"]
@@ -87,10 +91,10 @@ def step(is_buy: bool, o: float, cur: float, sl: float, rec: dict, atr: float, c
     if (cand - lim) * sgn > 0:
         cand = lim
     if sl and (cand - sl) * sgn <= max(atr * c["min_step_k"], 0):
-        if not rec.get("be") and (sl - o) * sgn >= 0:
+        if not rec.get("be") and (sl - be) * sgn >= 0:
             rec["be"] = True                     # 이미 본절 이상에 SL 이 있음 (직접 옮겼음)
         return None, ""
-    if (cand - o) * sgn < 0:
+    if (cand - be) * sgn < 0:
         return None, ""                          # 본절 아래 (현재가가 너무 가까움) - 아직 안 옮김
     return cand, kind
 
@@ -113,7 +117,7 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
         pass
     c = cfg()
     text = (f"🎯 <b>이익 중 자동 스탑 {'켜짐' if c['enabled'] else '꺼짐'}</b>\n"
-            f"1) 이익이 <b>+{c['be_r']:g}R</b> 이 되면 SL 을 <b>본절(진입가)</b>로\n"
+            f"1) 이익이 <b>+{c['be_r']:g}R</b> 이 되면 SL 을 <b>본절</b>로 (진입가 + 수수료 · 스왑만큼 - 닿아도 순손익 0 근처)\n"
             f"   R = 처음 SL 까지 거리 (SL 이 없으면 1시간봉 ATR × {c['r_atr_k']:g})\n"
             + (f"2) 그 뒤로는 가장 좋았던 가격에서 <b>1시간봉 ATR × {c['trail_k']:g}</b> 뒤를 따라감\n" if c["trail_k"] > 0
                else "2) 트레일링 꺼짐 - 본절 이동만\n")

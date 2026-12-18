@@ -826,7 +826,19 @@ def _trail_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) 
             d = (o - sl) if is_buy else (sl - o)
             rec = st[k] = {"r": d if sl and d > 0 else atr * c["r_atr_k"], "best": None, "be": bool(sl and d <= 0)}
         gap = (getattr(si, "trade_stops_level", 0) or 0) * si.point + 2 * si.point
-        new, kind = TS.step(is_buy, o, cur, sl, rec, atr, c, gap)
+        if "com" not in rec:                                # 진입 수수료 (한 번만 읽음) - 나갈 때도 같은 만큼 낸다고 봄
+            try:
+                ds = mt5.history_deals_get(position=p.ticket) or []
+                rec["com"] = sum(abs(float(getattr(d, "commission", 0) or 0)) + abs(float(getattr(d, "fee", 0) or 0)) for d in ds) * 2
+            except Exception:
+                rec["com"] = 0.0
+        be_off = 0.0
+        cost = rec.get("com", 0.0) + max(0.0, -float(getattr(p, "swap", 0) or 0))
+        if cost > 0:                                        # 돈 → 가격 거리 (가격 1 움직일 때 이 포지션 손익)
+            pr = mt5.order_calc_profit(mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL, sym, float(p.volume), o, o + 1 if is_buy else o - 1)
+            if pr and abs(pr) > 0:
+                be_off = cost / abs(pr)
+        new, kind = TS.step(is_buy, o, cur, sl, rec, atr, c, gap, be_off)
         if new is None:
             continue
         new = round(new, si.digits)
@@ -840,11 +852,12 @@ def _trail_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) 
             was_be = rec.get("be")
             rec["be"], rec["next"] = True, 0
             lock = abs(new - o)
+            fee_txt = f" · 수수료 · 스왑 {cost:,.2f} 포함" if cost > 0 else ""
             if not was_be:
                 out.append((f"🎯 본절로 옮김 · {sym}",
                             f"계좌 {number}: {sym} {side} {p.volume:g}lot 이익 +{(cur - o) * (1 if is_buy else -1) / rec['r']:.1f}R "
                             f"→ SL {sl:.{si.digits}f} → {new:.{si.digits}f}"
-                            + (f" (본절 + {lock:.{si.digits}f} 확보)" if lock >= si.point else " (본절)")
+                            + (f" (진입가 + {lock:.{si.digits}f}{fee_txt})" if lock >= si.point else " (본절)")
                             + (f"\n이제 가장 좋았던 가격에서 ATR × {c['trail_k']:g} 뒤를 따라갑니다" if c["trail_k"] > 0 else "")))
             elif c["notify_trail"]:
                 out.append((f"🎯 SL 따라감 · {sym}", f"계좌 {number}: {sym} {side} SL → {new:.{si.digits}f} (진입가에서 {lock:.{si.digits}f} 확보)"))
