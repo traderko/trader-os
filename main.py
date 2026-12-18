@@ -472,6 +472,9 @@ async def lifespan(app: FastAPI):
     # 12-4) 더블탑 · 더블바텀 (services/double_pattern.py - 봉 마감마다 꺾임 · 넥라인 확정 알림)
     from services import double_pattern
     double_task = asyncio.create_task(double_pattern.loop())
+    # 12-5) 3분 · 5분 120이평 터치 알림 (services/ma_touch.py - 지킬님 3분 장기이평 매매)
+    from services import ma_touch
+    ma_touch_task = asyncio.create_task(ma_touch.loop())
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
@@ -514,6 +517,7 @@ async def lifespan(app: FastAPI):
     syminfo_task.cancel()
     weather_task.cancel()
     scenario_task.cancel()
+    ma_touch_task.cancel()
     zones_task.cancel()
     backup_task.cancel()
     fx_task.cancel()
