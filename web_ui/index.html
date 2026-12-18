@@ -5262,9 +5262,11 @@ class JvBoxes {
           c.font = `${Math.round(fs * pr)}px sans-serif`;
         }
         const yl = b.kind === 'ob' ? Y + 8 * vr : Y + h / 2;          // 이름표: 시가박스는 왼쪽 위 · 나머지는 오른쪽 가운데
-        if (!on && used.some((u) => Math.abs(u - yl) < (fs + 2) * vr)) continue; used.push(yl);
         c.font = `${on ? 'bold ' : ''}${Math.round(fs * pr)}px sans-serif`;
         const tw = c.measureText(b.label).width, tx = b.kind === 'ob' ? X + 4 * pr : Math.min(W, x2 * pr) - tw - 8 * pr;
+        /* 겹침: 높이도 가깝고 가로로도 겹칠 때만 숨김 (왼쪽 시가박스 이름표가 오른쪽 이름표 때문에 사라지지 않게) */
+        if (!on && used.some((u) => Math.abs(u.y - yl) < (fs + 2) * vr && tx < u.x1 + 6 * pr && tx + tw > u.x0 - 6 * pr)) continue;
+        used.push({ y: yl, x0: tx, x1: tx + tw });
         const rx = tx - 3 * pr, ry = yl - (fs / 2 + 2) * vr, rw = tw + 6 * pr, rh = (fs + 4) * vr;
         c.fillStyle = on ? col : 'rgba(19,23,34,.75)'; c.fillRect(rx, ry, rw, rh);
         c.fillStyle = on ? '#131722' : dim ? jvRgba(col, 0.5) : col; c.fillText(b.label, tx, yl);
@@ -6080,7 +6082,7 @@ function lvBoxDraw() {                      // 받아 둔 박스를 켜 둔 것�
   if (lv.prim && lv.cand.detachPrimitive) lv.cand.detachPrimitive(lv.prim);
   lv.prim = null;
   const order = { am_r: 0, am_s: 0, bob_u: 1, bob_d: 1, box: 2, range: 3, ob: 4 };
-  const bx = b.boxes.filter((x) => lay[LV_LAY_OF[x.kind] || x.kind] !== false).map((x) => ({ ...x, t0: x.t0 + KST_SEC, t1: x.t1 ? x.t1 + KST_SEC : null })).sort((a, c) => (order[a.kind] ?? 9) - (order[c.kind] ?? 9));
+  const bx = b.boxes.filter((x) => lay[LV_LAY_OF[x.kind] || x.kind] !== false).map((x) => ({ ...x, t0: x.t0 + KST_SEC, t1: x.t1 ? x.t1 + KST_SEC : null })).sort((a, c) => (order[a.kind] ?? 9) - (order[c.kind] ?? 9) || (a.kind === 'ob' ? c.t0 - a.t0 : 0));   /* 시가박스는 최근 것 이름표 먼저 */
   if (lv.cand.attachPrimitive) {
     lv.prim = new JvBoxes(bx, lv.times); lv.prim.fs = lv.fs - 1;
     const si = lv.selKey ? bx.findIndex((x) => x.kind + x.t0 + x.lo === lv.selKey) : -1; if (si >= 0) lv.prim.sel = si;   // 3분마다 새로 받아도 고른 박스 유지
