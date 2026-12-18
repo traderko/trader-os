@@ -91,7 +91,9 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
 _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}
 # 기본으로 꺼 두는 시장 분석 알림 (매물대 · 원웨이 · 우위표 …) - 체결 · 잠금 · 손실 · 증거금 같은 기본 알림은 켜 둠
 #   2026-12-18 사용자 요청: 기본 알림 빼고 다 끔. 예전에 중요도를 따로 정해 뒀어도 한 번은 끔(off_v1) → 그 뒤로는 /중요도 에서 켜면 켜짐
-DEFAULT_OFF = ("oneway", "zone", "ktr_brief", "scenario", "regime", "forecast", "edge_table", "retrace", "double_pattern", "ma_touch", "weather")
+DEFAULT_OFF = ("oneway", "zone", "ktr_brief", "scenario", "regime", "forecast", "edge_table", "retrace", "double_pattern", "weather")
+#   2026-12-19 사용자 요청: 3분 · 5분 120이평 터치 (ma_touch) 는 다시 켬 (on_v2 - 한 번만 '보통' 으로)
+ON_V2 = ("ma_touch",)
 for _k in DEFAULT_OFF:
     _DEFAULT_LEVEL[_k] = "off"
 # 보내는 곳이 쓰는 이름 → 위 목록의 kind
@@ -115,6 +117,10 @@ def cfg() -> dict:
     if not raw.get("off_v1"):                       # 한 번은 시장 분석 알림을 끔 (예전에 정해 둔 중요도보다 먼저)
         for k in DEFAULT_OFF:
             lv[k] = "off"
+    if not raw.get("on_v2"):
+        for k in ON_V2:
+            if lv.get(k) in (None, "off"):
+                lv[k] = _DEFAULT_LEVEL[k]
     out["levels"] = {k: (lv.get(k) if lv.get(k) in LEVELS else d) for k, d in _DEFAULT_LEVEL.items()}
     return out
 
@@ -125,6 +131,9 @@ def save(patch: dict) -> dict:
     if not cur.get("off_v1"):                       # 처음 바꿀 때 지금 보이는 중요도(꺼 둔 것 포함)를 그대로 저장
         cur["levels"] = dict(cfg()["levels"])
         cur["off_v1"] = True
+    if not cur.get("on_v2"):
+        cur["levels"] = dict(cfg()["levels"])
+        cur["on_v2"] = True
     if "levels" in patch:
         lv = dict(cur.get("levels") or {})
         lv.update({k: v for k, v in (patch.pop("levels") or {}).items() if k in _DEFAULT_LEVEL and v in LEVELS})
