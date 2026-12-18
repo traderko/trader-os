@@ -1523,6 +1523,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/묶기") or text.startswith("/batch")):
                         from services import telegram_batch     # 나눠 체결 알림 묶기 시간 · 최근 체결 기록
                         await telegram_batch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/트레일") or text.startswith("/trail")):
+                        from services import trail_sl             # 이익 중 자동 스탑 (본절 이동 · 트레일링)
+                        await trail_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/자동손절") or text.startswith("/autosl")):
                         from services import auto_sl              # 자동 손절 켜기 · 끄기 · 배수 · 최대 %
                         await auto_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -2068,6 +2071,7 @@ class TelegramLive:
                             {"command": "backup", "description": "백업 - 거래 DB · 설정 · 기록을 압축해 지금 받기 (매일 07:30 자동 · /백업 끄기)"},
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
+                            {"command": "trail", "description": "이익 중 자동 스탑 - +1R 이면 본절, 그 뒤 ATR 거리로 따라감 (/트레일 켜기)"},
                             {"command": "autosl", "description": "SL 없이 진입하면 자동으로 SL 걸기 (/자동손절 켜기 · 묶음 10 · 배수 1.5)"},
                             {"command": "size", "description": "비중 1% 규칙 - 진입이 기준의 몇 배인지 (/비중)"},
                             {"command": "journal", "description": "매매일지 차트 - 5분 · 1시간 + 표 + 규칙 점검 (/일지 · /일지 12-10 · /일지 나쁜순)"},

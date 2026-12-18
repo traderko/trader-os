@@ -798,6 +798,86 @@ async def _auto_sl_loop(mt5, account_row):
         await asyncio.sleep(LOSS_POLL_SEC)
 
 
+# ── 이익 중 자동 스탑 - 본절 이동 + 트레일링 (services/trail_sl.py) ──────────
+def _trail_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) -> list[tuple]:
+    """모든 포지션: +1R 이면 SL 을 본절로, 그 뒤 최고(최저)가 - ATR × k 를 따라감 (이익 쪽으로만). 알림 [(제목, 내용)]"""
+    from services import auto_sl as AS, trail_sl as TS
+    out = []
+    pos = mt5.positions_get()
+    if pos is None:
+        return out
+    live = {str(p.ticket) for p in pos}
+    for k in [k for k in st if k not in live]:              # 닫힌 포지션 기록은 지움
+        st.pop(k, None)
+    atr_cache: dict[str, float | None] = {}
+    for p in pos:
+        sym = p.symbol
+        if sym not in atr_cache:
+            atr_cache[sym] = AS.atr14(mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_H1, 1, 16))
+        atr = atr_cache[sym]
+        si = mt5.symbol_info(sym)
+        if not atr or si is None:
+            continue
+        is_buy = p.type == mt5.POSITION_TYPE_BUY
+        o, cur, sl = float(p.price_open), float(p.price_current), float(p.sl or 0)
+        k = str(p.ticket)
+        rec = st.get(k)
+        if rec is None:                                     # 처음 봄 - R 정하기 (손실 쪽 SL 거리 · 없으면 ATR × k)
+            d = (o - sl) if is_buy else (sl - o)
+            rec = st[k] = {"r": d if sl and d > 0 else atr * c["r_atr_k"], "best": None, "be": bool(sl and d <= 0)}
+        gap = (getattr(si, "trade_stops_level", 0) or 0) * si.point + 2 * si.point
+        new, kind = TS.step(is_buy, o, cur, sl, rec, atr, c, gap)
+        if new is None:
+            continue
+        new = round(new, si.digits)
+        if sl and abs(new - sl) < si.point:
+            continue
+        if rec.get("next", 0) > now:
+            continue
+        res = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "symbol": sym, "position": p.ticket, "sl": new, "tp": p.tp})
+        side = "BUY" if is_buy else "SELL"
+        if res is not None and res.retcode == mt5.TRADE_RETCODE_DONE:
+            was_be = rec.get("be")
+            rec["be"], rec["next"] = True, 0
+            lock = abs(new - o)
+            if not was_be:
+                out.append((f"🎯 본절로 옮김 · {sym}",
+                            f"계좌 {number}: {sym} {side} {p.volume:g}lot 이익 +{(cur - o) * (1 if is_buy else -1) / rec['r']:.1f}R "
+                            f"→ SL {sl:.{si.digits}f} → {new:.{si.digits}f}"
+                            + (f" (본절 + {lock:.{si.digits}f} 확보)" if lock >= si.point else " (본절)")
+                            + (f"\n이제 가장 좋았던 가격에서 ATR × {c['trail_k']:g} 뒤를 따라갑니다" if c["trail_k"] > 0 else "")))
+            elif c["notify_trail"]:
+                out.append((f"🎯 SL 따라감 · {sym}", f"계좌 {number}: {sym} {side} SL → {new:.{si.digits}f} (진입가에서 {lock:.{si.digits}f} 확보)"))
+            print(f"[trail] {number} {sym} #{p.ticket} {kind} SL {sl} → {new}")
+        else:
+            rec["next"] = now + 30                          # 실패하면 30초 뒤 다시
+            why = f"retcode {res.retcode}: {res.comment}" if res is not None else str(mt5.last_error())
+            print(f"[trail] {number} {sym} #{p.ticket} SL {new} 실패: {why}")
+    return out
+
+
+async def _trail_loop(mt5, account_row):
+    """이익 중 자동 스탑 (본절 이동 · 트레일링) - 2초마다"""
+    from services import trail_sl as TS
+    import time as _time
+
+    aid, number = account_row.id, account_row.account_number
+    while True:
+        try:
+            c = TS.cfg()
+            if c["enabled"]:
+                st = TS.read_state(aid)
+                before = json.dumps(st, sort_keys=True)
+                msgs = await asyncio.to_thread(_trail_once_sync, mt5, aid, number, c, st, _time.time())
+                if json.dumps(st, sort_keys=True) != before:
+                    TS.write_state(aid, st)
+                for title, body in msgs:
+                    _fcm.send(title, body, '{"type":"trail_sl","account_number":"%s"}' % number)
+        except Exception as e:
+            print(f"[trail] account={aid} 오류: {e}")
+        await asyncio.sleep(LOSS_POLL_SEC)
+
+
 # ── 증거금 사용률 잠금 (services/margin_lock.py) ──────────────────────
 async def _margin_lock_loop(mt5, account_row):
     """사용률이 한도를 넘으면 추가 진입 막기(수동 잠금 칸) · 대기 주문 취소, 내려가면 이 잠금만 풂"""
@@ -1041,6 +1121,7 @@ async def lifespan(app: FastAPI):
     margin_task = asyncio.create_task(_margin_lock_loop(mt5, account_row))
     nosl_task = asyncio.create_task(_nosl_guard_loop(mt5, account_row))
     autosl_task = asyncio.create_task(_auto_sl_loop(mt5, account_row))
+    trail_task = asyncio.create_task(_trail_loop(mt5, account_row))
     whipsaw_task = asyncio.create_task(_whipsaw_loop(mt5, account_row))
     noavg_task = asyncio.create_task(_no_avg_loop(mt5, account_row))
     sltp_task = asyncio.create_task(_sltp_watch_loop(mt5))
@@ -1052,6 +1133,7 @@ async def lifespan(app: FastAPI):
     margin_task.cancel()
     nosl_task.cancel()
     autosl_task.cancel()
+    trail_task.cancel()
     whipsaw_task.cancel()
     noavg_task.cancel()
     sltp_task.cancel()
