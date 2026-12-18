@@ -6,8 +6,8 @@
 노트는 두 권 (웹 탭 위 버튼으로 바꿈)
   me     = data/notes.md         📘 내 노트
   jikill = data/notes_jikill.md  🎓 지킬님 (카페 글 정리) - /노트 지킬 · /노트 지킬 3
-  mudda  = data/notes_mudda.md   📗 무따기 (직선님 기본 강의 정리) - /노트 무따기 · /노트 무따기 2
-  pro    = data/notes_mudda_pro.md 📙 무따기 프로 (직선님 프로 강의 정리) - /노트 프로 · /노트 프로 2
+  mudda  = data/notes_mudda.md   📗 무따기 (강의 정리) - /노트 무따기 · /노트 무따기 2
+  pro    = data/notes_mudda_pro.md 📙 무따기 프로 (강의 정리) - /노트 프로 · /노트 프로 2
   처음 한 번: notes_jikill.md 가 없으면 notes.md 의 '## 지킬님…' 묶음을 옮겨 담음 (notes.md 에서는 빠짐)
 """
 from __future__ import annotations

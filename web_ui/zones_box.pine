@@ -364,10 +364,8 @@ if amOn and barstate.isconfirmed and array.size(amBx) > 0
                     array.remove(amBx, i), array.remove(amSide, i), array.remove(amLive, i), array.remove(amTp, i), array.remove(amBt, i)
                     array.remove(amNews, i), array.remove(amKl, i), array.remove(amEl, i)
 
-// ── 미장 되돌림봉 (직선님 무따기 프로) ──
-//   미장 전 추세(미장 시작 직전 1시간봉 20이평이 3봉 전보다 아래 = 하락 · 위 = 상승)를 미장(뉴욕 09시 봉 ~ 16시 봉)에서 처음 바꾼 1시간봉:
-//   하락이었으면 '양봉 · 직전 봉 고가 위 마감' 첫 봉, 상승이었으면 '음봉 · 직전 봉 저가 아래 마감' 첫 봉.
-//   그 뒤 같은 미장 안에서 그 봉 종가에서 미장 KTR 1개 이상 더 가야 확정 · 미장마다 하나 (서버 services/zones.py find_usrev 와 같은 규칙)
+// ── 미장 되돌림봉 ──
+//   미장에서 방향을 꺾은 1시간봉 · 미장마다 하나 (서버 services/zones.py find_usrev 와 같음)
 [uH, uL, uO, uC, uT, uPH, uPL, uM1, uM4] = request.security(syminfo.tickerid, "60",
      [high[1], low[1], open[1], close[1], time[1], high[2], low[2], ta.sma(close, 20)[2], ta.sma(close, 20)[5]], lookahead = barmerge.lookahead_on)
 var usBx   = array.new<box>()
