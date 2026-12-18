@@ -520,8 +520,14 @@ async def remind_loop() -> None:
                 r = await untagged_message(float(rr.get("lookback_hours") or 24))
                 if r is not None:
                     text = html.unescape(re.sub(r"<[^>]+>", "", r[0]))      # 알림 전송은 글자 그대로 (굵게 없음)
-                    TelegramService().send("", text + "\n\n(근거 알림 · 관리 화면 텔레그램 탭에서 끄기·시각 변경)",
-                                           r[1]["inline_keyboard"])
+                    from services import reason_room                    # 📝 근거방이 있으면 그리로
+                    room = reason_room.chat()
+                    if room:
+                        await asyncio.to_thread(TelegramService().send_now, "", text + "\n\n(근거 알림 · 관리 화면 텔레그램 탭에서 끄기·시각 변경)",
+                                                r[1]["inline_keyboard"], chat_id=room)
+                    else:
+                        TelegramService().send("", text + "\n\n(근거 알림 · 관리 화면 텔레그램 탭에서 끄기·시각 변경)",
+                                               r[1]["inline_keyboard"])
         except Exception as e:
             print(f"[근거 알림] {e}")
         await asyncio.sleep(20)

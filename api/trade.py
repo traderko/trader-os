@@ -483,6 +483,7 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
     except Exception as e:
         print(f"[trade] 알림 문구 만들기 실패: {e}")
         title, body, buttons = f"[{data.entry_type}] {data.symbol}", f"{data.position} {data.volume:g}lot 📍{data.price}", None
+    notes: list[str] = []                     # 📝 근거방에 같이 보낼 자동 판단 (services/reason_room.py)
     if data.entry_type == "OPEN":             # 그날 흐름과 반대로 들어가면 맨 위에 ⚠️ (services/countertrend.py)
         try:
             from services import countertrend
@@ -493,6 +494,7 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                 w = await asyncio.wait_for(countertrend.check(account_id, data.symbol, data.position, avg, kst_time), 5)
                 if w:
                     title, body = "⚠️ " + title, w + "\n\n" + body
+                    notes.append(w)
         except Exception as e:
             print(f"[trade] 역방향 판단 실패: {e}")
         try:                                  # 진입 위치 - 매물대의 어디인지 · 매물대 너머 손절이면 ATR 몇 배 (services/zones.py)
@@ -507,6 +509,7 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                     from services import size_rule
                     sz = await size_rule.entry_note(account_id, data.symbol, data.position, vol or data.volume, sym_pos)
                     if sz:
+                        notes.append(sz)
                         body = body + "\n\n" + sz
                 except Exception as e:
                     print(f"[trade] 비중 판단 실패: {e}")
@@ -514,6 +517,7 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                     from services import week_low
                     wl = await week_low.entry_note(account_id, data.symbol, data.position, avg)
                     if wl:
+                        notes.append(wl)
                         body = wl + "\n\n" + body
                         if not title.startswith("⚠️"):
                             title = "⚠️ " + title
@@ -523,6 +527,7 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                     from services import edge_check
                     ew = await edge_check.entry_note(account_id, data.symbol, data.position)
                     if ew:
+                        notes.append(ew)
                         body = ew + "\n\n" + body
                         if not title.startswith("⚠️"):
                             title = "⚠️ " + title
@@ -532,6 +537,7 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                     from services import avoid_zone
                     az = await avoid_zone.entry_note(account_id, data.symbol, data.position, avg)
                     if az:
+                        notes.append(az)
                         body = az + "\n\n" + body
                         if not title.startswith("⚠️"):
                             title = "⚠️ " + title
@@ -540,11 +546,20 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                 note = await asyncio.wait_for(zones.entry_note(account_id, data.symbol, data.position, avg, vol or data.volume, cs), 8)
                 if note:
                     body = body + "\n\n" + note
+                    notes.append(note)
         except Exception as e:
             print(f"[trade] 진입 위치 판단 실패: {e}")
     if "type" not in payload:                 # 알림 중요도 (services/alert_level.py) - 진입 · 청산
         payload = {**payload, "type": "trade_close" if data.entry_type == "CLOSE" else "trade_open"}
     fcm.send(title, body, json.dumps(payload), buttons=buttons)
+    try:                                      # 📝 근거방 - 근거만 짧게 따로 (services/reason_room.py) · 구간매매 주문은 빼고
+        from services import reason_room
+        from services.grid import kind_of
+        if reason_room.chat() and kind_of(data.magic) is None:
+            await reason_room.post_trade(data.entry_type == "OPEN", title, body, buttons, notes,
+                                         list(dict.fromkeys(tid for tid, _, _ in items)))
+    except Exception as e:
+        print(f"[trade] 근거방 실패: {e}")
 
 
 async def _group_message(db: AsyncSession, account_id: int, account_number: str, items: list) -> tuple[str, str, list | None]:

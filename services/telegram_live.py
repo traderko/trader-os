@@ -1511,6 +1511,8 @@ class TelegramLive:
                     text = raw.lower()
                     cid = str(chat["id"])
                     mine = cid == str(telegram_cfg()["chat_id"] or "")
+                    from services import reason_room as _rr
+                    in_room = (not mine) and _rr.is_room(cid)      # 📝 근거방 - 근거 버튼 · 글 입력 · /근거 만
                     _w = raw.split()
                     _ask_help = (mine and len(_w) >= 2 and _w[0].startswith("/") and _w[1].lower() in ("도움말", "help")
                                  and _w[0].lower().split("@")[0] not in ("/도움말", "/help"))
@@ -1661,7 +1663,10 @@ class TelegramLive:
                     elif mine and (text.startswith("/봉") or text.startswith("/bars")):
                         from services import bar_export          # 과거 봉 zip 으로 받기 (연구용)
                         await bar_export.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/근거") or text.startswith("/reasons")):
+                    elif mine and (text.startswith("/근거방") or text.startswith("/reasonroom")):
+                        from services import reason_room          # 📝 진입 · 청산 근거만 받는 대화방
+                        await reason_room.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif (mine or in_room) and (text.startswith("/근거") or text.startswith("/reasons")):
                         from services import telegram_tags
                         await telegram_tags.cmd_reasons(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/지표") or text.startswith("/events")):
@@ -1722,6 +1727,12 @@ class TelegramLive:
                                               "tag": "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.",
                                               "phr": "문구 입력을 그만뒀습니다."}
                                              .get(p.get("type"), "잠금 풀기를 그만뒀습니다."))
+                    elif in_room and raw and not raw.startswith("/") and (self.pending.get(cid) or {}).get("type") == "tag":
+                        from services import telegram_tags
+                        await telegram_tags.text_input(self, client, token, cid, raw)
+                    elif in_room and (text.startswith("/cancel") or text.startswith("/취소")):
+                        if self.pending.pop(cid, None):
+                            await self._send(client, token, cid, "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.")
                     elif mine and raw and not raw.startswith("/") and cid in self.pending:
                         if self.pending[cid].get("type") == "pos":
                             await self.try_pos(client, token, cid, raw)
@@ -1864,8 +1875,8 @@ class TelegramLive:
                             answer = await la_answer.button(self, client, token, cid, data, cb.get("message") or {})
                         except Exception as e:
                             answer = f"실패: {e}"[:190]
-                elif data.startswith("tg:"):          # 체결 알림의 진입·청산 근거 (services/telegram_tags.py)
-                    if cid != str(telegram_cfg()["chat_id"] or ""):
+                elif data.startswith("tg:"):          # 체결 알림의 진입·청산 근거 (services/telegram_tags.py) - 메인방 · 📝 근거방
+                    if cid != str(telegram_cfg()["chat_id"] or "") and not __import__("services.reason_room", fromlist=["is_room"]).is_room(cid):
                         answer = "등록된 대화에서만 쓸 수 있습니다"
                     else:
                         from services import telegram_tags
@@ -2094,6 +2105,7 @@ class TelegramLive:
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 지킬 · /노트 추가 내용)"},
+                            {"command": "reasonroom", "description": "📝 근거방 - 진입 · 청산 근거만 받는 대화방 (/근거방 -100… · 끄기)"},
                             {"command": "scenario", "description": "🧭 오늘 시나리오 - 주봉~1시간봉 우위 · 가까운 매물대 (/시나리오 끄기 · 시간 08:30)"},
                             {"command": "squeeze", "description": "4·8시간봉 볼린저 수렴 뒤 원래 추세로 갔나 검증 (/수렴 730)"},
                             {"command": "losscause", "description": "손절 원인 - 기본더블비 반대 · 120이평 반대 · 돌파봉 무시 · 고저 깬 뒤 역매매 (/손절원인 30)"},
