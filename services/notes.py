@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from services.settings_service import DATA_DIR
 
 PATH = os.path.join(DATA_DIR, "notes.md")
-BOOKS = {"me": ("notes.md", "📘 내 노트"), "jikill": ("notes_jikill.md", "🎓 지킬님"), "mudda": ("notes_mudda.md", "📗 무따기")}
+BOOKS = {"me": ("notes.md", "📘 내 노트"), "mudda": ("notes_mudda.md", "📗 무따기"), "jikill": ("notes_jikill.md", "🎓 지킬님")}   # 버튼 · 목록 순서
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT = ("## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n"
            "## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n")
