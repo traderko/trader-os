@@ -826,14 +826,14 @@ def _trail_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) 
             d = (o - sl) if is_buy else (sl - o)
             rec = st[k] = {"r": d if sl and d > 0 else atr * c["r_atr_k"], "best": None, "be": bool(sl and d <= 0)}
         gap = (getattr(si, "trade_stops_level", 0) or 0) * si.point + 2 * si.point
-        if "com" not in rec:                                # 진입 수수료 (한 번만 읽음) - 나갈 때도 같은 만큼 낸다고 봄
+        if "com1" not in rec:                                # 수수료 (한 번만 읽음) - 이 브로커는 진입할 때 한 번 냄 (나갈 때는 없음)
             try:
                 ds = mt5.history_deals_get(position=p.ticket) or []
-                rec["com"] = sum(abs(float(getattr(d, "commission", 0) or 0)) + abs(float(getattr(d, "fee", 0) or 0)) for d in ds) * 2
+                rec["com1"] = sum(abs(float(getattr(d, "commission", 0) or 0)) + abs(float(getattr(d, "fee", 0) or 0)) for d in ds)
             except Exception:
-                rec["com"] = 0.0
+                rec["com1"] = 0.0
         be_off = 0.0
-        cost = rec.get("com", 0.0) + max(0.0, -float(getattr(p, "swap", 0) or 0))
+        cost = rec.get("com1", 0.0) + max(0.0, -float(getattr(p, "swap", 0) or 0))
         if cost > 0:                                        # 돈 → 가격 거리 (가격 1 움직일 때 이 포지션 손익)
             pr = mt5.order_calc_profit(mt5.ORDER_TYPE_BUY if is_buy else mt5.ORDER_TYPE_SELL, sym, float(p.volume), o, o + 1 if is_buy else o - 1)
             if pr and abs(pr) > 0:
