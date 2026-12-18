@@ -2093,7 +2093,7 @@ class TelegramLive:
                             {"command": "backup", "description": "백업 - 거래 DB · 설정 · 기록을 압축해 지금 받기 (매일 07:30 자동 · /백업 끄기)"},
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
-                            {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 추가 내용)"},
+                            {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 지킬 · /노트 추가 내용)"},
                             {"command": "scenario", "description": "🧭 오늘 시나리오 - 주봉~1시간봉 우위 · 가까운 매물대 (/시나리오 끄기 · 시간 08:30)"},
                             {"command": "squeeze", "description": "4·8시간봉 볼린저 수렴 뒤 원래 추세로 갔나 검증 (/수렴 730)"},
                             {"command": "losscause", "description": "손절 원인 - 기본더블비 반대 · 120이평 반대 · 돌파봉 무시 · 고저 깬 뒤 역매매 (/손절원인 30)"},

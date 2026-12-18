@@ -192,6 +192,8 @@
   .ntbig[hidden] { display: none; }
   .ntbig img { max-width: 96vw; max-height: 94vh; border-radius: 6px; }
   .ntbig .ntx { position: absolute; top: 12px; right: 18px; color: #fff; font-size: 30px; }
+  .ntbooks { display: flex; gap: 8px; margin: 2px 0 12px; }
+  .ntbooks .btn { font-size: 17px; min-height: 42px; padding: 6px 16px; }
   .nttext { width: 100%; min-height: 60vh; font: 16px/1.6 ui-monospace, Menlo, Consolas, monospace; box-sizing: border-box;
     background: var(--card); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .rkit .rkc { color: #F5A623; font-size: 15px; margin-top: 2px; }   /* 손절 원인 (services/loss_cause.py) */
@@ -1133,8 +1135,9 @@
 <!-- 이번 주 경제지표 (고영향 USD, 한국 시간) -->
 <section class="tab" id="tab-notes">
   <section class="panel">
-    <div class="risk-head"><h2>📘 나의 노트</h2><span class="muted" id="ntAt"></span>
+    <div class="risk-head"><h2 id="ntTitle">📘 나의 노트</h2><span class="muted" id="ntAt"></span>
       <button class="btn small ghost" id="ntReload" title="다시 불러오기">↻</button><button class="btn small" id="ntEdit">✏️ 고치기</button></div>
+    <div class="ntbooks" id="ntBooks"><button class="btn" data-book="me">📘 내 노트</button><button class="btn" data-book="jikill">🎓 지킬님</button></div>
     <div id="ntView" class="ntview"></div>
     <div id="ntEditBox" hidden>
       <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
@@ -5835,9 +5838,21 @@ function ntRender(t) {
   }
   return h + (ul ? '</ul>' : '');
 }
+function ntBook() { if (!lv.ntBook) lv.ntBook = store.get('ntBook', 'me') === 'jikill' ? 'jikill' : 'me'; return lv.ntBook; }
+function ntBooksDraw() {
+  for (const b of $('ntBooks').querySelectorAll('button')) b.classList.toggle('primary', b.dataset.book === ntBook());
+  $('ntTitle').textContent = ntBook() === 'jikill' ? '🎓 지킬님 노트' : '📘 나의 노트';
+}
+$('ntBooks').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-book]'); if (!b || b.dataset.book === ntBook()) return;
+  if (!$('ntEditBox').hidden) $('ntCancel').onclick();
+  lv.ntBook = b.dataset.book; store.set('ntBook', lv.ntBook);
+  loadNotes();
+});
 async function loadNotes() {
+  ntBooksDraw();
   try {
-    const d = await api('/notes');
+    const d = await api('/notes?book=' + ntBook());
     lv.ntText = d.text; $('ntView').innerHTML = ntRender(d.text) || '<div class="empty">비어 있어요 - ✏️ 고치기</div>';
     $('ntAt').textContent = d.updated ? '고친 때 ' + d.updated : '';
   } catch (e) { $('ntView').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
@@ -5862,7 +5877,7 @@ $('ntEdit').onclick = () => { $('ntText').value = lv.ntText || ''; $('ntEditBox'
 $('ntCancel').onclick = () => { $('ntEditBox').hidden = true; $('ntView').hidden = false; $('ntEdit').hidden = false; };
 $('ntSave').onclick = async () => {
   try {
-    await api('/notes', { method: 'PUT', body: JSON.stringify({ text: $('ntText').value }) });
+    await api('/notes?book=' + ntBook(), { method: 'PUT', body: JSON.stringify({ text: $('ntText').value }) });
     $('ntCancel').onclick(); await loadNotes(); toast('저장했어요');
   } catch (e) { toast(e.message, true); }
 };
