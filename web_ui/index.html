@@ -830,18 +830,6 @@
 
 <main>
 <section class="tab on" id="tab-pos">
-  <section class="panel" id="rgPanel">
-    <h2 style="display:flex;align-items:center;gap:8px;white-space:nowrap">🧭 장 성격
-      <span style="flex:1"></span><button class="btn small ghost" id="rgSetBtn" title="알림 · 민감도 · 직접 설정">⚙ 설정</button>
-      <button class="btn small ghost" data-guide="regime" title="설명">❔</button></h2>
-    <div class="muted" id="rgSub" style="font-size:14px;margin:-4px 0 8px"></div>
-    <div id="rgBody"><div class="empty">불러오는 중…</div></div>
-    <div class="rgdet" id="rgDet"></div>
-    <div class="rgset" id="rgSet" hidden></div>
-    <h3 style="margin:16px 0 6px;font-size:17px;display:flex;align-items:center;gap:8px">🔮 오늘 장 예측 <small class="muted" style="font-weight:400;font-size:13px">일봉 · 주봉</small>
-      <span style="flex:1"></span><label style="font-size:14px;font-weight:400"><input type="checkbox" id="fcEn"> 아침 텔레그램</label></h3>
-    <div id="fcBox"><div class="empty">불러오는 중…</div></div>
-  </section>
   <!-- 조회 전용 계좌 (관리 화면에서 MT5 실행을 끈 계좌) -->
   <section class="panel viewonly-note" id="viewOnly" hidden>
     <h2>조회 전용 계좌</h2>
@@ -937,6 +925,19 @@
       <button class="btn small ghost" id="reload" title="새로고침">↻ 새로고침</button>
     </div>
     <div id="posList"><div class="empty">불러오는 중…</div></div>
+  </section>
+  <!-- 장 성격 · 오늘 장 예측 - 포지션 · 계좌 · 잠금 다음 (맨 아래) -->
+  <section class="panel" id="rgPanel">
+    <h2 style="display:flex;align-items:center;gap:8px;white-space:nowrap">🧭 장 성격
+      <span style="flex:1"></span><button class="btn small ghost" id="rgSetBtn" title="알림 · 민감도 · 직접 설정">⚙ 설정</button>
+      <button class="btn small ghost" data-guide="regime" title="설명">❔</button></h2>
+    <div class="muted" id="rgSub" style="font-size:14px;margin:-4px 0 8px"></div>
+    <div id="rgBody"><div class="empty">불러오는 중…</div></div>
+    <div class="rgdet" id="rgDet"></div>
+    <div class="rgset" id="rgSet" hidden></div>
+    <h3 style="margin:16px 0 6px;font-size:17px;display:flex;align-items:center;gap:8px">🔮 오늘 장 예측 <small class="muted" style="font-weight:400;font-size:13px">일봉 · 주봉</small>
+      <span style="flex:1"></span><label style="font-size:14px;font-weight:400"><input type="checkbox" id="fcEn"> 아침 텔레그램</label></h3>
+    <div id="fcBox"><div class="empty">불러오는 중…</div></div>
   </section>
 </section>
 
