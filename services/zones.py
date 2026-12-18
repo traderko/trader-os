@@ -924,6 +924,42 @@ def tv_secret(create: bool = True) -> str:
     return st.get("tv_secret") or ""
 
 
+async def _tv_chart(group: str, d: dict, side: str) -> bytes | None:
+    """트뷰 웹훅 알림 차트 - MT5 5분봉을 트뷰 가격에 맞춰 옮겨서(종목 이름 · 시세원마다 가격이 조금 달라서) 그 자리를 그림"""
+    try:
+        lo, hi = float(d.get("lo") or 0), float(d.get("hi") or 0)
+        tvp = float(d.get("price") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not (lo or hi):
+        return None
+    lo, hi = (lo or hi), (hi or lo)
+    lo, hi = min(lo, hi), max(lo, hi)
+    aid = await _first_aid()
+    if aid is None:
+        return None
+    from services import grid
+    now = datetime.now(KST)
+    cs = await asyncio.wait_for(grid._candles(aid, group, "mt5", "5m", now - timedelta(hours=10), now), 20)
+    cs = [dict(b) for b in cs if b.get("o") and b.get("c")]
+    if len(cs) < 10:
+        return None
+    off = (tvp - cs[-1]["c"]) if tvp else 0.0
+    if abs(off) > cs[-1]["c"] * 0.01:                         # 1% 넘게 다르면 다른 종목 - 옮기지 않음
+        off = 0.0
+    for b in cs:
+        for k in ("o", "h", "l", "c"):
+            b[k] += off
+    trs = [b["h"] - b["l"] for b in cs[-96:]]
+    atr = sorted(trs)[len(trs) // 2] * 3 if trs else (hi - lo) or 1.0   # 5분봉 크기 중간값 × 3 ≈ 1시간 크기 (여백용)
+    name = str(d.get("text") or "").split(" 도착")[0]
+    name = name.split(" ", 1)[1] if " " in name else name
+    while name and name.split()[-1].replace(".", "").replace("~", "").replace(",", "").isdigit():   # 끝의 가격 숫자는 뺌 (그림에 따로 씀)
+        name = name.rsplit(" ", 1)[0] if " " in name else ""
+    return await asyncio.to_thread(chart_png, group, cs, ("tv", lo, hi, "level", name[:30]), [], side,
+                                   tvp or cs[-1]["c"], atr)
+
+
 async def tv_hook(raw: str) -> dict:
     """트레이딩뷰 지표(zones_box.pine, '웹훅용 JSON' 켬)의 alert() 를 받아 텔레그램으로 · 익절 자리 알림도"""
     st = _load()
@@ -950,7 +986,13 @@ async def tv_hook(raw: str) -> dict:
     side = d.get("side") if d.get("side") in ("지지", "저항") else ""
     title = f"📍 [트뷰] {_label(group) if group else str(d.get('sym') or '')} " + (f"{side} 도착" if side else "알림")
     if st["alert"]:
-        _notify(title, txt, "tv_zone")                      # 📍 매물대방이 있으면 그리로 (services/rooms.py)
+        png = None
+        if st.get("chart", True) and group and side:          # 5분봉 차트 (/매물대 차트 끄기)
+            try:
+                png = await asyncio.wait_for(_tv_chart(group, d, side), 30)
+            except Exception:
+                png = None
+        _notify(title, txt, "tv_zone", photo=png)           # 📍 매물대방이 있으면 그리로 (services/rooms.py)
     if side and group and st.get("tp_alert", True):
         try:
             pos_lines = await asyncio.wait_for(_profit_positions(group, side), 20)

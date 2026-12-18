@@ -65,7 +65,7 @@ def _tf_cfg(base: dict, raw) -> dict:
 def cfg() -> dict:
     from services.settings_service import get_settings
     raw = get_settings().get("oneway") or {}
-    c = {"enabled": bool(raw.get("enabled", True)),
+    c = {"enabled": bool(raw.get("enabled", True)), "chart": bool(raw.get("chart", True)),
          "groups": [g for g in (raw.get("groups") or DEFAULTS["groups"]) if symbols.group_by_key(g)] or DEFAULTS["groups"],
          "tfs": {tf: _tf_cfg(DEFAULTS["tfs"][tf], (raw.get("tfs") or {}).get(tf)) for tf in TFS}}
     return c
@@ -276,7 +276,7 @@ async def measure(aid: int, group: str, now: datetime | None = None, c: dict | N
         return None
     avg = _avg_for(aid, group, sid, opened)
     per = {tf: {"ktr": k, "avg": avg.get(tf), "legs": legs(candles, c["tfs"][tf]["retrace"] * k)} for tf, k in ktrs.items()}
-    return {"group": group, "sid": sid, "session": grid.SESSIONS[sid][0], "opened": opened, "tfs": per,
+    return {"group": group, "aid": aid, "sid": sid, "session": grid.SESSIONS[sid][0], "opened": opened, "tfs": per,
             "last_t": candles[-1]["t"], "lo": min(x["l"] for x in candles), "hi": max(x["h"] for x in candles)}
 
 
@@ -317,12 +317,108 @@ def _grade(x: float, t: dict) -> str:
         else "원웨이" if x >= t["main"] else "조짐"
 
 
-def _notify(title: str, body: str) -> None:
+def _notify(title: str, body: str, photo: bytes | None = None) -> None:
     try:
         from services.fcm_service import get_fcm_service
-        get_fcm_service().send(title, body, '{"type":"oneway"}')
+        get_fcm_service().send(title, body, '{"type":"oneway"}', photo=photo)
     except Exception as e:
         print(f"[oneway] 알림 실패: {e}")
+
+
+# ── 알림 차트 (원웨이 · 조짐 메시지에 붙임) ──
+CHART_TF = {"2m": "2m", "5m": "5m", "10m": "10m", "1h": "10m", "2h": "10m"}    # 1 · 2시간은 봉이 적어 10분봉으로
+CHART_BARS = 120
+
+
+def chart_png(label: str, tf: str, cs: list[dict], d: str, leg: dict, ktr: float, retrace: float, grade: str) -> bytes | None:
+    """다리 시작 ~ 지금 캔들 + 시작선 · 1 · 2 · 3… KTR 계단 · 멈춤선 · 지금 가격 - 글자 크게 (순수 계산 · 실패하면 None)"""
+    try:
+        import io
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.patches import Rectangle
+        from services.journal import _font
+        _font()
+        sec = grid.TIMEFRAMES[tf][1] * 60
+        w = [b for b in cs if b.get("o") and b.get("c")]
+        i0 = next((k for k, b in enumerate(w) if b["t"] + sec > leg["t0"]), max(0, len(w) - 40))
+        w = w[max(0, i0 - 15):][-CHART_BARS:]
+        if len(w) < 5 or ktr <= 0:
+            return None
+        up = d == "up"
+        start, end = leg["start"], leg["end"]
+        stop = end - retrace * ktr if up else end + retrace * ktr
+        y0 = min(min(b["l"] for b in w), stop, start)
+        y1 = max(max(b["h"] for b in w), stop, start)
+        pad = (y1 - y0) * 0.07
+        y0, y1 = y0 - pad, y1 + pad
+        n = len(w)
+        fig, ax = plt.subplots(figsize=(10, 6.2), dpi=110)
+        fig.patch.set_facecolor("#131722")
+        ax.set_facecolor("#131722")
+        col = "#26A69A" if up else "#F23645"
+        kn = int(abs(end - start) / ktr) + 1                   # KTR 계단 (시작에서 끝 너머 1칸까지) - 글자는 6개 안팎으로
+        kstep = max(1, -(-kn // 6))
+        for k in range(1, min(kn, 30) + 1):
+            y = start + k * ktr if up else start - k * ktr
+            if not y0 <= y <= y1:
+                break
+            ax.axhline(y, color="#787B86", linewidth=0.8, linestyle=":", alpha=0.7, zorder=1)
+            if k % kstep == 0:
+                ax.text(-0.6, y, f"{k} KTR", color="#B2B5BE", fontsize=13, va="bottom", zorder=2)
+        ax.axhline(start, color=col, linewidth=1.6, zorder=2)
+        ax.text(-0.6, start, f"시작 {_p(start)}", color=col, fontsize=15, fontweight="bold", va="top" if up else "bottom", zorder=6)
+        ax.axhline(stop, color="#FFB74D", linewidth=1.8, linestyle="--", zorder=2)
+        ax.text(n * 0.4, stop, f"여기 오면 멈춤 {_p(stop)}", color="#FFB74D", fontsize=15, fontweight="bold",
+                va="top" if up else "bottom", zorder=6)
+        idx = {b["t"]: j for j, b in enumerate(w)}
+        j0 = next((j for j, b in enumerate(w) if b["t"] + sec > leg["t0"]), None)
+        j1 = next((j for j, b in enumerate(w) if b["t"] + sec > leg["t1"]), None)
+        if j0 is not None and j1 is not None and j1 >= j0:
+            ax.annotate("", xy=(j1, end), xytext=(j0, start), zorder=2,
+                        arrowprops=dict(arrowstyle="-|>", color=col, lw=2.0, alpha=0.45, mutation_scale=26))
+        for j, b in enumerate(w):
+            c = "#26A69A" if b["c"] >= b["o"] else "#F23645"
+            ax.vlines(j, b["l"], b["h"], color=c, linewidth=1.1, zorder=3)
+            ax.add_patch(Rectangle((j - 0.35, min(b["o"], b["c"])), 0.7, max(abs(b["c"] - b["o"]), ktr * 0.01),
+                                   fc=c, ec=c, lw=0.4, zorder=4))
+        price = w[-1]["c"]
+        ax.axhline(price, color="#FFFFFF", linewidth=0.9, linestyle=":", alpha=0.8, zorder=5)
+        ax.text(n + 1.6, price, f"지금 {_p(price)} ", color="#FFFFFF", fontsize=15, ha="right",
+                va="bottom" if up else "top", fontweight="bold", zorder=6)
+        ax.set_ylim(y0, y1)
+        ax.set_xlim(-1, n + 2)
+        step = max(1, n // 6)
+        ax.set_xticks(range(0, n, step))
+        ax.set_xticklabels([datetime.fromtimestamp(w[j]["t"], KST).strftime("%H:%M") for j in range(0, n, step)], color="#B2B5BE", fontsize=13)
+        ax.yaxis.tick_right()
+        ax.tick_params(axis="y", colors="#B2B5BE", labelsize=14)
+        for sp in ax.spines.values():
+            sp.set_color("#2A2E39")
+        ax.grid(color="#2A2E39", linewidth=0.6)
+        lb = "".join(ch for ch in label if not (0x2600 <= ord(ch) < 0x2800 or ord(ch) >= 0x1F000 or ord(ch) == 0xFE0F)).strip()
+        ax.set_title(f"{lb} {'상승' if up else '하락'} {grade} · {TF_KR.get(tf, tf)}봉 · {(end - start) / ktr if up else (start - end) / ktr:.1f} KTR",
+                     color="#E6E8EE", fontsize=20, fontweight="bold", loc="left")
+        fig.tight_layout()
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+        plt.close(fig)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[oneway] 차트 그림 실패: {e}")
+        return None
+
+
+async def _chart(m: dict, tf: str, d: str, leg: dict, ktr: float, retrace: float, grade: str, now: datetime) -> bytes | None:
+    ctf = CHART_TF.get(tf, "5m")
+    sec = grid.TIMEFRAMES[ctf][1] * 60
+    t0 = datetime.fromtimestamp(min(leg["t0"], m["opened"].timestamp()) - 20 * sec, KST)
+    try:
+        cs = await asyncio.wait_for(grid._candles(m["aid"], m["group"], "mt5", ctf, t0, now + timedelta(minutes=2)), 20)
+    except Exception:
+        return None
+    return await asyncio.to_thread(chart_png, _label(m["group"]), ctf, cs, d, leg, ktr, retrace, grade)
 
 
 def _all_line(m: dict, d: str) -> str:
@@ -458,7 +554,10 @@ async def check_once(now: datetime | None = None) -> None:
             warn = await _counter_positions(group, d)
             if warn:
                 body += "\n" + warn
-            _notify(title, body)
+            png = None
+            if c.get("chart", True):                          # 차트 그림 같이 (/원웨이 차트 끄기)
+                png = await _chart(m, top[0], d, leg, ktr, top[2]["retrace"], _grade(top[1], top[2]), now)
+            _notify(title, body, photo=png)
         # 주 단계 이상 갔던 다리가 꺾였으면 멈춤 알림 한 번 (같은 방향은 가장 큰 시간봉 하나만)
         ended = {}
         for lkey, info in rec["legs"].items():
@@ -760,6 +859,12 @@ async def cmd(live, client, token, cid: str, arg: str) -> None:
                 save_cfg({"main": float(vals[0])}, tf)
             elif k in ("되돌림", "retrace") and vals and tf:
                 save_cfg({"retrace": max(0.3, float(vals[0]))}, tf)
+            elif k in ("차트", "chart") and not tf:             # /원웨이 차트 끄기 · 켜기
+                if vals and vals[0] in ("끄기", "off", "켜기", "on"):
+                    save_cfg({"chart": vals[0] in ("켜기", "on")})
+                await live._send(client, token, cid, f"🖼 원웨이 알림 차트: <b>{'켜짐' if cfg()['chart'] else '꺼짐'}</b>\n"
+                                 "원웨이 · 조짐 알림에 차트(시작선 · KTR 계단 · 멈춤선)를 붙여요.\n<i>/원웨이 차트 끄기 · /원웨이 차트 켜기</i>")
+                return
             elif k in ("켜기", "on"):
                 save_cfg({"on": True}, tf) if tf else save_cfg({"enabled": True})
             elif k in ("끄기", "off"):
