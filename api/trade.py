@@ -528,6 +528,15 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                             title = "⚠️ " + title
                 except Exception as e:
                     print(f"[trade] 우위표 반대 판단 실패: {e}")
+                try:                          # 피해야 할 구간 - 미장 고저 실패 · 2 · 4시간 기본비 반대 · 1시간 120이평 앞 · 1시간 수축 (services/avoid_zone.py)
+                    from services import avoid_zone
+                    az = await avoid_zone.entry_note(account_id, data.symbol, data.position, avg)
+                    if az:
+                        body = az + "\n\n" + body
+                        if not title.startswith("⚠️"):
+                            title = "⚠️ " + title
+                except Exception as e:
+                    print(f"[trade] 피할 구간 판단 실패: {e}")
                 note = await asyncio.wait_for(zones.entry_note(account_id, data.symbol, data.position, avg, vol or data.volume, cs), 8)
                 if note:
                     body = body + "\n\n" + note

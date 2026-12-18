@@ -15,14 +15,14 @@
   → 진입을 막지 않고 아침에 볼 카드로만
 
 설정 settings "scenario" {enabled(기본 켜짐), hour 8, minute 30, groups(비면 우위표 종목), sent(보낸 날)}
-텔레그램 /시나리오 · /시나리오 골드 · /시나리오 끄기 · 켜기 · 시간 08:30
+텔레그램 /시나리오 · /시나리오 골드 · /시나리오 끄기 · 켜기 · 시간 08:30 · 피할구간 끄기 · 켜기 (진입 알림 체크 - services/avoid_zone.py)
 """
 from __future__ import annotations
 
 import asyncio
 import html
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
@@ -298,6 +298,13 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
             await live._send(client, token, cid, f"🧭 아침 시나리오 카드 매일 {c['hour']:02d}:{c['minute']:02d}")
         except ValueError:
             await live._send(client, token, cid, "예: /시나리오 시간 08:30")
+        return
+    if w and w[0] in ("피할구간", "avoid"):
+        from services import avoid_zone as AZ
+        if len(w) > 1 and w[1] in ("끄기", "off", "켜기", "on"):
+            AZ.save_cfg({"enabled": w[1] in ("켜기", "on")})
+        on = AZ.cfg()["enabled"]
+        await live._send(client, token, cid, f"⚠️ 진입 알림 '피해야 할 구간' 체크 {'켜짐' if on else '꺼짐'} · /시나리오 피할구간 {'끄기' if on else '켜기'}")
         return
     gs = [g for g in (E._gkey(x) for x in w) if g] or None
     await live._send(client, token, cid, "🧭 주봉부터 1시간봉까지 보고 있어요…")
