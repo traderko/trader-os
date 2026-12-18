@@ -131,6 +131,8 @@ def _tg(sec: list[tuple[str, list[str]]], only: int | None, book: str = "me") ->
         for ln in lines:
             s = html.escape(re.sub(r"!\[([^\]]*)\]\(img:[^)]+\)", r"🖼 \1 (웹 노트에서)", ln.strip()))
             s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
+            s = re.sub(r"==(.+?)==", r"<u>\1</u>", s)                       # 형광펜 → 밑줄 (텔레그램은 색이 없음)
+            s = re.sub(r"\{(?:빨강|초록|파랑|주황|노랑|보라):(.+?)\}", r"<b>\1</b>", s)   # 색 글자 → 굵게
             L.append("• " + s[2:] if s.startswith("- ") else "  " + s)
     L.append("\n<i>/노트 3 = 3번 묶음만 · /노트 무따기 · /노트 프로 · /노트 지킬 = 다른 노트 · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>")
     return "\n".join(L)

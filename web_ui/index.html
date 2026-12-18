@@ -187,6 +187,10 @@
   .ntview h3 { font-size: 20px; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
   .ntview h3:first-child { margin-top: 4px; }
   .ntview ul { margin: 0; padding-left: 22px; } .ntview li { margin: 4px 0; } .ntview p { margin: 4px 0; }
+  .ntview mark.ntmk { background: rgba(250,176,5,.30); color: inherit; padding: 0 3px; border-radius: 3px; }
+  .ntview .ntc-r, .ntview .ntwarn { color: #F0605D; } .ntview .ntc-g { color: #2FB36B; } .ntview .ntc-b { color: #3D8BFD; }
+  .ntview .ntc-o { color: #F08C00; } .ntview .ntc-y { color: #D9A400; } .ntview .ntc-p { color: #9C6ADE; } .ntview .ntstar { color: #E8A800; }
+  .ntview .ntwarn b, .ntview .ntwarn .ntmk { color: inherit; }
   .ntview img.ntimg { display: block; max-width: 220px; max-height: 260px; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in; }
   .ntbig { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.85); display: flex; align-items: center; justify-content: center; cursor: zoom-out; }
   .ntbig[hidden] { display: none; }
@@ -1141,7 +1145,7 @@
     <div class="ntbooks" id="ntBooks"><button class="btn" data-book="me">📘 내 노트</button><button class="btn" data-book="mudda">📗 무따기</button><button class="btn" data-book="pro">📙 무따기 프로</button><button class="btn" data-book="jikill">🎓 지킬님</button></div>
     <div id="ntView" class="ntview"></div>
     <div id="ntEditBox" hidden>
-      <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
+      <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · ==형광펜== · {빨강:글자} (초록 · 파랑 · 주황 · 노랑 · 보라) · ⚠️ 줄은 빨갛게 · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
       <textarea id="ntText" class="nttext" spellcheck="false"></textarea>
       <div class="actions"><label class="btn" title="사진을 커서 자리에 넣어요">📷 사진 넣기<input type="file" id="ntPic" accept="image/*" hidden></label><button class="btn" id="ntCancel">취소</button><button class="btn primary" id="ntSave">저장</button></div>
     </div>
@@ -5828,16 +5832,22 @@ function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: t
 /* ── 더캔이지추격깨 우위표 (차트 위) - 새 봉이 마감할 때마다 서버에서 (같은 마감 봉은 서버가 저장해 둔 것) ── */
 const ET_IC = (v) => v > 0 ? '🟢' : v < 0 ? '🔴' : '⚪';
 /* ── 📘 나의 노트 (services/notes.py · data/notes.md) ── */
+const NT_COL = { 빨강: 'r', 초록: 'g', 파랑: 'b', 주황: 'o', 노랑: 'y', 보라: 'p' };
 function ntRender(t) {
+  /* **굵게** · ==형광펜== · {빨강:글자} (초록 · 파랑 · 주황 · 노랑 · 보라) · ★ 는 금색 · ⚠️ 가 있는 줄은 빨간 글자 */
   const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/==(.+?)==/g, '<mark class="ntmk">$1</mark>')
+    .replace(/\{(빨강|초록|파랑|주황|노랑|보라):(.+?)\}/g, (m, c, x) => `<span class="ntc-${NT_COL[c]}">${x}</span>`)
+    .replace(/★/g, '<span class="ntstar">★</span>')
     .replace(/!\[([^\]]*)\]\(img:([A-Za-z0-9_.-]+)\)/g, (m, a, n) => `<img class="ntimg" src="${BASE}/notes/img/${n}" alt="${a}" title="${a} - 누르면 크게" loading="lazy">`);
+  const cls = (ln) => ln.includes('⚠️') ? ' class="ntwarn"' : '';
   let h = '', ul = false;
   for (const ln of (t || '').split('\n')) {
     const li = /^\s*-\s+/.test(ln);
     if (ul && !li) { h += '</ul>'; ul = false; }
     if (ln.startsWith('## ')) h += `<h3>${inl(ln.slice(3))}</h3>`;
-    else if (li) { if (!ul) { h += '<ul>'; ul = true; } h += `<li>${inl(ln.replace(/^\s*-\s+/, ''))}</li>`; }
-    else if (ln.trim()) h += `<p>${inl(ln)}</p>`;
+    else if (li) { if (!ul) { h += '<ul>'; ul = true; } h += `<li${cls(ln)}>${inl(ln.replace(/^\s*-\s+/, ''))}</li>`; }
+    else if (ln.trim()) h += `<p${cls(ln)}>${inl(ln)}</p>`;
   }
   return h + (ul ? '</ul>' : '');
 }
