@@ -14,6 +14,7 @@
   ② 확정  : 방금 마감한 봉의 종가가 넥라인 아래 (직전 봉 종가는 넥라인 위) · 2차 고점이 최근 30봉 안
             목표 = 넥라인 - (고점 - 넥라인) (높이만큼 · 흔히 쓰는 기준일 뿐)
   막지 않음 · 포지션과 상관없이 알림 (중요도 /중요도 '더블탑 · 더블바텀')
+  알림은 차트 사진 + 글 (두 고점 · 넥라인 · 목표 선을 그린 캔들 차트) - 사진을 못 만들면 글만
 
 설정 settings "double_pattern" {enabled(기본 켜짐), groups(골드 · 나스닥), tfs(기본 1h · 2h), tol(0.3), stage(both|turn|neck)}
 기록 data/double_pattern.json {"sent": {키: 시각}} - 같은 모양을 다시 안 보내게 (3일 지나면 지움)
@@ -156,6 +157,83 @@ def text(label: str, tf: str, ev: dict, price: float | None = None) -> str:
     return "\n".join(lines)
 
 
+# ══ 차트 사진 ═══════════════════════════════════════════════════════
+def chart_png(label: str, tf: str, ev: dict, cs: list[dict]) -> bytes | None:
+    """1차 고점 조금 앞 ~ 방금 마감한 봉 캔들 + 두 고점 · 넥라인 · (확정이면) 목표 · 무효 선 - 글자 크게"""
+    try:
+        import io
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from services.journal import _font
+        _font()
+        ts = [b["t"] for b in cs]
+        i1 = ts.index(ev["t1"]) if ev["t1"] in ts else max(0, len(cs) - 60)
+        a0 = max(0, i1 - 15)
+        w = cs[a0:]
+        idx = {b["t"]: k for k, b in enumerate(w)}
+        top = ev["kind"] == "top"
+        fig, ax = plt.subplots(figsize=(10, 6.2), dpi=110)
+        fig.patch.set_facecolor("#131722")
+        ax.set_facecolor("#131722")
+        for k, b in enumerate(w):
+            up = b["c"] >= b["o"]
+            col = "#26A69A" if up else "#F23645"
+            ax.vlines(k, b["l"], b["h"], color=col, linewidth=1.2)
+            ax.bar(k, max(abs(b["c"] - b["o"]), ev["atr"] * 0.02), bottom=min(b["o"], b["c"]), width=0.7, color=col)
+        n = len(w) - 1
+        k1, k2, kn = idx.get(ev["t1"]), idx.get(ev["t2"]), idx.get(ev["tn"])
+        mk = "v" if top else "^"
+        off = ev["atr"] * (0.35 if top else -0.35)
+        for k, p, nm in ((k1, ev["p1"], "1차"), (k2, ev["p2"], "2차")):
+            if k is not None:
+                ax.scatter([k], [p + off], marker=mk, s=160, color="#FFB74D", zorder=5)
+                ax.annotate(f"{nm} {_f(p)}", (k, p + off * 2.2), color="#FFB74D", fontsize=15, ha="center",
+                            va="bottom" if top else "top", fontweight="bold")
+        if k1 is not None and k2 is not None:
+            ax.plot([k1, k2], [ev["p1"], ev["p2"]], color="#FFB74D", linewidth=1.5, linestyle=":")
+        ax.axhline(ev["neck"], color="#42A5F5", linewidth=2)
+        gap = ev["atr"] * (-0.2 if top else 0.2)                  # 선에 글자가 붙지 않게
+        ax.text(0.5, ev["neck"] + gap, f" 넥라인 {_f(ev['neck'])}", color="#42A5F5", fontsize=15, va="bottom" if not top else "top",
+                fontweight="bold")
+        if kn is not None:
+            ax.scatter([kn], [ev["neck"]], s=60, color="#42A5F5", zorder=5)
+        if ev["stage"] == "neck":
+            ax.axhline(ev["target"], color="#AB47BC", linewidth=1.6, linestyle="--")
+            ax.text(0.5, ev["target"] + gap, f" 높이만큼 목표 {_f(ev['target'])}", color="#CE93D8", fontsize=14,
+                    va="bottom" if not top else "top")
+        inv = max(ev["p1"], ev["p2"]) if top else min(ev["p1"], ev["p2"])
+        ax.axhline(inv, color="#9E9E9E", linewidth=1, linestyle="--")
+        ax.text(n + 0.4, inv, f"무효 {_f(inv)} ", color="#BDBDBD", fontsize=12, ha="right", va="bottom" if top else "top")
+        ax.axvline(n, color="#FFFFFF", linewidth=0.8, alpha=0.25)
+        lo = min(min(b["l"] for b in w), ev["target"] if ev["stage"] == "neck" else ev["neck"])
+        hi = max(max(b["h"] for b in w), ev["target"] if ev["stage"] == "neck" else ev["neck"])
+        pad = (hi - lo) * 0.08 + ev["atr"] * 0.5
+        ax.set_ylim(lo - pad, hi + pad)
+        ax.set_xlim(-1, n + 2)
+        step = max(1, len(w) // 6)
+        ax.set_xticks(range(0, len(w), step))
+        ax.set_xticklabels([datetime.fromtimestamp(w[k]["t"], KST).strftime("%m/%d %H:%M") for k in range(0, len(w), step)],
+                           color="#B2B5BE", fontsize=12)
+        ax.yaxis.tick_right()
+        ax.tick_params(axis="y", colors="#B2B5BE", labelsize=13)
+        for sp in ax.spines.values():
+            sp.set_color("#2A2E39")
+        ax.grid(color="#2A2E39", linewidth=0.6)
+        name = "더블탑" if top else "더블바텀"
+        st = ("꺾임 (확정 전)" if ev["stage"] == "turn" else "넥라인 " + ("아래" if top else "위") + " 마감 · 확정")
+        label = "".join(ch for ch in label if not (0x2600 <= ord(ch) < 0x2800 or ord(ch) >= 0x1F000 or ord(ch) == 0xFE0F)).strip()   # 🧈 같은 그림 글자는 글꼴에 없어서 뺌
+        ax.set_title(f"{label} {TF_KR[tf]}봉 {name} · {st}", color="#E6E8EE", fontsize=18, fontweight="bold", loc="left")
+        fig.tight_layout()
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+        plt.close(fig)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[double] 차트 사진 실패: {e}")
+        return None
+
+
 # ══ 데이터 · 알림 ═══════════════════════════════════════════════════
 def _path() -> str:
     from db.session import DATA_DIR
@@ -180,7 +258,7 @@ def _save(d: dict) -> None:
         pass
 
 
-def _tg(text_: str) -> None:
+def _tg(text_: str, png: bytes | None = None) -> None:
     import requests
     from services import alert_level
     from services.settings_service import telegram_cfg
@@ -188,6 +266,18 @@ def _tg(text_: str) -> None:
     if not (c["bot_token"] and c["chat_id"]):
         return
     lv, text_ = alert_level.decorate_html("double_pattern", text_)
+    quiet = {"disable_notification": True} if lv == "quiet" else {}
+    if png and len(text_) <= 1000:                       # 사진 설명은 1024자까지
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendPhoto",
+                              data={"chat_id": c["chat_id"], "caption": text_, "parse_mode": "HTML",
+                                    **({"disable_notification": "true"} if quiet else {})},
+                              files={"photo": ("double.png", png, "image/png")}, timeout=30)
+            if r.ok and r.json().get("ok"):
+                return
+            print(f"[double] 사진 보내기 실패 - 글로: {r.text[:200]}")
+        except Exception as e:
+            print(f"[double] 사진 보내기 실패 - 글로: {e}")
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
                       json={"chat_id": c["chat_id"], "text": text_, "parse_mode": "HTML", "disable_web_page_preview": True,
@@ -234,7 +324,9 @@ async def check_once(now: datetime | None = None) -> int:
                 if key in sent:
                     continue
                 sent[key] = int(ts)
-                _tg(text(zones._label(g), tf, ev, cs[-1]["c"]))
+                lb = zones._label(g)
+                png = await asyncio.to_thread(chart_png, lb, tf, ev, cs)
+                await asyncio.to_thread(_tg, text(lb, tf, ev, cs[-1]["c"]), png)
                 n_sent += 1
     st["sent"] = {k: v for k, v in sent.items() if ts - v < 3 * 86400}
     _save(st)
