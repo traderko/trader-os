@@ -201,39 +201,41 @@ US_MAX = 10                  # 미장 되돌림봉 최대 개수
 
 
 def find_usrev(h1: list[dict]) -> list[dict]:
-    """미장 되돌림봉 (직선님 무따기 프로) - 미장(뉴욕 09:30 시작 ~ 16:00) 1시간봉 중 가장 낮은(높은) 봉이고,
-    그 뒤 같은 미장 안에서 종가가 그 저가(고가)에서 미장 KTR(뉴욕 09시 봉 = 장 시작을 품은 1시간봉 폭) 1개 이상 반대로 마감 = 방향이 꺾인 봉.
-    봉 전체(고가~저가)가 매물대 · 아래(지지)면 매수 우위, 위(저항)면 매도 우위. 아직 안 뚫린 것만 [{side 1=저항 · -1=지지, hi, lo, t}]"""
+    """미장 되돌림봉 (직선님 무따기 프로) - 미장 전 추세를 미장(뉴욕 09시 봉 ~ 16시 봉)에서 처음 바꾼 1시간봉.
+    기존 추세 = 미장 시작 직전 1시간봉의 20이평 방향 (3봉 전보다 아래면 하락 · 위면 상승).
+    하락이었으면 미장에서 처음으로 '양봉이면서 직전 봉 고가 위에서 마감'한 봉 (상승이었으면 '음봉 · 직전 봉 저가 아래 마감').
+    그 뒤 같은 미장 안에서 그 봉 종가에서 미장 KTR(장 시작을 품은 1시간봉 폭) 1개 이상 더 가야 확정 · 미장마다 하나.
+    봉 전체(고가~저가)가 매물대 · 하락을 바꿨으면 지지(매수 우위), 상승을 바꿨으면 저항(매도 우위). 아직 안 뚫린 것만 [{side 1=저항 · -1=지지, hi, lo, t}]"""
     NYZ = ZoneInfo("America/New_York")
-    out, day = [], None
-    lo_b = hi_b = None
-    ktr = 0.0
-    lo_done = hi_done = False
+    cl = [c.get("c") for c in h1]
+    out, day, trend, ktr, cand, done = [], None, 0, 0.0, None, False
     for i, c in enumerate(h1):
-        if c.get("c") is None:
+        if c.get("c") is None or c.get("o") is None or i == 0:
             continue
         ny = datetime.fromtimestamp(c["t"], NYZ)
-        if not 9 <= ny.hour <= 16 or ny.weekday() >= 5:
+        if ny.weekday() >= 5 or not 9 <= ny.hour <= 16:
             continue
-        if ny.date() != day or ny.hour == 9:               # 새 미장
-            day = ny.date()
+        if ny.date() != day:                                # 새 미장 - 기존 추세 · KTR
+            day, cand, done, trend = ny.date(), None, False, 0
             ktr = c["h"] - c["l"] if ny.hour == 9 else 0.0
-            lo_b = hi_b = None
-            lo_done = hi_done = False
-        if lo_b is None or c["l"] < lo_b[1]["l"]:
-            lo_b, lo_done = (i, c), False
-        if hi_b is None or c["h"] > hi_b[1]["h"]:
-            hi_b, hi_done = (i, c), False
-        if ktr <= 0:
+            if i >= 23 and None not in cl[i - 23:i]:
+                m1 = sum(cl[i - 20:i]) / 20                 # 직전 봉까지 20이평
+                m4 = sum(cl[i - 23:i - 3]) / 20             # 그 3봉 전 20이평
+                trend = 1 if m1 > m4 else -1 if m1 < m4 else 0
+        if done or not trend or ktr <= 0:
             continue
-        if not lo_done and i > lo_b[0] and c["c"] >= lo_b[1]["l"] + ktr:
-            b = lo_b[1]
-            out.append({"side": -1, "hi": b["h"], "lo": b["l"], "t": b["t"], "i": lo_b[0]})
-            lo_done = True
-        if not hi_done and i > hi_b[0] and c["c"] <= hi_b[1]["h"] - ktr:
-            b = hi_b[1]
-            out.append({"side": 1, "hi": b["h"], "lo": b["l"], "t": b["t"], "i": hi_b[0]})
-            hi_done = True
+        p = h1[i - 1]
+        if cand is None:
+            if trend < 0 and c["c"] > c["o"] and c["c"] > p["h"]:
+                cand = (i, -1)
+            elif trend > 0 and c["c"] < c["o"] and c["c"] < p["l"]:
+                cand = (i, 1)
+            continue
+        j, side = cand
+        b = h1[j]
+        if (side == -1 and c["c"] >= b["c"] + ktr) or (side == 1 and c["c"] <= b["c"] - ktr):
+            out.append({"side": side, "hi": b["h"], "lo": b["l"], "t": b["t"], "i": j})
+            done = True
     live = []
     for z in out:                                         # 종가가 봉 끝을 넘으면 뚫림
         later = [x.get("c") for x in h1[z["i"] + 1:] if x.get("c") is not None]
