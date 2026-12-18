@@ -55,7 +55,7 @@ AM_WICK, AM_ATR = 0.4, 0.3   # 꼬리 ≥ 봉 길이 40% · ≥ ATR 0.3배
 NEWS_K = 2.0                 # 뉴스봉 · 뉴스꼬리: 봉(꼬리)이 직전 ATR 의 2배 이상 → 끝 선만
 AM_MAX = BOB_MAX = 20
 LOOP_SEC = 60
-DEFAULTS = {"alert": True, "tp_alert": True, "entry_note": True, "groups": ["nasdaq", "gold"], "days": DAYS,
+DEFAULTS = {"alert": True, "tp_alert": True, "entry_note": True, "chart": True, "groups": ["nasdaq", "gold"], "days": DAYS,
             "source": "server", "tv_secret": ""}
 # 알림 출처 (/매물대 알림원):
 #   server = 서버가 MT5 봉으로 직접 계산 (트뷰 지표와 같은 규칙 · 데이터 출처 차이로 몇 달러 다를 수 있음)
@@ -437,6 +437,15 @@ async def cmd(live, client, token, cid: str, args: str) -> None:
                                              "이익 중인 매수가 저항에, 이익 중인 매도가 지지에 닿으면 알려 드려요.\n"
                                              "<i>/매물대 익절알림 끄기 · /매물대 익절알림 켜기</i>")
         return
+    if a.startswith("차트"):
+        w = a[2:].strip()
+        if w in ("켜기", "켜", "on", "끄기", "꺼", "off"):
+            st["chart"] = w in ("켜기", "켜", "on")
+            _save(st)
+        await live._send(client, token, cid, f"🖼 도착 알림 차트: <b>{'켜짐' if st.get('chart', True) else '꺼짐'}</b>\n"
+                                             "📍 지지 · 저항 도착 알림에 5분봉 8시간 차트를 붙여요. 도착한 자리는 굵게, 근처 다른 자리는 흐리게.\n"
+                                             "<i>/매물대 차트 끄기 · /매물대 차트 켜기</i>")
+        return
     if a.startswith("알림"):
         w = a[2:].strip()
         if w in ("끄기", "꺼", "off", "켜기", "켜", "on"):
@@ -529,10 +538,110 @@ def _what(kind: str, b, lo: float, hi: float, g: str) -> str:
     return f"1시간 120이평 {_p(lo, g)}"
 
 
-def _notify(title: str, body: str, kind: str = "zone") -> None:
+# ── 알림 차트 (📍 지지 · 저항 도착 메시지에 붙임) ──
+CHART_BARS = 96              # 5분봉 96개 = 8시간
+
+
+def _short(kind: str, b) -> str:
+    """차트 옆 글자 - 짧게"""
+    if kind == "level":
+        return str(b)
+    return {"box": "박스", "range_top": "횡보 위끝", "range_bot": "횡보 아래끝", "am": "AM", "am_news": "AM 뉴스꼬리",
+            "bob": "BOB", "bob_news_hi": "BOB 뉴스 고점", "bob_news_lo": "BOB 뉴스 저점", "ma": "1시간 120이평"}.get(kind, kind)
+
+
+def chart_png(group: str, cs: list[dict], hit: tuple, others: list[tuple], side: str, price: float, atr: float) -> bytes | None:
+    """5분봉 + 도착한 자리(굵게) + 화면 안의 다른 자리(흐리게) + 지금 가격 - 글자 크게 (순수 계산 · 실패하면 None)
+    hit / others = (key, lo, hi, kind, 정보) - _alert_levels 와 같은 모양"""
+    try:
+        import io
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.patches import Rectangle
+        from services.journal import _font
+        _font()
+        w = [b for b in cs if b.get("o") and b.get("c")][-CHART_BARS:]
+        if len(w) < 10:
+            return None
+        _, lo, hi, kind, b = hit
+        col = "#F23645" if side == "저항" else "#26A69A"
+        y0 = min(min(x["l"] for x in w), lo)
+        y1 = max(max(x["h"] for x in w), hi)
+        pad = (y1 - y0) * 0.08 + atr * 0.3
+        y0, y1 = y0 - pad, y1 + pad
+        fig, ax = plt.subplots(figsize=(10, 6.2), dpi=110)
+        fig.patch.set_facecolor("#131722")
+        ax.set_facecolor("#131722")
+        n = len(w)
+        gap = (y1 - y0) * 0.045                                # 글자끼리 이만큼 떨어져야 씀 (겹치면 선만)
+        used = [hi if side == "저항" else lo, price]
+        for _k, olo, ohi, okind, ob in others:                 # 다른 자리 - 화면 안에 있는 것만 흐리게
+            if not (y0 <= olo <= y1 or y0 <= ohi <= y1) or (olo, ohi) == (lo, hi):
+                continue
+            if ohi > olo:
+                ax.add_patch(Rectangle((-1, olo), n + 2, ohi - olo, fc="#9E9E9E", alpha=0.10, lw=0, zorder=1))
+            else:
+                ax.axhline(olo, color="#9E9E9E", linewidth=1.2, linestyle="--", alpha=0.7, zorder=1)
+            if lo - gap <= ohi <= hi + gap or any(abs(ohi - u) < gap for u in used):
+                continue
+            used.append(ohi)
+            ax.text(n * 0.45, ohi, f"{_short(okind, ob)} {_p(ohi, group)}", color="#C8CBD2", fontsize=14, va="bottom", zorder=2)
+        if hi - lo > atr * 0.02:                               # 도착한 자리 - 굵게
+            ax.add_patch(Rectangle((-1, lo), n + 2, hi - lo, fc=col, alpha=0.25, lw=0, zorder=1))
+            ax.axhline(lo, color=col, linewidth=1.5, zorder=2)
+            ax.axhline(hi, color=col, linewidth=1.5, zorder=2)
+            txt = f" {_short(kind, b)} {_p(lo, group)}~{_p(hi, group)}"
+        else:
+            ax.axhline(lo, color=col, linewidth=2.5, zorder=2)
+            txt = f" {_short(kind, b)} {_p(lo, group)}"
+        ax.text(0.2, hi if side == "저항" else lo, txt, color=col, fontsize=17, fontweight="bold",
+                va="bottom" if side == "저항" else "top", zorder=6)
+        for k, x in enumerate(w):
+            up = x["c"] >= x["o"]
+            c = "#26A69A" if up else "#F23645"
+            ax.vlines(k, x["l"], x["h"], color=c, linewidth=1.1, zorder=3)
+            ax.add_patch(Rectangle((k - 0.35, min(x["o"], x["c"])), 0.7, max(abs(x["c"] - x["o"]), atr * 0.01),
+                                   fc=c, ec=c, lw=0.4, zorder=4))
+        ax.axhline(price, color="#FFFFFF", linewidth=0.9, linestyle=":", alpha=0.8, zorder=5)
+        ax.text(n + 1.6, price, f"지금 {_p(price, group)} ", color="#FFFFFF", fontsize=15, ha="right", va="bottom",
+                fontweight="bold", zorder=6)
+        ax.set_ylim(y0, y1)
+        ax.set_xlim(-1, n + 2)
+        step = max(1, n // 6)
+        ax.set_xticks(range(0, n, step))
+        ax.set_xticklabels([datetime.fromtimestamp(w[k]["t"], KST).strftime("%H:%M") for k in range(0, n, step)],
+                           color="#B2B5BE", fontsize=13)
+        ax.yaxis.tick_right()
+        ax.tick_params(axis="y", colors="#B2B5BE", labelsize=14)
+        for sp in ax.spines.values():
+            sp.set_color("#2A2E39")
+        ax.grid(color="#2A2E39", linewidth=0.6)
+        label = "".join(ch for ch in _label(group) if not (0x2600 <= ord(ch) < 0x2800 or ord(ch) >= 0x1F000 or ord(ch) == 0xFE0F)).strip()
+        ax.set_title(f"{label} {side} 도착 · 5분봉", color="#E6E8EE", fontsize=20, fontweight="bold", loc="left")
+        fig.tight_layout()
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
+        plt.close(fig)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[zones] 차트 그림 실패: {e}")
+        return None
+
+
+async def _chart(aid: int, group: str, now: datetime, hit: tuple, others: list, side: str, price: float, atr: float) -> bytes | None:
+    from services import grid
+    try:
+        cs = await asyncio.wait_for(grid._candles(aid, group, "mt5", "5m", now - timedelta(hours=10), now), 20)
+    except Exception:
+        return None
+    return await asyncio.to_thread(chart_png, group, cs, hit, others, side, price, atr)
+
+
+def _notify(title: str, body: str, kind: str = "zone", photo: bytes | None = None) -> None:
     try:
         from services.fcm_service import get_fcm_service
-        get_fcm_service().send(title, body, json.dumps({"type": kind}))
+        get_fcm_service().send(title, body, json.dumps({"type": kind}), photo=photo)
     except Exception as e:
         print(f"[zones] 알림 실패: {e}")
 
@@ -626,9 +735,12 @@ async def check_once(now: datetime | None = None) -> None:
                 hint = (f"{flow} 흐름 속 {side}{'예요' if side == '지지' else '이에요'}. 여기서 {'사는' if side == '지지' else '파는'} 건 역방향이에요. "
                         f"{'아래로 뚫리는지' if side == '지지' else '위로 뚫리는지'} 보세요.")
             if st["alert"]:
+                png = None
+                if st.get("chart", True):                          # 5분봉 차트 그림 같이 (/매물대 차트 끄기)
+                    png = await _chart(aid, g, now, (key, lo, hi, kind, b), levels, side, price, atr)
                 _notify(f"📍 {_label(g)} {side} 도착",
                         f"{what} · 지금 {_p(price, g)}\n1시간 120이평 {'↗ 상승' if r['trend'] == 'up' else '↘ 하락' if r['trend'] == 'down' else '-'} · "
-                        f"1시간 ATR {atr:,.1f}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.")
+                        f"1시간 ATR {atr:,.1f}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.", photo=png)
             if st.get("tp_alert", True):
                 # 이익 중인 포지션이 그 이익 방향의 매물대에 닿음 → 익절 자리 (본절까지 다 돌려주지 않게)
                 try:

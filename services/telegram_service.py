@@ -13,6 +13,7 @@
 import os
 import threading
 
+import json
 import requests
 
 from services.settings_service import telegram_cfg
@@ -33,15 +34,18 @@ class TelegramService:
     def enabled(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    def send(self, title: str, body: str, buttons: list | None = None, kind: str | None = None) -> None:
+    def send(self, title: str, body: str, buttons: list | None = None, kind: str | None = None,
+             photo: bytes | None = None) -> None:
         """비동기(백그라운드 스레드)로 전송. 텔레그램이 느리거나 실패해도 호출한 쪽을 막지 않는다.
         buttons: 메시지 아래 버튼 [[{"text": .., "callback_data": ..}, ...], ...] (누르면 services/telegram_live.py 가 처리)
-        kind: 어떤 알림인지 - 중요도(🔴 긴급 · 🟠 중요 · ⚪ 보통 · 🔕 조용)에 따라 꾸밈 (services/alert_level.py)"""
+        kind: 어떤 알림인지 - 중요도(🔴 긴급 · 🟠 중요 · ⚪ 보통 · 🔕 조용)에 따라 꾸밈 (services/alert_level.py)
+        photo: PNG 바이트 - 있으면 사진 + 설명으로 (설명이 길거나 실패하면 글로만)"""
         if not self.enabled:
             return
-        threading.Thread(target=self._send_sync, args=(title, body, buttons, kind), daemon=True).start()
+        threading.Thread(target=self._send_sync, args=(title, body, buttons, kind, photo), daemon=True).start()
 
-    def _send_sync(self, title: str, body: str, buttons: list | None = None, kind: str | None = None) -> None:
+    def _send_sync(self, title: str, body: str, buttons: list | None = None, kind: str | None = None,
+                   photo: bytes | None = None) -> None:
         level, quiet, chats = "normal", False, [None]
         try:
             from services import alert_level
@@ -58,9 +62,42 @@ class TelegramService:
         except Exception as e:
             print(f"[telegram] 중요도 적용 실패 (그냥 보냄): {e}")
         for cid in chats:
+            if photo:
+                ok, msg = self.send_photo_now(title, body, photo, buttons, chat_id=cid, quiet=quiet)
+                if ok:
+                    continue
+                print(f"[telegram] 사진 실패 - 글로 보냄: {msg}")
             ok, msg = self.send_now(title, body, buttons, chat_id=cid, quiet=quiet)
             if not ok:
                 print(f"[telegram] {msg}")
+
+    def send_photo_now(self, title: str, body: str, photo: bytes, buttons: list | None = None,
+                       chat_id: str | None = None, quiet: bool = False) -> tuple[bool, str]:
+        """사진 + 설명 (설명은 텔레그램 한도 1024자 - 넘으면 실패로 돌려 글로 보내게)"""
+        cfg = telegram_cfg()
+        if not (cfg["bot_token"] and cfg["chat_id"]):
+            return False, "봇 토큰과 chat id를 모두 입력해야 합니다."
+        cid = chat_id or cfg["chat_id"]
+        text = f"{title}\n{body}" if title else body
+        if len(text) > 1000:
+            return False, "설명이 길어요"
+        data = {"chat_id": cid, "caption": text, **({"disable_notification": "true"} if quiet else {})}
+        if buttons:
+            data["reply_markup"] = json.dumps({"inline_keyboard": buttons})
+        try:
+            res = requests.post(f"https://api.telegram.org/bot{cfg['bot_token']}/sendPhoto", data=data,
+                                files={"photo": ("chart.png", photo, "image/png")}, timeout=30)
+        except Exception as e:
+            return False, f"전송 오류: {str(e).replace(cfg['bot_token'], '***')}"
+        if res.status_code == 200:
+            try:
+                from services.telegram_live import note_message
+                if str(cid) == str(cfg["chat_id"]):
+                    note_message(cfg["chat_id"], res.json()["result"]["message_id"])
+            except Exception:
+                pass
+            return True, "전송 성공"
+        return False, f"사진 전송 실패 {res.status_code}: {res.text[:200]}"
 
     def send_now(self, title: str, body: str, buttons: list | None = None, chat_id: str | None = None,
                  quiet: bool = False) -> tuple[bool, str]:
