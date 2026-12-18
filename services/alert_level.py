@@ -42,6 +42,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("nosl_result", "손절 없는 포지션 청산 · 버팀 · 취소", "high", "체결"),
     ("auto_sl", "자동 손절 걸었음 · 못 걸었음", "high", "체결"),
     ("trail_sl", "이익 중 자동 스탑 (본절 이동 · SL 따라감)", "high", "체결"),
+    ("profit_lock", "오늘 목표 이익 달성 - 새 진입 잠금", "high", "손실 한도"),
     ("no_avg", "물타기 차단 (손실 중 추가 진입 청산)", "high", "체결"),
     ("guide:margin_use", "증거금 경고 (10 · 20 · 30%)", "high", "증거금"),
     ("daily_loss_warn", "일일 손실 경고", "high", "손실 한도"),

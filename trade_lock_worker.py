@@ -289,6 +289,7 @@ async def _loss_limit_loop(mt5, account_row):
     flows, flows_at, saved_at = 0.0, 0.0, 0.0
     close_tries = 0
     over_since: dict[int, float] = {}
+    profit_since = 0.0                    # 목표 이익 이상이 된 시각 (10초 계속되면 잠금)
     while True:
         try:
             now = datetime.now(KST)
@@ -339,6 +340,39 @@ async def _loss_limit_loop(mt5, account_row):
             level = max([min(raw, 1)] + [lv for lv, t0 in over_since.items() if t - t0 >= LOSS_CONFIRM_SEC])
             limits = " · ".join(f"{label} {c[k]}%" for k, label in (("warn", "경고"), ("block", "차단"), ("close", "청산")) if c[k])
             until = LL.next_day_start(now)
+
+            # 오늘 목표 이익 잠금 (services/profit_lock.py) - 이익이 목표 R(시작 평가금의 %) 이상으로 10초 계속되면 다음 거래일까지 잠금 - 실패해도 손실 한도 확인은 계속
+            try:
+                from services import profit_lock as PL
+                pc = PL.cfg()
+                if pc["enabled"] and not st.get("profit_locked") and -pct >= pc["target_r"]:
+                    profit_since = profit_since or t
+                    if t - profit_since >= LOSS_CONFIRM_SEC:
+                        st["profit_locked"] = True
+                        LL.write_state(aid, st)
+                        LL.log_event(aid, "profit_lock", st)
+                        saved_at = _time.time()
+                        async with AsyncSessionLocal() as db:
+                            await lock_svc.set_loss_limit_lock(db, aid, until)
+                        pend_txt = ""
+                        try:
+                            nc, nf = await asyncio.to_thread(_cancel_pending_sync, mt5)
+                            if nc or nf:
+                                pend_txt = f"\n대기 주문 {nc}개 취소" + (f" · 취소 실패 {len(nf)}개" if nf else "")
+                        except Exception as e:
+                            pend_txt = f"\n⚠️ 대기 주문 취소 오류: {e}"
+                        npos = len(await asyncio.to_thread(lambda: mt5.positions_get() or []))
+                        print(f"[profit_lock] {number} 목표 +{pc['target_r']:g}R 도달 ({-pct:+.1f}R) - {until:%m/%d %H:%M} 까지 잠금")
+                        _fcm.send("🎯 오늘 목표 이익 달성 - 새 진입 잠금",
+                                  f"계좌 {number}: 오늘 {-pct:+.1f}R (목표 +{pc['target_r']:g}R · 기준 {base:,.2f} → 지금 {info.equity:,.2f})\n"
+                                  f"{until.strftime('%m/%d %H:%M')}까지 새로 들어가는 포지션은 바로 청산됩니다. (문구로 풀 수 없음)"
+                                  + (f"\n들고 있는 포지션 {npos}개는 그대로예요 - 이익을 지키려면 SL 을 본절 위로 (/트레일)" if npos else "")
+                                  + pend_txt + "\n\n잘한 날은 여기서 멈추는 게 이기는 거예요 👏",
+                                  '{"type":"profit_lock","account_number":"%s"}' % number)
+                else:
+                    profit_since = 0.0
+            except Exception as e:
+                print(f"[profit_lock] account={aid} 오류: {e}")
 
             if level > prev:
                 st["stage"] = level

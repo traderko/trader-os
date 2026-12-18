@@ -169,7 +169,7 @@ def locked_by_limit(account_id: int, manual_until: datetime | None) -> bool:
         return False
     st = read_state(account_id)
     now = datetime.now(KST)
-    if st.get("day") != trading_day(now) or st.get("stage", 0) < 2:
+    if st.get("day") != trading_day(now) or (st.get("stage", 0) < 2 and not st.get("profit_locked")):   # 손실 차단 이상 · 목표 이익 잠금
         return False
     until = manual_until if manual_until.tzinfo else manual_until.replace(tzinfo=KST)
     return abs((until - next_day_start(now)).total_seconds()) < 120
