@@ -212,6 +212,11 @@ async def send_html(live, client, kind: str | None, text: str, markup: dict | No
         return {"ok": True, "off": True}
     rows = list((markup or {}).get("inline_keyboard") or [])
     targets = [t["chat_id"]]
+    try:                                            # 알림마다 정한 방 (services/rooms.py · /알림방)
+        from services import rooms
+        targets = [rooms.chat_for_kind(kind) or t["chat_id"]]
+    except Exception:
+        pass
     if lv == "urgent":
         aid = register(text, "HTML", rows)
         rows = [[ack_button(aid)]] + rows

@@ -1220,16 +1220,55 @@ async def read_log(name: str, lines: int = 300):
 # ── 알림 중요도 (services/alert_level.py) - 관리 화면 텔레그램 탭 '알림 중요도' ──
 @router.get("/api/alerts")
 async def read_alerts():
-    from services import alert_level as al
+    from services import alert_level as al, rooms
     c = al.cfg()
+    rt = rooms.routes()
     return {"levels": list(al.LEVELS), "level_kr": al.LEVEL_KR,
-            "categories": [{"kind": k, "label": lb, "group": g, "default": al._DEFAULT_LEVEL.get(k, d), "level": c["levels"][k]} for k, lb, d, g in al.CATEGORIES],
+            "categories": [{"kind": k, "label": lb, "group": g, "default": al._DEFAULT_LEVEL.get(k, d), "level": c["levels"][k],
+                            "room_default": rooms.default_room(k), "room": rt.get(k, "")} for k, lb, d, g in al.CATEGORIES],
+            "rooms": [{"key": k, "label": lb, "chat": rooms.chat(k), "desc": rooms.DESC.get(k, "")} for k, lb in rooms.NAMES.items()],
+            "rooms_extra": rooms.extras(), "rooms_extra_max": rooms.EXTRA_MAX,
             "urgent_chat_id": c["urgent_chat_id"], "repeat_min": c["repeat_min"], "repeat_max": c["repeat_max"]}
 
 
 @router.put("/api/alerts")
 async def write_alerts(body: dict):
-    from services import alert_level as al
+    from services import alert_level as al, rooms
+    if isinstance(body.get("rooms"), dict):                   # 정해진 방 chat id (services/rooms.py)
+        for k, v in body["rooms"].items():
+            v = str(v or "").strip()
+            if k not in rooms.NAMES:
+                continue
+            if not rooms.valid_chat(v):
+                raise HTTPException(400, f"{rooms.NAMES[k]} chat id 모양이 아닙니다 (그룹이면 -100 으로 시작하는 숫자)")
+            if v != rooms.chat(k):
+                rooms.set_chat(k, v)
+    if isinstance(body.get("rooms_extra"), list):             # 내가 만든 방
+        xs, used = [], set()
+        for x in body["rooms_extra"][:rooms.EXTRA_MAX]:
+            if not isinstance(x, dict):
+                continue
+            name, v = str(x.get("name") or "").strip()[:20], str(x.get("chat") or "").strip()
+            if not name:
+                continue
+            if not rooms.valid_chat(v):
+                raise HTTPException(400, f"'{name}' chat id 모양이 아닙니다 (그룹이면 -100 으로 시작하는 숫자)")
+            key = str(x.get("key") or "")
+            if not key.startswith("x") or key in used:
+                n = 1
+                while f"x{n}" in used or any(str(y.get("key")) == f"x{n}" for y in body["rooms_extra"] if isinstance(y, dict)):
+                    n += 1
+                key = f"x{n}"
+            used.add(key)
+            xs.append({"key": key, "name": name, "chat": v})
+        gone = {x["key"] for x in rooms.extras()} - used
+        rooms.save_extras(xs)
+        if gone:
+            rooms.save_routes({k: None for k, v in rooms.routes().items() if v in gone})
+    if isinstance(body.get("routes"), dict):                  # 알림마다 보낼 방 {종류: 방 key | 'main' | ''(기본)}
+        cats = {k for k, *_ in al.CATEGORIES}
+        rooms.save_routes({k: (None if (v in ("", None) or v == rooms.default_room(k)) else v)
+                           for k, v in body["routes"].items() if k in cats})
     patch = {}
     if isinstance(body.get("levels"), dict):
         patch["levels"] = body["levels"]

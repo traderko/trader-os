@@ -586,8 +586,8 @@
       <div class="actions"><button class="btn primary" id="grSave">저장</button></div>
     </div>
     <div class="panel" id="alPanel">
-      <h2>알림 중요도</h2>
-      <p class="hint">알림마다 얼마나 눈에 띄게 보낼지 정합니다. 텔레그램 <code>/중요도</code> 에서도 바꿀 수 있습니다.<br>
+      <h2>알림 중요도 · 보낼 방</h2>
+      <p class="hint">알림마다 얼마나 눈에 띄게 보낼지, 어느 텔레그램 방으로 보낼지 정합니다. 텔레그램 <code>/중요도</code> · <code>/알림방</code> 에서도 바꿀 수 있습니다.<br>
         🔴 <b>긴급</b> — 맨 위 큰 머리말 + [✅ 확인] 버튼, 누를 때까지 아래 간격마다 다시 보냄 ·
         🟠 <b>중요</b> — 머리말 · ⚪ <b>보통</b> — 그대로 · 🔕 <b>조용</b> — 알림음 없이</p>
       <div class="row"><label class="name">긴급 전용 대화방 chat id<small>그룹을 만들어 봇을 넣고 그 그룹에서 /id → 폰에서 이 그룹만 알림음을 크게</small></label>
@@ -595,6 +595,12 @@
       <div class="row"><label class="name">긴급 다시 알림</label>
         <input type="number" id="alMin" min="1" max="60" style="width:70px"><span class="unit">분마다 · 최대</span>
         <input type="number" id="alMax" min="0" max="20" style="width:70px"><span class="unit">번 (0 = 다시 안 보냄)</span></div>
+      <h3 style="margin:16px 0 4px;font-size:15px">알림 전용 대화방 chat id</h3>
+      <p class="hint">텔레그램에서 그룹을 만들어 이 봇을 넣고, 그 그룹에서 <code>/id</code> 로 받은 숫자(보통 -100…)를 넣습니다. 비우면 그 방은 안 씀(메인으로).
+        아래 알림 목록에서 알림마다 방을 고를 수 있습니다. 방에 chat id 가 없으면 메인으로 갑니다. 🔴 긴급 알림은 메인 + 긴급방 그대로입니다.</p>
+      <div id="rmList"></div>
+      <div class="actions" style="justify-content:flex-start"><button class="btn" id="rmAdd">＋ 내 방 추가</button></div>
+      <h3 style="margin:16px 0 4px;font-size:15px">알림마다 중요도 · 보낼 방</h3>
       <div id="alList" style="margin-top:10px"></div>
       <div class="actions">
         <button class="btn" id="alTest">🔴 긴급 시험 보내기</button>
@@ -1238,25 +1244,78 @@ $('sessAdd').onclick = () => {
 
 // ── 알림 중요도 (/api/alerts) ──
 let alData = null;
+function rmAll() {   /* [{key, label, chat}] - 정해진 방 + 내 방 (지금 칸에 적힌 값) */
+  const d = alData; if (!d) return [];
+  return d.rooms.map((r) => ({ key: r.key, label: r.label, chat: r.chat || '' }))
+    .concat(d.rooms_extra.map((x) => ({ key: x.key, label: '🗂 ' + (x.name || '(이름 없음)'), chat: x.chat || '' })));
+}
+function rmLabel(key) { if (!key || key === 'main') return '💬 메인'; const r = rmAll().find((x) => x.key === key); return r ? r.label : key; }
+function renderRooms() {
+  const d = alData; if (!d) return;
+  $('rmList').innerHTML = d.rooms.map((r) => `<div class="row"><label class="name">${esc(r.label)}<small>${esc(r.desc)}</small></label>
+      <input class="wide" data-room="${esc(r.key)}" value="${esc(r.chat || '')}" placeholder="비우면 안 씀 (-100…)" autocomplete="off"></div>`).join('') +
+    d.rooms_extra.map((x, i) => `<div class="row"><label class="name">🗂 <input data-xname="${i}" value="${esc(x.name)}" placeholder="방 이름" maxlength="20" style="width:130px">
+      <small>내가 만든 방 · <a href="#" data-xdel="${i}">지우기</a></small></label>
+      <input class="wide" data-xchat="${i}" value="${esc(x.chat || '')}" placeholder="-100…" autocomplete="off"></div>`).join('');
+  $('rmAdd').disabled = d.rooms_extra.length >= d.rooms_extra_max;
+}
+function readRooms() {   /* 칸에 적힌 값을 alData 에 (다시 그려도 안 날아가게) */
+  const d = alData; if (!d) return;
+  document.querySelectorAll('#rmList [data-room]').forEach((el) => { const r = d.rooms.find((x) => x.key === el.dataset.room); if (r) r.chat = el.value.trim(); });
+  document.querySelectorAll('#rmList [data-xname]').forEach((el) => { d.rooms_extra[Number(el.dataset.xname)].name = el.value.trim(); });
+  document.querySelectorAll('#rmList [data-xchat]').forEach((el) => { d.rooms_extra[Number(el.dataset.xchat)].chat = el.value.trim(); });
+  document.querySelectorAll('#alList select[data-room-of]').forEach((el) => { const c = d.categories.find((x) => x.kind === el.dataset.roomOf); if (c) c.room = el.value; });
+  document.querySelectorAll('#alList select[data-kind]').forEach((el) => { const c = d.categories.find((x) => x.kind === el.dataset.kind); if (c) c.level = el.value; });
+}
+function roomSelect(c) {
+  const opt = (v, t, chatless) => `<option value="${esc(v)}"${(c.room || '') === v ? ' selected' : ''}>${esc(t)}${chatless ? ' (chat id 없음 → 메인)' : ''}</option>`;
+  const def = c.room_default || 'main', defRoom = rmAll().find((x) => x.key === def);
+  return `<select data-room-of="${esc(c.kind)}" style="max-width:220px">` + opt('', '기본 · ' + rmLabel(def), def !== 'main' && !(defRoom && defRoom.chat)) + opt('main', '💬 메인', false) +
+    rmAll().map((r) => opt(r.key, r.label, !r.chat)).join('') + '</select>';
+}
 function renderAlerts() {
   const d = alData; if (!d) return;
   $('alChat').value = d.urgent_chat_id || ''; $('alMin').value = d.repeat_min; $('alMax').value = d.repeat_max;
-  const groups = [...new Set(d.categories.map((c) => c.group))];
-  $('alList').innerHTML = groups.map((g) => `<div style="margin:10px 0 4px;font-weight:600;font-size:13px">${esc(g)}</div>` +
-    d.categories.filter((c) => c.group === g).map((c) => `<div class="row" style="margin:4px 0"><label class="name" style="font-weight:400">${esc(c.label)}
-      ${c.level !== c.default ? `<small>기본 ${esc(d.level_kr[c.default])}</small>` : ''}</label>
-      <select data-kind="${esc(c.kind)}">${d.levels.map((l) => `<option value="${l}"${l === c.level ? ' selected' : ''}>${esc(d.level_kr[l])}</option>`).join('')}</select></div>`).join('')).join('');
+  renderRooms(); renderAlertList();
 }
+function renderAlertList() {   /* 알림 목록만 (방 칸을 다시 그리면 쓰던 칸의 커서가 날아가서 따로) */
+  const d = alData; if (!d) return;
+  const groups = [...new Set(d.categories.map((c) => c.group))];
+  $('alList').innerHTML = groups.map((g) => `<div style="margin:10px 0 4px;font-weight:600;font-size:14px">${esc(g)}</div>` +
+    d.categories.filter((c) => c.group === g).map((c) => `<div class="row" style="margin:4px 0;flex-wrap:wrap;gap:6px"><label class="name" style="font-weight:400">${esc(c.label)}
+      ${c.level !== c.default ? `<small>기본 ${esc(d.level_kr[c.default])}</small>` : ''}</label>
+      <select data-kind="${esc(c.kind)}">${d.levels.map((l) => `<option value="${l}"${l === c.level ? ' selected' : ''}>${esc(d.level_kr[l])}</option>`).join('')}</select>
+      ${roomSelect(c)}</div>`).join('')).join('');
+}
+$('rmList').addEventListener('change', () => { readRooms(); renderAlertList(); });
+$('rmList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-xdel]'); if (!b) return; e.preventDefault(); readRooms();
+  const x = alData.rooms_extra[Number(b.dataset.xdel)];
+  if (!confirm(`'${x.name || '이름 없음'}' 방을 지울까요? 이 방으로 보내던 알림은 기본 방으로 돌아갑니다. 저장을 눌러야 반영됩니다.`)) return;
+  alData.rooms_extra.splice(Number(b.dataset.xdel), 1);
+  alData.categories.forEach((c) => { if (c.room === x.key) c.room = ''; });
+  renderAlerts();
+});
+$('rmAdd').onclick = () => {
+  if (!alData) return; readRooms();
+  let n = 1; while (alData.rooms_extra.some((x) => x.key === 'x' + n)) n++;
+  alData.rooms_extra.push({ key: 'x' + n, name: '내 방 ' + n, chat: '' }); renderAlerts();
+  toast('방 이름과 chat id 를 넣고 저장을 누르세요');
+};
 async function loadAlerts() { try { alData = await api('alerts'); renderAlerts(); } catch (e) { $('alList').textContent = '불러오지 못했습니다: ' + e.message; } }
 $('alSave').onclick = async () => {
-  const levels = {}; document.querySelectorAll('#alList select[data-kind]').forEach((s) => levels[s.dataset.kind] = s.value);
+  readRooms();
+  const levels = {}, routes = {}, rooms = {};
+  alData.categories.forEach((c) => { levels[c.kind] = c.level; routes[c.kind] = c.room || ''; });
+  alData.rooms.forEach((r) => { rooms[r.key] = r.chat || ''; });
+  const extra = alData.rooms_extra.filter((x) => x.name);
   try {
-    alData = await api('alerts', { method: 'PUT', body: JSON.stringify({ levels, urgent_chat_id: $('alChat').value.trim(),
+    alData = await api('alerts', { method: 'PUT', body: JSON.stringify({ levels, routes, rooms, rooms_extra: extra, urgent_chat_id: $('alChat').value.trim(),
       repeat_min: parseInt($('alMin').value, 10), repeat_max: parseInt($('alMax').value, 10) }) });
-    renderAlerts(); toast('알림 중요도를 저장했습니다');
+    renderAlerts(); toast('알림 중요도 · 보낼 방을 저장했습니다');
   } catch (e) { toast(e.message, true); }
 };
-$('alReset').onclick = () => { if (!alData) return; alData.categories.forEach((c) => c.level = c.default); renderAlerts(); toast('기본값으로 채웠습니다 - 저장해야 적용됩니다'); };
+$('alReset').onclick = () => { if (!alData) return; readRooms(); alData.categories.forEach((c) => { c.level = c.default; c.room = ''; }); renderAlerts(); toast('기본값으로 채웠습니다 - 저장해야 적용됩니다'); };
 $('alTest').onclick = async () => { try { await api('alerts/test', { method: 'POST', body: JSON.stringify({ level: 'urgent' }) }); toast('텔레그램으로 긴급 시험을 보냈습니다'); } catch (e) { toast(e.message, true); } };
 
 async function loadSettings() {
