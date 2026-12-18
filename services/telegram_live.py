@@ -1526,6 +1526,10 @@ class TelegramLive:
                     elif mine and (text.startswith("/노트") or text.startswith("/notes")):
                         from services import notes                # 📘 나의 노트 (data/notes.md)
                         await notes.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/시나리오") or text.startswith("/scenario")):
+                        from services import scenario             # 🧭 오늘 시나리오 (주봉 ~ 1시간봉 · 매물대)
+                        asyncio.get_running_loop().create_task(
+                            scenario.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
                     elif mine and (text.startswith("/수렴") or text.startswith("/squeeze")):
                         from services import bb_squeeze           # 4·8시간봉 볼린저 수렴 뒤 원래 추세 검증
                         asyncio.get_running_loop().create_task(
@@ -2086,6 +2090,7 @@ class TelegramLive:
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 추가 내용)"},
+                            {"command": "scenario", "description": "🧭 오늘 시나리오 - 주봉~1시간봉 우위 · 가까운 매물대 (/시나리오 끄기 · 시간 08:30)"},
                             {"command": "squeeze", "description": "4·8시간봉 볼린저 수렴 뒤 원래 추세로 갔나 검증 (/수렴 730)"},
                             {"command": "losscause", "description": "손절 원인 - 기본더블비 반대 · 120이평 반대 · 돌파봉 무시 · 고저 깬 뒤 역매매 (/손절원인 30)"},
                             {"command": "target", "description": "오늘 목표 이익 잠금 - +3R 이면 다음 거래일까지 새 진입 막기 (/목표 켜기 · /목표 3)"},

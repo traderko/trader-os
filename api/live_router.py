@@ -307,6 +307,19 @@ async def check(account_number: int, group: str, tf: str = "5m", db: AsyncSessio
         raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
 
 
+@router.get("/{account_number}/scenario")
+async def scenario(account_number: int, group: str, fresh: bool = False, db: AsyncSession = Depends(get_db)):
+    """실시간 차트 아래 🧭 오늘 시나리오 (services/scenario.py) - 주봉 ~ 1시간봉 + 가까운 매물대 · 5분 동안 같은 결과"""
+    from services import scenario as S
+    acc = await _acc(db, account_number)
+    try:
+        return await S.build(acc.id, group, fresh=fresh)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
+
+
 @router.get("/{account_number}/edge")
 async def edge(account_number: int, group: str, tf: str = "1h", db: AsyncSession = Depends(get_db)):
     """실시간 차트 위 더캔이지추격깨 우위표 - 차트 봉 간격으로, 방금 마감한 봉 기준 7칸 + 최근 8봉 (services/edge_table.py)

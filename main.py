@@ -478,6 +478,9 @@ async def lifespan(app: FastAPI):
     # 14) 아침 날씨 · 컨디션 체크 (services/weather_brief.py - 일교차 · 갑자기 추워짐 경고)
     from services import weather_brief
     weather_task = asyncio.create_task(weather_brief.loop())
+    # 14-1) 아침 시나리오 카드 (services/scenario.py - 주봉 ~ 1시간봉 · 가까운 매물대, 평일 08:30)
+    from services import scenario as _scenario
+    scenario_task = asyncio.create_task(_scenario.loop())
     # 15) 매물대 도착 알림 (services/zones.py)
     from services import zones
     zones_task = asyncio.create_task(zones.loop())
@@ -510,6 +513,7 @@ async def lifespan(app: FastAPI):
     double_task.cancel()
     syminfo_task.cancel()
     weather_task.cancel()
+    scenario_task.cancel()
     zones_task.cancel()
     backup_task.cancel()
     fx_task.cancel()

@@ -79,6 +79,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("event", "지표 발표 예정", "normal", "시장"),
     ("grid", "구간매매 시작 · 추가 리밋", "normal", "체결"),
     ("ktr_brief", "장 시작 KTR 브리핑", "quiet", "시장"),
+    ("scenario", "아침 시나리오 카드 (주봉 ~ 1시간봉 · 매물대)", "normal", "시장"),
     ("regime", "장 성격 (신호 · 1시간 뒤 브리핑)", "normal", "시장"),
     ("forecast", "오늘 장 예측 (일봉 · 주봉, 아침 한 번)", "quiet", "시장"),
     ("edge_table", "더캔이지추격깨 우위표 (1시간 · 2시간봉 마감마다)", "normal", "시장"),

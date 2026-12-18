@@ -220,6 +220,10 @@
   .ckbox td.ckv.b { background: rgba(38,166,154,.22); color: #26A69A; } .ckbox td.ckv.s { background: rgba(242,54,69,.18); color: #F23645; }
   .ckbox td.ckv.ov { outline: 2px dashed #FFB74D; outline-offset: -3px; }
   .ckbox td.ckt { color: var(--muted, #8A8F9C); font-size: .85em; }
+  .scbox .schead { margin: 0 0 6px; font-size: 1.05em; } .scbox .schead b { padding: 4px 10px; border-radius: 8px; display: inline-block; }
+  .scbox .schead b.b { background: rgba(38,166,154,.22); color: #26A69A; } .scbox .schead b.s { background: rgba(242,54,69,.18); color: #F23645; }
+  .scbox .schead b.p { background: #2A2E39; color: #E6E8EE; }
+  .scbox .scz { margin: 8px 0 4px; line-height: 1.6; } .scbox .scplan { margin: 6px 0; padding-left: 1.2em; line-height: 1.6; }
   .ckbox .cksum { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: center; }
   .ckbox .cksum b { padding: 4px 10px; border-radius: 8px; }
   .ckbox .cksum .b { background: rgba(38,166,154,.22); color: #26A69A; } .ckbox .cksum .s { background: rgba(242,54,69,.18); color: #F23645; }
@@ -940,7 +944,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
-    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ha" title="하이킨아시 캔들 - 평균으로 다듬은 봉 (추세 · 들고 가기 보기 쉽게). 봉 모양만 바뀌고 매물대 · 가격선 · 주문 · 현재가는 실제 가격 그대로">하이킨아시</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
+    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ha" title="하이킨아시 캔들 - 평균으로 다듬은 봉 (추세 · 들고 가기 보기 쉽게). 봉 모양만 바뀌고 매물대 · 가격선 · 주문 · 현재가는 실제 가격 그대로">하이킨아시</button><button data-v="sc" title="🧭 오늘 시나리오 - 주봉 · 일봉 · 8시간 · 4시간 · 2시간 · 1시간 우위 + 위 · 아래 가까운 매물대 + 오늘 할 일 (지킬님 시나리오 매매)">시나리오</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvSync" title="차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 어디에 저장할지 - 💾 이 브라우저만 / ☁️ 서버(폰 · PC 같이)">💾 브라우저 저장</button>
@@ -986,6 +990,7 @@
     <div class="lvbadges"><div class="rgbadge" id="rgBadge" hidden title="장 성격 - 누르면 이유 · 과거 통계 · 내 판단"></div>
       <div class="etbadge" id="etBadge" hidden title="더캔이지추격깨 우위표 (이 차트 봉 간격 · 방금 마감한 봉) - 누르면 칸별 설명 · 최근 8봉"></div></div>
     <div class="rgpop" id="rgPop" hidden></div><div class="etpop" id="etPop" hidden></div>
+    <div class="ckbox scbox" id="scBox" hidden></div>
     <div class="ckbox" id="ckBox" hidden></div>
     <div class="lvrisk" id="lvRisk">불러오는 중…</div>
     <div class="risk-head"><h2>이 종목 포지션</h2><button class="btn small ghost" id="lvAll" hidden>전부 청산</button></div>
@@ -5762,6 +5767,7 @@ async function lvTick(first) {
     }
     lvIndicators(); lvPositions(d); lvRiskBar(d.risk); lvYSave();
     if (lv.cs.length !== lv.etN) { lv.etN = lv.cs.length; etLoad(); }     /* 새 봉이 생김 = 앞 봉이 마감 → 우위표 다시 */
+    if (Date.now() - (lv.scT || 0) > 60000 || lv.scSym !== lv.sym) { lv.scT = Date.now(); lv.scSym = lv.sym; scLoad(); }   /* 시나리오: 종목이 바뀔 때 · 1분마다 (서버는 5분 저장) */
     if (Date.now() - (lv.ckT || 0) > 30000 || lv.ckN !== lv.cs.length) { lv.ckT = Date.now(); lv.ckN = lv.cs.length; ckLoad(); }   /* 점검표: 새 봉 · 30초마다 (일봉 색은 실시간) */
     if (lv.loading) lvLoading(false, lv.cs.length ? '' : '봉이 없어요 (이 종목 · 타임프레임 데이터를 MT5 에서 못 받음)');
     const lc = lv.cs[lv.cs.length - 1];
@@ -5812,7 +5818,7 @@ function lvYLoad() {
 }
 // 박스 · 가격선 켜기 · 끄기 (#lvLay) - 기본 다 켬
 const LV_LAY_OF = { box: 'box', range: 'range', am_r: 'am', am_s: 'am', bob_u: 'bob', bob_d: 'bob', ob: 'ob' };
-function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, ck: true, ha: false, ...(store.get('lvLay', {}) || {}) }; }
+function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, sc: true, ck: true, ha: false, ...(store.get('lvLay', {}) || {}) }; }
 /* ── 더캔이지추격깨 우위표 (차트 위) - 새 봉이 마감할 때마다 서버에서 (같은 마감 봉은 서버가 저장해 둔 것) ── */
 const ET_IC = (v) => v > 0 ? '🟢' : v < 0 ? '🔴' : '⚪';
 /* ── 📘 나의 노트 (services/notes.py · data/notes.md) ── */
@@ -5884,6 +5890,41 @@ function lvCandUpd() {
   if (lv.ha.length === n) lv.ha[n - 1] = lvHaNext(lv.ha[n - 2], c); else lv.ha.push(lvHaNext(lv.ha[lv.ha.length - 1], c));
   lv.cand.update(lv.ha[n - 1]);
   if (lv.haPL) lv.haPL.applyOptions({ price: c.close });
+}
+/* ── 🧭 오늘 시나리오 (services/scenario.py) ── */
+async function scLoad() {
+  if (!lv.chart || !lvLayOn().sc) { scDraw(); return; }
+  const key = lv.key;
+  try {
+    const d = await api(`/live/${lvAcc()}/scenario?` + new URLSearchParams({ group: lv.sym }));
+    if (key !== lv.key) return;
+    lv.sc = d; scDraw();
+  } catch (e) { if (key === lv.key) { lv.sc = null; const b = $('scBox'); b.hidden = false; b.innerHTML = '<div class="ckn">시나리오: ' + esc(e.message) + '</div>'; } }
+}
+function scDraw() {
+  const b = $('scBox'), d = lv.sc;
+  if (!d || !lvLayOn().sc || d.group !== lv.sym) { b.hidden = true; return; }
+  const bold = (t) => esc(t).replace(/&lt;b&gt;/g, '<b>').replace(/&lt;\/b&gt;/g, '</b>');
+  const fx = (p) => (p == null ? '' : Number(p).toFixed(lv.dg));
+  const nm = (v) => (v > 0 ? '▲ 매수' : v < 0 ? '▼ 매도' : '—');
+  const v = d.verdict;
+  let h = `<div class="schead"><b class="${v.side > 0 ? 'b' : v.side < 0 ? 's' : 'p'}">🧭 오늘 시나리오 · ${esc(v.txt)}</b> <span class="ckn">점수 ${v.score > 0 ? '+' : ''}${v.score}`
+    + (v.buy.length ? ' · 매수 근거 ' + esc(v.buy.join(', ')) : '') + (v.sell.length ? ' · 매도 근거 ' + esc(v.sell.join(', ')) : '') + '</span></div>';
+  h += '<table><tr><th>봉</th><th>판정</th><th>근거</th></tr>';
+  d.rows.forEach((r) => {
+    h += `<tr><td>${esc(r.label)}</td><td class="ckv ${r.v > 0 ? 'b' : r.v < 0 ? 's' : ''}">${nm(r.v)}</td><td class="ckt" title="${esc(r.txt)}">${esc(r.tags.join(' · ') || '-')}</td></tr>`;
+  });
+  h += '</table>';
+  const n = d.near || {}, zl = [];
+  if (n.inside) zl.push(`지금 안: <b>${esc(n.inside.name)}</b> ${fx(n.inside.lo)}~${fx(n.inside.hi)}`);
+  [['up', '위'], ['down', '아래']].forEach(([k, w]) => {
+    const z = n[k]; if (!z) return;
+    zl.push(`${w}: <b>${esc(z.name)}</b> ${z.lo === z.hi ? fx(z.lo) : fx(z.lo) + '~' + fx(z.hi)} (${Number(z.pt).toFixed(lv.dg > 0 ? 2 : 0)}포인트 · ${Number(z.kan).toFixed(1)}칸)`);
+  });
+  if (zl.length) h += '<div class="scz">📍 ' + zl.join('<br>📍 ') + '</div>';
+  h += '<ul class="scplan">' + d.plan.map((x) => '<li>' + bold(x) + '</li>').join('') + '</ul>';
+  h += '<div class="ckn">마감한 봉 기준 · ⭐ = 강한 자리 · 칸 = 골드 10 · 나스닥 100포인트 · 근거 칸에 손가락을 올리면 자세히 · 텔레그램 /시나리오 (평일 아침 카드)</div>';
+  b.innerHTML = h; b.hidden = false;
 }
 async function ckLoad() {
   if (!lv.chart || !lvLayOn().ck) { ckDraw(); return; }
@@ -6487,6 +6528,7 @@ $('lvLay').onclick = (e) => {
   lvBoxDraw(); lvDrawRedraw();
   if (b.dataset.v === 'edge') { if (on.edge) etLoad(); else etDraw(); }
   if (b.dataset.v === 'ck') { if (on.ck) ckLoad(); else ckDraw(); }
+  if (b.dataset.v === 'sc') { if (on.sc) scLoad(); else scDraw(); }
   if (b.dataset.v === 'ha') lvCandSet();
 };
 lvLayBtns();
