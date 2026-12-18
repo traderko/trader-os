@@ -52,7 +52,7 @@ def _atr(h1: list[dict]) -> float | None:
     return sum(trs) / len(trs) if trs else None
 
 
-def text(price: float, low: float, atr: float, k: float, wd: int, digits: int = 2) -> str | None:
+def text(price: float, low: float, atr: float, k: float, wd: int, digits: int = 2, ktr: float | None = None) -> str | None:
     """경고 문구 (순수 계산 - 테스트용). 조건이 안 맞으면 None"""
     if not atr or atr <= 0:
         return None
@@ -61,7 +61,7 @@ def text(price: float, low: float, atr: float, k: float, wd: int, digits: int = 
         return None
     f = lambda v: f"{v:,.{digits}f}"
     where = (f"주간 저점 {f(low)} 보다 {f(-dist)} 아래" if dist < 0
-             else f"주간 저점 {f(low)} 위 {f(dist)} (1시간 ATR {dist / atr:.1f}배)")
+             else f"주간 저점 {f(low)} 위 {f(dist)} (1시간 ATR {dist / atr:.1f}배" + (f" · KTR {dist / ktr:.1f}배" if ktr else "") + ")")
     return (f"⚠️ {DAY_KR[wd]}요일 주간 저점 근처 숏 - {where}\n"
             "저점 아래로 꼬리를 찍고 되돌려 올라가면 물타기 말고 바로 자르세요. "
             "저점 아래 꼬리 뒤 되돌림에 물리기 쉬운 자리예요 (내 목 · 금 성적은 /통계 요일별).")
@@ -85,4 +85,5 @@ async def entry_note(account_id: int, symbol: str, side: str, price: float, now:
         return None
     low = min(b["l"] for b in week)
     digits = 2 if price < 10000 else 1
-    return text(price, low, _atr(h1), c["k"], wd, digits)
+    from services import ktr_now
+    return text(price, low, _atr(h1), c["k"], wd, digits, ktr_now.get(gi["key"], "1h"))

@@ -386,6 +386,8 @@ def text(r: dict, price: float | None) -> str:
     g = r["group"]
     atr = r["atr"] or 0
     trend = {"up": "상승 ↗", "down": "하락 ↘"}.get(r["trend"], "-")
+    from services import ktr_now
+    kt = ktr_now.get(g, "1h")
 
     def dist(lo: float, hi: float) -> str:
         if price is None or not atr:
@@ -393,10 +395,10 @@ def text(r: dict, price: float | None) -> str:
         if lo - NEAR * atr <= price <= hi + NEAR * atr:
             return "  ← 여기"
         d = (lo - price) if lo > price else (hi - price)
-        return f"  {'+' if d > 0 else ''}{d / atr:.1f} ATR"
+        return f"  {'+' if d > 0 else ''}{d / atr:.1f} ATR" + (f" · {'+' if d > 0 else ''}{d / kt:.1f} KTR" if kt else "")
 
     head = (f"📊 <b>{html.escape(_label(g))} 매물대</b> · 최근 {r['days']}거래일\n"
-            f"지금 {_p(price, g) if price else '-'} · 1시간 120이평 {_p(r['ma'], g) if r['ma'] else '-'} ({trend}) · 1시간 ATR {atr:,.1f}\n")
+            f"지금 {_p(price, g) if price else '-'} · 1시간 120이평 {_p(r['ma'], g) if r['ma'] else '-'} ({trend}) · 1시간 ATR {atr:,.1f}" + (f" · KTR {kt:,.1f}" if kt else "") + "\n")
     # 박스: 지금 가격 위 · 아래로 가까운 것 SHOW_BOXES 개씩
     bx = r["boxes"]
     if price is not None:
@@ -795,7 +797,7 @@ async def check_once(now: datetime | None = None) -> None:
                     png = await _chart(aid, g, now, (key, lo, hi, kind, b), levels, side, price, atr)
                 _notify(f"📍 {_label(g)} {side} 도착",
                         f"{what} · 지금 {_p(price, g)}\n1시간 120이평 {'↗ 상승' if r['trend'] == 'up' else '↘ 하락' if r['trend'] == 'down' else '-'} · "
-                        f"1시간 ATR {atr:,.1f}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.", photo=png)
+                        f"1시간 ATR {atr:,.1f}{_kval(g)}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.", photo=png)
             if st.get("tp_alert", True):
                 # 이익 중인 포지션이 그 이익 방향의 매물대에 닿음 → 익절 자리 (본절까지 다 돌려주지 않게)
                 try:
@@ -844,8 +846,19 @@ def _entry_zones(r: dict) -> list[tuple[str, float, float]]:
     return [z for z in out if z[2] > z[1]]
 
 
+def _kk(d: float, ktr: float | None) -> str:
+    """' (KTR 1.2배)' - 못 구하면 ''"""
+    return f" (KTR {abs(d) / ktr:.1f}배)" if ktr else ""
+
+
+def _kval(g: str) -> str:
+    """' · KTR 21.6' (services/ktr_now.py) - 못 구하면 ''"""
+    from services import ktr_now
+    return ktr_now.val(g, "1h")
+
+
 def entry_note_text(is_buy: bool, price: float, r: dict, g: str, money_per_unit: float = 0.0,
-                    balance: float = 0.0, auto_k: float | None = None) -> str | None:
+                    balance: float = 0.0, auto_k: float | None = None, ktr: float | None = None) -> str | None:
     """진입 위치 문구 (순수 계산 - 테스트용). money_per_unit = 가격 1 움직일 때 이 진입 손익"""
     atr = r.get("atr")
     zs = _entry_zones(r)
@@ -858,17 +871,17 @@ def entry_note_text(is_buy: bool, price: float, r: dict, g: str, money_per_unit:
         f = f if is_buy else 1 - f                       # 0 = 손절 쪽 끝 · 1 = 반대쪽 끝
         where = ("끝자락 (좋은 자리)" if f <= 1 / 3 else "중간" if f <= 2 / 3 else
                  ("위쪽 (매수엔 불리)" if is_buy else "아래쪽 (매도엔 불리)"))
-        head = f"📏 {name} {_p(lo, g)}~{_p(hi, g)} 안 · {where} · 폭 ATR × {(hi - lo) / atr:.1f}"
+        head = f"📏 {name} {_p(lo, g)}~{_p(hi, g)} 안 · {where} · 폭 ATR × {(hi - lo) / atr:.1f}" + _kk(hi - lo, ktr)
     else:           # 매물대 밖 - 손절 쪽으로 가장 가까운 매물대
         side = [z for z in zs if z[2] < price] if is_buy else [z for z in zs if z[1] > price]
         if not side:
             return f"📏 매물대 밖 · {'아래' if is_buy else '위'}로 가까운 매물대 없음 (손절 기준이 없는 자리)"
         name, lo, hi = max(side, key=lambda z: z[2]) if is_buy else min(side, key=lambda z: z[1])
         gap = (price - hi if is_buy else lo - price) / atr
-        head = f"📏 매물대 밖 · {'아래' if is_buy else '위'} {name} {_p(lo, g)}~{_p(hi, g)} 까지 ATR × {gap:.1f}"
+        head = f"📏 매물대 밖 · {'아래' if is_buy else '위'} {name} {_p(lo, g)}~{_p(hi, g)} 까지 ATR × {gap:.1f}" + _kk(gap * atr, ktr)
     stop = lo - STOP_PAD * atr if is_buy else hi + STOP_PAD * atr
     k = abs(price - stop) / atr
-    line = f"\n매물대 너머 손절 {_p(stop, g)} = ATR × {k:.1f}"
+    line = f"\n매물대 너머 손절 {_p(stop, g)} = ATR × {k:.1f}" + _kk(k * atr, ktr)
     if money_per_unit > 0:
         loss = abs(price - stop) * money_per_unit
         line += f" · -${loss:,.2f}" + (f" (잔고 {loss / balance * 100:.1f}%)" if balance > 0 else "")
@@ -876,7 +889,7 @@ def entry_note_text(is_buy: bool, price: float, r: dict, g: str, money_per_unit:
     if k > 1.0:
         tips.append("손절이 멀어요 - 랏을 줄이거나 끝자락까지 기다리세요")
     if auto_k and k > auto_k:
-        tips.append(f"자동 손절(ATR × {auto_k:g})은 " + ("매물대 안쪽에 걸려, 매물대가 깨지기 전에" if inside else "매물대에 닿기 전에 걸려, 매물대를 시험하기 전에")
+        tips.append(f"자동 손절(ATR × {auto_k:g}{_kk(auto_k * atr, ktr)})은 " + ("매물대 안쪽에 걸려, 매물대가 깨지기 전에" if inside else "매물대에 닿기 전에 걸려, 매물대를 시험하기 전에")
                     + " 털릴 수 있어요")
     return head + line + "".join("\n• " + t for t in tips)
 
@@ -908,7 +921,8 @@ async def entry_note(account_id: int, symbol: str, side: str, price: float, volu
         auto_k = c["atr_k"] if c.get("enabled") else None
     except Exception:
         pass
-    return entry_note_text(side.upper() == "BUY", price, r, g, mpu, bal, auto_k)
+    from services import ktr_now
+    return entry_note_text(side.upper() == "BUY", price, r, g, mpu, bal, auto_k, ktr_now.get(g, "1h"))
 
 
 # ── 트레이딩뷰 웹훅 (/hook/tv?token=…) ──

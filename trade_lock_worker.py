@@ -32,6 +32,7 @@ from db.models.trade_lock import TradeLock
 from db.session import AsyncSessionLocal
 from mt5.mt5Client import Mt5Client
 from services.fcm_service import FCMService, init_firebase
+from services import ktr_now as KN
 from services.settings_service import lock_cfg, lock_on
 from services.trade_lock_service import current_checkin_block, get_session_window, weekend_end
 
@@ -673,9 +674,9 @@ def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float
             loss = lpu * pl["dist"]
             pct = loss / info.balance * 100 if info.balance > 0 else 0
             body = (f"계좌 {number}: {head} 진입 {o:.{si.digits}f} → SL {sl:.{si.digits}f} "
-                    f"(거리 {pl['dist']:.{si.digits}f} = ATR {atr:.{si.digits}f} 의 {pl['dist'] / atr:.1f}배 · 닿으면 약 -{loss:,.2f} · 잔고의 {pct:.1f}%)")
+                    f"(거리 {pl['dist']:.{si.digits}f} = ATR {atr:.{si.digits}f} 의 {pl['dist'] / atr:.1f}배{KN.x(pl['dist'], sym)} · 닿으면 약 -{loss:,.2f} · 잔고의 {pct:.1f}%)")
             if pl["capped"]:
-                body += f"\n잔고 {c['max_pct']:g}% 한도 때문에 ATR × {c['atr_k']:g} 보다 좁혔어요."
+                body += f"\n잔고 {c['max_pct']:g}% 한도 때문에 ATR × {c['atr_k']:g}{KN.x(c['atr_k'] * atr, sym)} 보다 좁혔어요."
             if c.get("group_pct"):
                 groups.setdefault((sym, is_buy), []).append((is_buy, o, sl, lpu))
                 tot = AS.group_risk(groups[(sym, is_buy)])
@@ -683,12 +684,12 @@ def _auto_sl_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float
                          if info.balance > 0 else "")
                 if pl.get("over"):
                     body += ("\n🛑 합계 위험 한도를 넘었어요 - 이미 든 포지션들의 SL 만으로 한도가 거의 찼습니다. "
-                             "더 들어가지 마세요. (SL 은 바로 털리지 않게 ATR × 0.25 에 걸었어요)")
+                             "더 들어가지 마세요. (SL 은 바로 털리지 않게 ATR × 0.25" + KN.x(0.25 * atr, sym) + " 에 걸었어요)")
                 elif pl.get("grouped"):
                     body += f"\n합계 {c['group_pct']:g}% 한도 때문에 이 포지션 SL 을 좁혔어요."
             if pl["small"]:
-                body += (f"\n⚠️ 랏이 너무 커요 - SL 이 ATR 의 {pl['dist'] / atr:.1f}배밖에 안 돼서 잡음에 털리기 쉬워요. "
-                         f"ATR × {c['atr_k']:g} 를 버티려면 {p.volume * pl['dist'] / (c['atr_k'] * atr):.2f}lot 이하가 맞아요.")
+                body += (f"\n⚠️ 랏이 너무 커요 - SL 이 ATR 의 {pl['dist'] / atr:.1f}배{KN.x(pl['dist'], sym)}밖에 안 돼서 잡음에 털리기 쉬워요. "
+                         f"ATR × {c['atr_k']:g}{KN.x(c['atr_k'] * atr, sym)} 를 버티려면 {p.volume * pl['dist'] / (c['atr_k'] * atr):.2f}lot 이하가 맞아요.")
             out.append((f"🛡 자동 손절 걸었음 · {sym}", body))
         else:
             rec["next"] = now + AS.RETRY_SEC
@@ -892,7 +893,7 @@ def _trail_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) 
                             f"계좌 {number}: {sym} {side} {p.volume:g}lot 이익 +{(cur - o) * (1 if is_buy else -1) / rec['r']:.1f}R "
                             f"→ SL {sl:.{si.digits}f} → {new:.{si.digits}f}"
                             + (f" (진입가 + {lock:.{si.digits}f}{fee_txt})" if lock >= si.point else " (본절)")
-                            + (f"\n이제 가장 좋았던 가격에서 ATR × {c['trail_k']:g} 뒤를 따라갑니다" if c["trail_k"] > 0 else "")))
+                            + (f"\n이제 가장 좋았던 가격에서 ATR × {c['trail_k']:g}{KN.x(c['trail_k'] * atr, sym)} 뒤를 따라갑니다" if c["trail_k"] > 0 else "")))
             elif c["notify_trail"]:
                 out.append((f"🎯 SL 따라감 · {sym}", f"계좌 {number}: {sym} {side} SL → {new:.{si.digits}f} (진입가에서 {lock:.{si.digits}f} 확보)"))
             print(f"[trail] {number} {sym} #{p.ticket} {kind} SL {sl} → {new}")

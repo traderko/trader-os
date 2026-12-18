@@ -292,7 +292,7 @@ def day_info(bar: dict, h1: list[dict], bdate) -> dict | None:
 
 
 # ── ④ 지지저항 ────────────────────────────────────────────────────
-def _zone_near(price: float, zones: list[tuple[str, float, float]], atr: float | None) -> tuple[int, str]:
+def _zone_near(price: float, zones: list[tuple[str, float, float]], atr: float | None, ktr: float | None = None) -> tuple[int, str]:
     """※ 매물대(services/zones.py) 0.5 ATR 안 지지 +1 · 저항 -1"""
     if not atr or not zones:
         return 0, ""
@@ -307,14 +307,14 @@ def _zone_near(price: float, zones: list[tuple[str, float, float]], atr: float |
     ds = (price - sup[2]) / atr if sup else None
     dr = (res[1] - price) / atr if res else None
     if ds is not None and ds <= NEAR_ATR and (dr is None or ds <= dr):
-        return 1, f"{sup[0]} {_f(sup[2])} 지지 근접 ({ds:.1f}ATR)"
+        return 1, f"{sup[0]} {_f(sup[2])} 지지 근접 ({ds:.1f}ATR" + (f" · {ds * atr / ktr:.1f}KTR" if ktr else "") + ")"
     if dr is not None and dr <= NEAR_ATR:
-        return -1, f"{res[0]} {_f(res[1])} 저항 근접 ({dr:.1f}ATR)"
+        return -1, f"{res[0]} {_f(res[1])} 저항 근접 ({dr:.1f}ATR" + (f" · {dr * atr / ktr:.1f}KTR" if ktr else "") + ")"
     bits = ([f"지지 {_f(sup[2])}"] if sup else []) + ([f"저항 {_f(res[1])}"] if res else [])
     return 0, " · ".join(bits)
 
 
-def sr_view(cs: list[dict], day: dict | None, zones: list | None = None, atr: float | None = None) -> dict:
+def sr_view(cs: list[dict], day: dict | None, zones: list | None = None, atr: float | None = None, ktr: float | None = None) -> dict:
     """트뷰: 시가봉 상단 지지 +1 · 하단 저항 -1 · 안(공방) · 관통 · 미접촉 → 판정이 없으면 ※ 매물대 근접"""
     if len(cs) < 2:
         return {"v": 0, "txt": "봉이 모자라요"}
@@ -335,7 +335,7 @@ def sr_view(cs: list[dict], day: dict | None, zones: list | None = None, atr: fl
             s = "시가봉 관통"
         else:
             s = "시가봉 위 (미접촉)" if x["c"] > hi else "시가봉 아래 (미접촉)"
-    zv, zt = _zone_near(x["c"], zones or [], atr)
+    zv, zt = _zone_near(x["c"], zones or [], atr, ktr)
     if v == 0 and zv:
         v = zv
     return {"v": v, "txt": s + (f" | ※ {zt}" if zt else "")}
@@ -461,12 +461,12 @@ def break_view(cs: list[dict], day: dict | None, hm=None) -> dict:
 
 # ── 합치기 ────────────────────────────────────────────────────────
 def evaluate(cs: list[dict], h1: list[dict], bdate, c: dict, zones: list | None = None, zatr: float | None = None,
-             hm=None) -> list[tuple[str, str, dict]]:
+             hm=None, zktr: float | None = None) -> list[tuple[str, str, dict]]:
     """cs 의 마지막 봉(끝난 봉) 기준 7칸"""
     day = day_info(cs[-1], h1, bdate)
     return [("더", "더블비", double_bb(cs, c["ma_fast"], c["ma_type"])), ("캔", "캔들", candle(cs)),
             ("이", "이평", ma_view(cs, c["ma_fast"], c["ma_slow"], c["ma_type"])),
-            ("지", "지지저항", sr_view(cs, day, zones, zatr)), ("추", "추세", trend_view(cs)),
+            ("지", "지지저항", sr_view(cs, day, zones, zatr, zktr)), ("추", "추세", trend_view(cs)),
             ("격", "이격도", di_view(cs, c["di_len"], c["di_trend"], c["di_ob"], c["di_mode"], c["di_band"])),
             ("깨", "깨", break_view(cs, day, hm))]
 
@@ -559,13 +559,15 @@ async def build(aid: int, group: str, tf: str | None = None, now: datetime | Non
     except Exception as e:
         print(f"[edge_table] 매물대 못 받음 (시가봉만 봄): {getattr(e, 'detail', e)}")
 
-    rows = evaluate(cs, h1, bdate, c, zl, zatr, _hm)
+    from services import ktr_now
+    zktr = ktr_now.get(group, "1h")
+    rows = evaluate(cs, h1, bdate, c, zl, zatr, _hm, zktr)
     hist = []                                                   # 최근 봉마다 같은 판정 (매물대는 지금 것으로)
     for j in range(HIST - 1, -1, -1):
         sub = cs[:len(cs) - j]
         if len(sub) < 25:
             continue
-        rw = rows if j == 0 else evaluate(sub, h1, bdate, c, zl, zatr, _hm)
+        rw = rows if j == 0 else evaluate(sub, h1, bdate, c, zl, zatr, _hm, zktr)
         hist.append((_hm(sub[-1]["t"] + sec), [r[2]["v"] for r in rw]))
     label = zones._label(group)
     sc = score_of(rows)

@@ -140,7 +140,14 @@ def _hm(t: int) -> str:
     return datetime.fromtimestamp(t, KST).strftime("%m/%d %H:%M")
 
 
-def text(label: str, tf: str, ev: dict, price: float | None = None) -> str:
+def _kx(d: float, group: str | None, tf: str) -> str:
+    """' · KTR 0.20배' (services/ktr_now.py) - 못 구하면 ''"""
+    from services import ktr_now
+    m = ktr_now.mult(d, group, tf)
+    return f" · KTR {m:.2f}배" if m is not None else ""
+
+
+def text(label: str, tf: str, ev: dict, price: float | None = None, group: str | None = None) -> str:
     top = ev["kind"] == "top"
     name = "더블탑" if top else "더블바텀"
     first, second = ("1차 고점", "2차 고점") if top else ("1차 저점", "2차 저점")
@@ -148,7 +155,7 @@ def text(label: str, tf: str, ev: dict, price: float | None = None) -> str:
             + ("두 번째 " + ("고점에서 꺾임" if top else "저점에서 반등") if ev["stage"] == "turn"
                else f"넥라인 {'아래' if top else '위'}로 마감 (확정)"))
     lines = [head,
-             f"{first} {_f(ev['p1'])} ({_hm(ev['t1'])}) · {second} {_f(ev['p2'])} ({_hm(ev['t2'])}) · 차이 {abs(ev['p2'] - ev['p1']) / ev['atr']:.2f}ATR",
+             f"{first} {_f(ev['p1'])} ({_hm(ev['t1'])}) · {second} {_f(ev['p2'])} ({_hm(ev['t2'])}) · 차이 {abs(ev['p2'] - ev['p1']) / ev['atr']:.2f}ATR" + _kx(abs(ev['p2'] - ev['p1']), group, tf),
              f"넥라인 {_f(ev['neck'])} ({_hm(ev['tn'])})" + (f" · 지금 {_f(price)}" if price is not None else "")]
     if ev["stage"] == "turn":
         lines.append(f"<i>아직 확정 전 - 넥라인 {_f(ev['neck'])} 을 {'깨고' if top else '넘고'} 마감해야 확정이에요</i>")
@@ -328,7 +335,7 @@ async def check_once(now: datetime | None = None) -> int:
                 sent[key] = int(ts)
                 lb = zones._label(g)
                 png = await asyncio.to_thread(chart_png, lb, tf, ev, cs)
-                await asyncio.to_thread(_tg, text(lb, tf, ev, cs[-1]["c"]), png)
+                await asyncio.to_thread(_tg, text(lb, tf, ev, cs[-1]["c"], g), png)
                 n_sent += 1
     st["sent"] = {k: v for k, v in sent.items() if ts - v < 3 * 86400}
     _save(st)

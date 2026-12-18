@@ -32,7 +32,14 @@ def _hm(t: float) -> str:
     return datetime.fromtimestamp(t, KST).strftime("%H:%M")
 
 
-def detect(cs: list[dict], side: int, t0: float, t1: float) -> list[dict]:
+def _kx(d: float, group: str | None, at: float) -> str:
+    """' · KTR 1.3배' - 그 시각의 5분 KTR 기준 (services/ktr_now.py) · 못 구하면 ''"""
+    from services import ktr_now
+    m = ktr_now.mult(d, group, "5m", at)
+    return f" · KTR {m:.1f}배" if m is not None else ""
+
+
+def detect(cs: list[dict], side: int, t0: float, t1: float, group: str | None = None) -> list[dict]:
     """cs = 5분봉 (오래된 → 최근, t = 봉 시작 epoch) · side = +1 매수 / -1 매도 · t0 = 첫 진입 · t1 = 묶음 끝
     → [{k, txt}]"""
     pre = [c for c in cs if c["t"] + SEC <= t0]                # 진입 전에 마감한 봉
@@ -77,7 +84,7 @@ def detect(cs: list[dict], side: int, t0: float, t1: float) -> list[dict]:
         hh, ll = max(c["h"] for c in cs[i - 20:i]), min(c["l"] for c in cs[i - 20:i])
         d = 1 if (x["c"] > x["o"] and x["c"] > hh) else -1 if (x["c"] < x["o"] and x["c"] < ll) else 0
         if d and d == -side and body >= 1.2 * a2:
-            out.append({"k": "brk", "txt": f"{_hm(x['t'])} {'상승' if d > 0 else '하락'} 돌파봉 (몸통 ATR × {body / a2:.1f}) 반대로 들고 있음"})
+            out.append({"k": "brk", "txt": f"{_hm(x['t'])} {'상승' if d > 0 else '하락'} 돌파봉 (몸통 ATR × {body / a2:.1f}{_kx(body, group, x['t'])}) 반대로 들고 있음"})
             break
 
     # ④ 미장 · 전일 고저 깬 뒤 역매매 (진입 전 1시간)
@@ -143,7 +150,7 @@ async def for_session(item: dict) -> list[dict]:
         cs = await asyncio.wait_for(_bars(item["account_id"], item["group"], d0 - 3 * 86400, end), 30)
     except Exception:
         return []
-    return detect([c for c in cs if c.get("o") is not None], side, t0, t1)
+    return detect([c for c in cs if c.get("o") is not None], side, t0, t1, item.get("group"))
 
 
 async def add_causes(items: list[dict]) -> None:
