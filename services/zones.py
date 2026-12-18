@@ -782,7 +782,7 @@ async def tv_hook(raw: str) -> dict:
     side = d.get("side") if d.get("side") in ("지지", "저항") else ""
     title = f"📍 [트뷰] {_label(group) if group else str(d.get('sym') or '')} " + (f"{side} 도착" if side else "알림")
     if st["alert"]:
-        _notify(title, txt, "tv_zone")                      # 📺 트뷰방이 있으면 그리로 (services/rooms.py)
+        _notify(title, txt, "tv_zone")                      # 📍 매물대방이 있으면 그리로 (services/rooms.py)
     if side and group and st.get("tp_alert", True):
         try:
             pos_lines = await asyncio.wait_for(_profit_positions(group, side), 20)

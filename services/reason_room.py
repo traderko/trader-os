@@ -9,7 +9,7 @@
 체결 알림 자체는 메인방에 그대로 (근거방은 추가로 한 번 더)
 구간매매(🧱) 주문은 계획된 것이라 빼고
 
-설정: settings "reason_room" = {"chat_id": ""} (services/rooms.py - 트뷰방 · 일지방과 같은 방식)
+설정: settings "reason_room" = {"chat_id": ""} (services/rooms.py - 매물대방 · 일지방과 같은 방식)
   텔레그램 (메인방) /근거방 <chat id> · /근거방 끄기 · /근거방 (지금 상태)
   chat id: 그룹을 만들어 봇을 넣고 그 그룹에서 /id
 """

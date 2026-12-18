@@ -1,12 +1,12 @@
 """알림 전용 대화방 - 메인 대화방이 길어서 알림 종류별로 따로 받는 텔레그램 방
 
   📝 근거방 (reason)  : 진입 · 청산할 때 근거만 짧게 (services/reason_room.py) · /근거방
-  📺 트뷰방  (tv)      : 트레이딩뷰 웹훅 알림 (매물대 지표 alert · 그 익절 자리 알림) · /트뷰방
+  📍 매물대방 (tv)     : 매물대 지지 · 저항 도착 + 익절 자리 알림 - 서버 계산 · 트레이딩뷰 웹훅 둘 다 · /매물대방 (예전 /트뷰방 도 됨)
   📒 일지방  (journal) : 매매일지 자동 그림 (묶음이 끝나면) · /일지방
 
   방을 정하면 그 알림은 메인 대신 그 방으로 (중요도를 🔴 긴급으로 바꾼 알림은 메인 + 긴급방 그대로)
   방에서도 그 방에 맞는 버튼 · 명령은 됨 (근거방: 근거 버튼 · /근거 · 일지방: /일지 · 일지 버튼)
-  만들기: 텔레그램에서 그룹을 만들어 봇을 넣고 → 그 그룹에서 /id → 메인방에서 /트뷰방 -100…  · 끄기: /트뷰방 끄기
+  만들기: 텔레그램에서 그룹을 만들어 봇을 넣고 → 그 그룹에서 /id → 메인방에서 /매물대방 -100…  · 끄기: /매물대방 끄기
 
 설정: settings "rooms" = {"tv": "", "journal": ""} · 근거방은 예전 그대로 settings "reason_room" = {"chat_id": ""}
 """
@@ -14,13 +14,13 @@ from __future__ import annotations
 
 import asyncio
 
-NAMES = {"reason": "📝 근거방", "tv": "📺 트뷰방", "journal": "📒 일지방"}
+NAMES = {"reason": "📝 근거방", "tv": "📍 매물대방", "journal": "📒 일지방"}
 DESC = {"reason": "진입 · 청산할 때 근거만 짧게 (체결 알림은 메인방 그대로)",
-        "tv": "트레이딩뷰 웹훅 알림 (매물대 지표 · 그 익절 자리)",
+        "tv": "매물대 지지 · 저항 도착 · 익절 자리 (서버 계산 · 트뷰 웹훅)",
         "journal": "매매일지 그림 (묶음이 끝나면 자동)"}
-CMD = {"reason": "/근거방", "tv": "/트뷰방", "journal": "/일지방"}
+CMD = {"reason": "/근거방", "tv": "/매물대방", "journal": "/일지방"}
 # 알림 종류(kind) → 방 (텔레그램 · 푸시 공용 알림 FCMService.send 의 payload type)
-KIND_ROOM = {"tv_zone": "tv", "tv_zone_tp": "tv"}
+KIND_ROOM = {"zone": "tv", "zone_tp": "tv", "tv_zone": "tv", "tv_zone_tp": "tv"}   # 'tv' = 매물대방 (설정 키는 예전 이름 그대로)
 
 
 def chat(name: str) -> str:
@@ -85,7 +85,7 @@ def post(name: str, text: str, buttons: list | None = None, room: str | None = N
 
 
 async def cmd(live, client, token, cid: str, name: str, arg: str = "") -> None:
-    """/근거방 · /트뷰방 · /일지방  <chat id> | 끄기 | (비우면 지금 상태)"""
+    """/근거방 · /매물대방 · /일지방  <chat id> | 끄기 | (비우면 지금 상태)"""
     label, c = NAMES[name], CMD[name]
     v = (arg or "").strip().split()
     v = v[0] if v else ""
