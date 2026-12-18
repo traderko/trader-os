@@ -182,6 +182,13 @@
   .rkit:hover { outline: 2px solid var(--accent); }
   .rkit .v { font-size: 20px; font-weight: 800; margin-right: 8px; }
   .rkit .m { color: var(--muted); font-size: 15px; }
+  /* 📘 나의 노트 - 글자 크게 */
+  .ntview { font-size: 18px; line-height: 1.65; }
+  .ntview h3 { font-size: 20px; margin: 18px 0 6px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .ntview h3:first-child { margin-top: 4px; }
+  .ntview ul { margin: 0; padding-left: 22px; } .ntview li { margin: 4px 0; } .ntview p { margin: 4px 0; }
+  .nttext { width: 100%; min-height: 60vh; font: 16px/1.6 ui-monospace, Menlo, Consolas, monospace; box-sizing: border-box;
+    background: var(--card); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
   .rkit .rkc { color: #F5A623; font-size: 15px; margin-top: 2px; }   /* 손절 원인 (services/loss_cause.py) */
   .rksum { font-size: 15px; color: var(--muted); margin: 8px 0 0; }
   .rkin { display: inline-flex; align-items: center; gap: 4px; font-size: 16px; }
@@ -1114,6 +1121,18 @@
 </section>
 
 <!-- 이번 주 경제지표 (고영향 USD, 한국 시간) -->
+<section class="tab" id="tab-notes">
+  <section class="panel">
+    <div class="risk-head"><h2>📘 나의 노트</h2><span class="muted" id="ntAt"></span>
+      <button class="btn small ghost" id="ntReload" title="다시 불러오기">↻</button><button class="btn small" id="ntEdit">✏️ 고치기</button></div>
+    <div id="ntView" class="ntview"></div>
+    <div id="ntEditBox" hidden>
+      <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
+      <textarea id="ntText" class="nttext" spellcheck="false"></textarea>
+      <div class="actions"><button class="btn" id="ntCancel">취소</button><button class="btn primary" id="ntSave">저장</button></div>
+    </div>
+  </section>
+</section>
 <section class="tab" id="tab-events">
   <section class="panel">
     <div class="risk-head"><h2>이번 주 지표</h2><button class="btn small ghost" id="evReload">↻</button></div>
@@ -1207,6 +1226,7 @@
   <button data-tab="jr"><span class="i">📒</span>일지</button>
   <button data-tab="grid"><span class="i">🧱</span>구간</button>
   <button data-tab="events"><span class="i">📰</span>지표</button>
+  <button data-tab="notes"><span class="i">📘</span>노트</button>
 </nav>
 
 <!-- 거래 상세·기록 -->
@@ -2230,7 +2250,7 @@ $('tpGo').onclick = () => applyLevel('tp');
 
 // ── 주기적 갱신: 화면이 보일 때만, 대화상자가 열려 있으면 쉼 ──
 const busy = () => document.hidden || !$('unlockModal').hidden || !$('askModal').hidden || tab !== 'pos';
-function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); if (tab === 'lv') { rgLoad(); return lvEnter(); } loadLock(); loadRisk(); loadPositions(); rgLoad(); }
+function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); if (tab === 'notes') return loadNotes(); if (tab === 'lv') { rgLoad(); return lvEnter(); } loadLock(); loadRisk(); loadPositions(); rgLoad(); }
 setInterval(() => { if (!busy() && !window.PANE2) loadLock(); }, 3000);
 setInterval(() => { if (!busy() && !window.PANE2) { loadPositions(); loadRisk(); } }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
@@ -5789,6 +5809,35 @@ const LV_LAY_OF = { box: 'box', range: 'range', am_r: 'am', am_s: 'am', bob_u: '
 function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, ck: true, ha: false, ...(store.get('lvLay', {}) || {}) }; }
 /* ── 더캔이지추격깨 우위표 (차트 위) - 새 봉이 마감할 때마다 서버에서 (같은 마감 봉은 서버가 저장해 둔 것) ── */
 const ET_IC = (v) => v > 0 ? '🟢' : v < 0 ? '🔴' : '⚪';
+/* ── 📘 나의 노트 (services/notes.py · data/notes.md) ── */
+function ntRender(t) {
+  const inl = (x) => esc(x).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+  let h = '', ul = false;
+  for (const ln of (t || '').split('\n')) {
+    const li = /^\s*-\s+/.test(ln);
+    if (ul && !li) { h += '</ul>'; ul = false; }
+    if (ln.startsWith('## ')) h += `<h3>${inl(ln.slice(3))}</h3>`;
+    else if (li) { if (!ul) { h += '<ul>'; ul = true; } h += `<li>${inl(ln.replace(/^\s*-\s+/, ''))}</li>`; }
+    else if (ln.trim()) h += `<p>${inl(ln)}</p>`;
+  }
+  return h + (ul ? '</ul>' : '');
+}
+async function loadNotes() {
+  try {
+    const d = await api('/notes');
+    lv.ntText = d.text; $('ntView').innerHTML = ntRender(d.text) || '<div class="empty">비어 있어요 - ✏️ 고치기</div>';
+    $('ntAt').textContent = d.updated ? '고친 때 ' + d.updated : '';
+  } catch (e) { $('ntView').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+$('ntReload').onclick = loadNotes;
+$('ntEdit').onclick = () => { $('ntText').value = lv.ntText || ''; $('ntEditBox').hidden = false; $('ntView').hidden = true; $('ntEdit').hidden = true; };
+$('ntCancel').onclick = () => { $('ntEditBox').hidden = true; $('ntView').hidden = false; $('ntEdit').hidden = false; };
+$('ntSave').onclick = async () => {
+  try {
+    await api('/notes', { method: 'PUT', body: JSON.stringify({ text: $('ntText').value }) });
+    $('ntCancel').onclick(); await loadNotes(); toast('저장했어요');
+  } catch (e) { toast(e.message, true); }
+};
 /* 단타 점검표 7칸 - 칸을 누르면 직접 바꿈 (자동 → 매수 → 매도 → 중립 → 자동) · 자동 판정이 바뀌면 직접 바꾼 것은 풀림 */
 /* 하이킨아시 (보이는 봉만) - lv.cs 는 늘 실제 봉 (지표 · 매물대 · 주문 · 우위표 · 점검표는 실제 가격)
    종가 = (시+고+저+종)/4 · 시가 = 직전 하이킨아시 (시가+종가)/2 · 고 · 저 = 실제 고저와 위 둘 중 큰 · 작은 값

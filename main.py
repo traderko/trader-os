@@ -641,6 +641,8 @@ from api import live_router as _live_router        # 실시간 차트 (웹 '⚡ 
 app.include_router(_live_router.router)
 from api import donation_router as _donation_router  # 기부 기록 (웹 '📅 손익' 탭 아래 🤝 기부)
 app.include_router(_donation_router.router)
+from api import notes_router as _notes_router  # 📘 나의 노트 (웹 '📘 노트' 탭 · 텔레그램 /노트)
+app.include_router(_notes_router.router)
 
 
 # 개인용 기능 (파일이 있을 때만 - 공개판에는 없음)

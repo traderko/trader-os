@@ -4,7 +4,7 @@
 무엇 (zip 하나):
   - traderos.db        거래 · 근거 · 계좌 (sqlite 백업 API 로 쓰는 중에도 깨지지 않게 복사)
   - equity.db          잔고 · 평가금 기록 (최대 낙폭 계산)
-  - data/*.json        설정 · 기부 · 기부 몫 · 매물대 · 화면 설정 등 (data 바로 아래 파일)
+  - data/*.json        설정 · 기부 · 기부 몫 · 매물대 · 화면 설정 등 (data 바로 아래 파일) · data/*.md (📘 나의 노트)
   - data/loss_limit/   일일 손실 한도 기록
   - json 안의 토큰 · 비밀번호 · 키처럼 보이는 값은 *** 로 가림 (settings.json 봇 토큰 등 - 되살릴 때 관리 화면에서 다시 넣기)
 빼는 것: secret.key (MT5 비밀번호 암호화 키) · data/update/ (저장소 토큰) · analysis.db (1분봉 - 다시 받을 수 있음) · 일지 그림
@@ -95,6 +95,9 @@ def build() -> tuple[str, dict]:
                         z.writestr(name, json.dumps(_redact(json.load(fp)), ensure_ascii=False, indent=1))
                 except (OSError, ValueError):
                     z.write(f, name)
+                n += 1
+            for f in sorted(glob.glob(os.path.join(d, "*.md"))):    # 📘 나의 노트 (notes.md)
+                z.write(f, os.path.basename(f))
                 n += 1
             for f in sorted(glob.glob(os.path.join(d, "loss_limit", "*"))):
                 if os.path.isfile(f):

@@ -1523,6 +1523,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/묶기") or text.startswith("/batch")):
                         from services import telegram_batch     # 나눠 체결 알림 묶기 시간 · 최근 체결 기록
                         await telegram_batch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/노트") or text.startswith("/notes")):
+                        from services import notes                # 📘 나의 노트 (data/notes.md)
+                        await notes.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/손절원인") or text.startswith("/losscause")):
                         from services import loss_cause           # 손절 원인 ①~④ (지킬님 4가지)
                         asyncio.get_running_loop().create_task(
@@ -2078,6 +2081,7 @@ class TelegramLive:
                             {"command": "backup", "description": "백업 - 거래 DB · 설정 · 기록을 압축해 지금 받기 (매일 07:30 자동 · /백업 끄기)"},
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
+                            {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 추가 내용)"},
                             {"command": "losscause", "description": "손절 원인 - 기본더블비 반대 · 120이평 반대 · 돌파봉 무시 · 고저 깬 뒤 역매매 (/손절원인 30)"},
                             {"command": "target", "description": "오늘 목표 이익 잠금 - +3R 이면 다음 거래일까지 새 진입 막기 (/목표 켜기 · /목표 3)"},
                             {"command": "trail", "description": "이익 중 자동 스탑 - +1R 이면 본절, 그 뒤 ATR 거리로 따라감 (/트레일 켜기)"},
