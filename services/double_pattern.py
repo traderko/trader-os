@@ -270,7 +270,7 @@ def _tg(text_: str, png: bytes | None = None) -> None:
     if png and len(text_) <= 1000:                       # 사진 설명은 1024자까지
         try:
             r = requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendPhoto",
-                              data={"chat_id": c["chat_id"], "caption": text_, "parse_mode": "HTML",
+                              data={"chat_id": __import__("services.rooms", fromlist=["to"]).to("double_pattern", c["chat_id"]), "caption": text_, "parse_mode": "HTML",
                                     **({"disable_notification": "true"} if quiet else {})},
                               files={"photo": ("double.png", png, "image/png")}, timeout=30)
             if r.ok and r.json().get("ok"):
@@ -280,7 +280,7 @@ def _tg(text_: str, png: bytes | None = None) -> None:
             print(f"[double] 사진 보내기 실패 - 글로: {e}")
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
-                      json={"chat_id": c["chat_id"], "text": text_, "parse_mode": "HTML", "disable_web_page_preview": True,
+                      json={"chat_id": __import__("services.rooms", fromlist=["to"]).to("double_pattern", c["chat_id"]), "text": text_, "parse_mode": "HTML", "disable_web_page_preview": True,
                             **({"disable_notification": True} if lv == "quiet" else {})}, timeout=10)
     except Exception as e:
         print(f"[double] 텔레그램 실패: {e}")

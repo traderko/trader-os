@@ -159,7 +159,7 @@ def _tg(text_: str) -> None:
     lv, text_ = alert_level.decorate_html("ma_touch", text_)
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
-                      json={"chat_id": c["chat_id"], "text": text_, "parse_mode": "HTML", "disable_web_page_preview": True,
+                      json={"chat_id": __import__("services.rooms", fromlist=["to"]).to("ma_touch", c["chat_id"]), "text": text_, "parse_mode": "HTML", "disable_web_page_preview": True,
                             **({"disable_notification": True} if lv == "quiet" else {})}, timeout=10)
     except Exception as e:
         print(f"[ma_touch] 텔레그램 실패: {e}")

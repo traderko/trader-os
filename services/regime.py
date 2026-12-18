@@ -533,7 +533,7 @@ def _tg(text: str, kind: str = "regime") -> None:
     lv, text = alert_level.decorate_html(kind, text)
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
-                      json={"chat_id": c["chat_id"], "text": text, "parse_mode": "HTML", "disable_web_page_preview": True,
+                      json={"chat_id": __import__("services.rooms", fromlist=["to"]).to(kind, c["chat_id"]), "text": text, "parse_mode": "HTML", "disable_web_page_preview": True,
                             **({"disable_notification": True} if lv == "quiet" else {})}, timeout=10)
     except Exception as e:
         print(f"[regime] 텔레그램 실패: {e}")

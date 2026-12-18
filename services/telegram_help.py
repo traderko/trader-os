@@ -16,7 +16,7 @@ import re
 LIMIT = 3600
 # 한글 명령 → 영어 명령 (가이드 문서 첫 줄 commands= 에는 영어로 적혀 있음)
 ALIAS = {"잠금": "lock", "출금": "withdraw", "잔고": "wallet", "증거금": "margin", "돌파": "bob", "원웨이": "oneway",
-         "손익": "pnl", "통계": "stats", "근거": "reasons", "근거방": "reasonroom", "매물대방": "zoneroom", "트뷰방": "zoneroom", "일지방": "journalroom", "지표": "events", "문구": "phrases", "지침": "guide",
+         "손익": "pnl", "통계": "stats", "근거": "reasons", "근거방": "reasonroom", "매물대방": "zoneroom", "트뷰방": "zoneroom", "일지방": "journalroom", "현황방": "liveroom", "흐름방": "flowroom", "지표": "events", "문구": "phrases", "지침": "guide",
          "무작위": "random", "계좌": "accounts", "서버": "server", "표시": "show", "봉": "bars", "중요도": "alerts", "손절없음": "nosl", "물타기": "noavg", "장성격": "regime", "예측": "forecast", "묶기": "batch", "손실률": "lossrate", "날씨": "weather", "컨디션": "condition", "역방향": "countertrend", "매물대": "zones", "우위표": "edge", "점검표": "checklist", "트레일": "trail", "목표": "target", "손절원인": "losscause", "수렴": "squeeze", "시나리오": "scenario", "노트": "notes", "되돌림": "retrace", "기부": "donate", "백업": "backup", "쌍봉": "double", "장기": "matouch", "베스트": "best"}
 HELP_WORDS = ("도움말", "help")
 

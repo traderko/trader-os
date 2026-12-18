@@ -253,14 +253,14 @@ async def button(live, client, token, chat_id: str, data: str, message_id) -> st
 
 
 # ── 2) 장 시작 자동 브리핑 ──
-def _tg(method: str, **params) -> dict:
+def _tg(method: str, chat: str | None = None, **params) -> dict:
     import requests
     from services.settings_service import telegram_cfg
     c = telegram_cfg()
     if not (c["bot_token"] and c["chat_id"]):
         return {}
     r = requests.post(f"https://api.telegram.org/bot{c['bot_token']}/{method}",
-                      json={"chat_id": c["chat_id"], **params}, timeout=10)
+                      json={"chat_id": chat or c["chat_id"], **params}, timeout=10)
     try:
         return r.json()
     except ValueError:
@@ -353,10 +353,12 @@ async def _brief_once(now: datetime, st: dict) -> None:
         from services import alert_level                  # 알림 중요도 (기본 🔕 조용 - 소리 없이)
         lv, text = alert_level.decorate_html("ktr_brief", text)
         if s.get("mid"):
-            await asyncio.to_thread(_tg, "editMessageText", message_id=s["mid"], text=text, parse_mode="HTML",
+            await asyncio.to_thread(_tg, "editMessageText", chat=s.get("cid"), message_id=s["mid"], text=text, parse_mode="HTML",
                                     reply_markup=markup, disable_web_page_preview=True)
         else:
-            r = await asyncio.to_thread(_tg, "sendMessage", text=text, parse_mode="HTML", reply_markup=markup,
+            from services import rooms                       # 📈 흐름방이 있으면 그리로 (services/rooms.py)
+            s["cid"] = rooms.to("ktr_brief", None)
+            r = await asyncio.to_thread(_tg, "sendMessage", chat=s["cid"], text=text, parse_mode="HTML", reply_markup=markup,
                                         disable_web_page_preview=True, **({"disable_notification": True} if lv == "quiet" else {}))
             s["mid"] = ((r or {}).get("result") or {}).get("message_id")
         s["filled"] = filled

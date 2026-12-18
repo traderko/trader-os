@@ -371,7 +371,8 @@ async def loop() -> None:
                 t = await _all_text()
                 if t:
                     lv, t = alert_level.decorate_html("scenario", t)
-                    await asyncio.to_thread(_tg, "sendMessage", text=t, parse_mode="HTML", disable_web_page_preview=True,
+                    await asyncio.to_thread(_tg, "sendMessage", chat=__import__("services.rooms", fromlist=["to"]).to("scenario", None),
+                                            text=t, parse_mode="HTML", disable_web_page_preview=True,
                                             **({"disable_notification": True} if lv == "quiet" else {}))
                 save_cfg({"sent": today})
         except Exception as e:

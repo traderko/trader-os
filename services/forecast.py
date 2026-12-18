@@ -443,7 +443,7 @@ def _tg_send(t: str, mk: dict) -> None:
     lv, t = alert_level.decorate_html("forecast", t)
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
-                      json={"chat_id": c["chat_id"], "text": t, "parse_mode": "HTML", "reply_markup": mk,
+                      json={"chat_id": __import__("services.rooms", fromlist=["to"]).to("forecast", c["chat_id"]), "text": t, "parse_mode": "HTML", "reply_markup": mk,
                             "disable_web_page_preview": True, **({"disable_notification": True} if lv == "quiet" else {})}, timeout=10)
     except Exception as e:
         print(f"[forecast] 텔레그램 실패: {e}")
