@@ -102,6 +102,6 @@ def clean_label(text: str | None) -> str | None:
 
 
 def acc_name(a) -> str:
-    """목록에 보일 계좌 이름 - '메인 · 87934617' (이름이 없으면 번호만)"""
+    """목록에 보일 계좌 이름 - '메인 · 12345678' (이름이 없으면 번호만)"""
     lab = getattr(a, "label", None)
     return f"{lab} · {a.account_number}" if lab else str(a.account_number)

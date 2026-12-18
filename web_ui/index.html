@@ -1675,9 +1675,9 @@ async function loadAccounts() {
   applyViewOnly();
   accDefBtn();
 }
-// 계좌 고르기 목록 - '★ 메인 · 87934617 · Infinox · $1,234' (보관한 계좌는 뺌)
+// 계좌 고르기 목록 - '★ 메인 · 12345678 · Infinox · $1,234' (보관한 계좌는 뺌)
 function accOpts() {
-  // '★ 메인 · 87934617 · $1,234' - 이름 · 마지막 잔고(평가금)를 같이 보여서 눌러 보지 않아도 구별되게
+  // '★ 메인 · 12345678 · $1,234' - 이름 · 마지막 잔고(평가금)를 같이 보여서 눌러 보지 않아도 구별되게
   const usd = (v) => '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: v >= 1000 ? 0 : 2 });
   const opt = (a) => `<option value="${esc(a.account_number)}">${a.is_default ? '★ ' : ''}${a.label ? esc(a.label) + ' · ' : ''}${esc(a.account_number)}`
     + `${a.broker && a.broker.name ? ' · ' + esc(a.broker.name) : ''}${a.last && a.last.equity != null ? ' · ' + usd(a.last.equity)
