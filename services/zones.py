@@ -197,6 +197,51 @@ def find_am(h1: list[dict]) -> list[dict]:
     return live[-AM_MAX:]
 
 
+US_MAX = 10                  # 미장 되돌림봉 최대 개수
+
+
+def find_usrev(h1: list[dict]) -> list[dict]:
+    """미장 되돌림봉 (직선님 무따기 프로) - 미장(뉴욕 09:30 시작 ~ 16:00) 1시간봉 중 가장 낮은(높은) 봉이고,
+    그 뒤 같은 미장 안에서 종가가 그 저가(고가)에서 미장 KTR(뉴욕 09시 봉 = 장 시작을 품은 1시간봉 폭) 1개 이상 반대로 마감 = 방향이 꺾인 봉.
+    봉 전체(고가~저가)가 매물대 · 아래(지지)면 매수 우위, 위(저항)면 매도 우위. 아직 안 뚫린 것만 [{side 1=저항 · -1=지지, hi, lo, t}]"""
+    NYZ = ZoneInfo("America/New_York")
+    out, day = [], None
+    lo_b = hi_b = None
+    ktr = 0.0
+    lo_done = hi_done = False
+    for i, c in enumerate(h1):
+        if c.get("c") is None:
+            continue
+        ny = datetime.fromtimestamp(c["t"], NYZ)
+        if not 9 <= ny.hour <= 16 or ny.weekday() >= 5:
+            continue
+        if ny.date() != day or ny.hour == 9:               # 새 미장
+            day = ny.date()
+            ktr = c["h"] - c["l"] if ny.hour == 9 else 0.0
+            lo_b = hi_b = None
+            lo_done = hi_done = False
+        if lo_b is None or c["l"] < lo_b[1]["l"]:
+            lo_b, lo_done = (i, c), False
+        if hi_b is None or c["h"] > hi_b[1]["h"]:
+            hi_b, hi_done = (i, c), False
+        if ktr <= 0:
+            continue
+        if not lo_done and i > lo_b[0] and c["c"] >= lo_b[1]["l"] + ktr:
+            b = lo_b[1]
+            out.append({"side": -1, "hi": b["h"], "lo": b["l"], "t": b["t"], "i": lo_b[0]})
+            lo_done = True
+        if not hi_done and i > hi_b[0] and c["c"] <= hi_b[1]["h"] - ktr:
+            b = hi_b[1]
+            out.append({"side": 1, "hi": b["h"], "lo": b["l"], "t": b["t"], "i": hi_b[0]})
+            hi_done = True
+    live = []
+    for z in out:                                         # 종가가 봉 끝을 넘으면 뚫림
+        later = [x.get("c") for x in h1[z["i"] + 1:] if x.get("c") is not None]
+        if not any((cl > z["hi"]) if z["side"] == 1 else (cl < z["lo"]) for cl in later):
+            live.append(z)
+    return live[-US_MAX:]
+
+
 def _sd(xs: list[float]) -> float:
     m = sum(xs) / len(xs)
     return (sum((x - m) ** 2 for x in xs) / len(xs)) ** 0.5
@@ -288,6 +333,7 @@ async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool
         b["range"] = bool(box_atr and b["hi"] - b["lo"] > RANGE_K * box_atr)
     am = find_am(done)
     bob = find_bob(done)
+    usrev = find_usrev(done)
     levels = key_levels(h1)
     if _opened is not None:                                  # 시가박스 = 지금 장(아시아 · 유로 · 미장) 첫 1시간봉 고가 · 저가 (다 만들어진 뒤에만)
         o = _opened.timestamp()
@@ -298,7 +344,7 @@ async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool
     peaks = profile(fine[:-1], binw)[:SHOW_PEAKS]
     for z in peaks:
         z["ma"] = bool(ma and atr and abs(z["mid"] - ma) <= NEAR * atr)
-    r = {"group": group, "days": days, "boxes": boxes, "zones": peaks, "ma": ma, "am": am, "bob": bob, "levels": levels,
+    r = {"group": group, "days": days, "boxes": boxes, "zones": peaks, "ma": ma, "am": am, "bob": bob, "usrev": usrev, "levels": levels,
          "trend": None if ma is None or ma_old is None else ("up" if ma > ma_old else "down"), "atr": atr, "at": now.isoformat()}
     if cache:
         _cache[(group, days)] = (now, r)
@@ -374,6 +420,10 @@ def text(r: dict, price: float | None) -> str:
     peaks = [f"{'█' * max(1, round(z['vol'] / 20)):<5} {_p(z['mid'], g)}{dist(z['lo'], z['hi'])}{' · 이평 겹침' if z['ma'] else ''}"
              for z in sorted(r["zones"], key=lambda z: -z["mid"])]
     body = "<b>▭ 박스</b> (1시간봉에서 옆으로 머문 구간)\n<pre>" + html.escape("\n".join(rows) or "없음") + "</pre>"
+    us = [f"{'⤴ 지지' if z['side'] == -1 else '⤵ 저항'} {_p(z['lo'], g)}~{_p(z['hi'], g)}{dist(z['lo'], z['hi'])} ({_hm(z['t'])})"
+          for z in sorted(sorted(r.get("usrev") or [], key=lambda z: abs((z["lo"] + z["hi"]) / 2 - (price or 0)))[:4], key=lambda z: -z["hi"])]
+    if us:
+        body += "\n<b>미장 되돌림봉</b> (미장에서 방향을 꺾은 봉 · 지지면 매수 · 저항이면 매도 우위)\n<pre>" + html.escape("\n".join(us)) + "</pre>"
     if peaks:
         body += "\n<b>거래량 봉우리</b> (거래가 가장 많이 몰린 가격)\n<pre>" + html.escape("\n".join(peaks)) + "</pre>"
     tips = ("\n<i>매물대 혼자서는 반등 · 뚫림이 반반입니다. 방향은 흐름이 정하고, 매물대는 들어갈 자리와 손절 자리를 알려 줍니다.\n"
@@ -507,6 +557,8 @@ def _alert_levels(r: dict) -> list[tuple]:
             out += [(k + ":hi", z["hi"], z["hi"], "bob_news_hi", z), (k + ":lo", z["lo"], z["lo"], "bob_news_lo", z)]
         else:
             out.append((k, z["lo"], z["hi"], "bob", z))
+    for z in r.get("usrev") or []:
+        out.append((f"us{z['t']}{z['side']}", z["lo"], z["hi"], "usrev", z))
     for name, p in r.get("levels") or []:
         out.append((f"lv:{name}:{p:.2f}", p, p, "level", name))
     if r.get("ma"):
@@ -533,6 +585,8 @@ def _what(kind: str, b, lo: float, hi: float, g: str) -> str:
         return f"{'상승' if b['side'] == 1 else '하락'} BOB {_p(lo, g)}~{_p(hi, g)} ({_hm(b['t'])})"
     if kind in ("bob_news_hi", "bob_news_lo"):
         return f"BOB 뉴스봉 {'고점' if kind == 'bob_news_hi' else '저점'} {_p(lo, g)} ({_hm(b['t'])})"
+    if kind == "usrev":
+        return f"미장 되돌림봉 {'지지' if b['side'] == -1 else '저항'} {_p(lo, g)}~{_p(hi, g)} ({_hm(b['t'])})"
     if kind == "level":
         return f"{b} {_p(lo, g)}"
     return f"1시간 120이평 {_p(lo, g)}"
@@ -547,7 +601,7 @@ def _short(kind: str, b) -> str:
     if kind == "level":
         return str(b)
     return {"box": "박스", "range_top": "횡보 위끝", "range_bot": "횡보 아래끝", "am": "AM", "am_news": "AM 뉴스꼬리",
-            "bob": "BOB", "bob_news_hi": "BOB 뉴스 고점", "bob_news_lo": "BOB 뉴스 저점", "ma": "1시간 120이평"}.get(kind, kind)
+            "bob": "BOB", "usrev": "미장 되돌림봉", "bob_news_hi": "BOB 뉴스 고점", "bob_news_lo": "BOB 뉴스 저점", "ma": "1시간 120이평"}.get(kind, kind)
 
 
 def chart_png(group: str, cs: list[dict], hit: tuple, others: list[tuple], side: str, price: float, atr: float) -> bytes | None:
@@ -784,6 +838,8 @@ def _entry_zones(r: dict) -> list[tuple[str, float, float]]:
     for z in r.get("bob") or []:
         if not z["news"]:
             out.append(("상승 BOB" if z["side"] == 1 else "하락 BOB", z["lo"], z["hi"]))
+    for z in r.get("usrev") or []:
+        out.append(("미장 되돌림봉", z["lo"], z["hi"]))
     return [z for z in out if z[2] > z[1]]
 
 
