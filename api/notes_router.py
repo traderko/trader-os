@@ -1,7 +1,7 @@
 """📘 나의 노트 (웹 '📘 노트' 탭) - services/notes.py
 
-  GET /notes?book=me|jikill        {text, updated, book}   (me = 내 노트 · jikill = 지킬님 노트)
-  PUT /notes?book=me|jikill        {text} 전체 바꾸기
+  GET /notes?book=me|mudda|pro|jikill        {text, updated, book}   (me = 내 노트 · jikill = 지킬님 노트)
+  PUT /notes?book=me|mudda|pro|jikill        {text} 전체 바꾸기
   GET /notes/img/이름 · POST /notes/img (사진 올리기 → ![사진](img:이름))  - data/notes_img
 """
 from __future__ import annotations

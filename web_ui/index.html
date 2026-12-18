@@ -1138,7 +1138,7 @@
   <section class="panel">
     <div class="risk-head"><h2 id="ntTitle">📘 나의 노트</h2><span class="muted" id="ntAt"></span>
       <button class="btn small ghost" id="ntReload" title="다시 불러오기">↻</button><button class="btn small" id="ntEdit">✏️ 고치기</button></div>
-    <div class="ntbooks" id="ntBooks"><button class="btn" data-book="me">📘 내 노트</button><button class="btn" data-book="mudda">📗 무따기</button><button class="btn" data-book="jikill">🎓 지킬님</button></div>
+    <div class="ntbooks" id="ntBooks"><button class="btn" data-book="me">📘 내 노트</button><button class="btn" data-book="mudda">📗 무따기</button><button class="btn" data-book="pro">📙 무따기 프로</button><button class="btn" data-book="jikill">🎓 지킬님</button></div>
     <div id="ntView" class="ntview"></div>
     <div id="ntEditBox" hidden>
       <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
@@ -5839,10 +5839,10 @@ function ntRender(t) {
   }
   return h + (ul ? '</ul>' : '');
 }
-function ntBook() { if (!lv.ntBook) { const v = store.get('ntBook', 'me'); lv.ntBook = ['me', 'jikill', 'mudda'].includes(v) ? v : 'me'; } return lv.ntBook; }
+function ntBook() { if (!lv.ntBook) { const v = store.get('ntBook', 'me'); lv.ntBook = ['me', 'jikill', 'mudda', 'pro'].includes(v) ? v : 'me'; } return lv.ntBook; }
 function ntBooksDraw() {
   for (const b of $('ntBooks').querySelectorAll('button')) b.classList.toggle('primary', b.dataset.book === ntBook());
-  $('ntTitle').textContent = { jikill: '🎓 지킬님 노트', mudda: '📗 무따기 노트' }[ntBook()] || '📘 나의 노트';
+  $('ntTitle').textContent = { jikill: '🎓 지킬님 노트', mudda: '📗 무따기 노트', pro: '📙 무따기 프로 노트' }[ntBook()] || '📘 나의 노트';
 }
 $('ntBooks').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-book]'); if (!b || b.dataset.book === ntBook()) return;

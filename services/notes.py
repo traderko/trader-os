@@ -7,6 +7,7 @@
   me     = data/notes.md         📘 내 노트
   jikill = data/notes_jikill.md  🎓 지킬님 (카페 글 정리) - /노트 지킬 · /노트 지킬 3
   mudda  = data/notes_mudda.md   📗 무따기 (직선님 기본 강의 정리) - /노트 무따기 · /노트 무따기 2
+  pro    = data/notes_mudda_pro.md 📙 무따기 프로 (직선님 프로 강의 정리) - /노트 프로 · /노트 프로 2
   처음 한 번: notes_jikill.md 가 없으면 notes.md 의 '## 지킬님…' 묶음을 옮겨 담음 (notes.md 에서는 빠짐)
 """
 from __future__ import annotations
@@ -20,7 +21,8 @@ from zoneinfo import ZoneInfo
 from services.settings_service import DATA_DIR
 
 PATH = os.path.join(DATA_DIR, "notes.md")
-BOOKS = {"me": ("notes.md", "📘 내 노트"), "mudda": ("notes_mudda.md", "📗 무따기"), "jikill": ("notes_jikill.md", "🎓 지킬님")}   # 버튼 · 목록 순서
+BOOKS = {"me": ("notes.md", "📘 내 노트"), "mudda": ("notes_mudda.md", "📗 무따기"), "pro": ("notes_mudda_pro.md", "📙 무따기 프로"),
+         "jikill": ("notes_jikill.md", "🎓 지킬님")}   # 버튼 · 목록 순서
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT = ("## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n"
            "## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n")
@@ -29,6 +31,7 @@ MAX = 200_000
 
 DEFAULT_JIKILL = "## 지킬님\n- (카페 글에서 가져갈 것)\n"
 DEFAULT_MUDDA = "## 무따기\n- (강의에서 가져갈 것)\n"
+DEFAULT_PRO = "## 무따기 프로\n- (강의에서 가져갈 것)\n"
 
 
 def path(book: str = "me") -> str:
@@ -75,7 +78,7 @@ def load(book: str = "me") -> str:
         with open(path(book), encoding="utf-8") as f:
             return f.read()
     except OSError:
-        return {"jikill": DEFAULT_JIKILL, "mudda": DEFAULT_MUDDA}.get(book, DEFAULT)
+        return {"jikill": DEFAULT_JIKILL, "mudda": DEFAULT_MUDDA, "pro": DEFAULT_PRO}.get(book, DEFAULT)
 
 
 def save(text: str, book: str = "me") -> str:
@@ -129,7 +132,7 @@ def _tg(sec: list[tuple[str, list[str]]], only: int | None, book: str = "me") ->
             s = html.escape(re.sub(r"!\[([^\]]*)\]\(img:[^)]+\)", r"🖼 \1 (웹 노트에서)", ln.strip()))
             s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
             L.append("• " + s[2:] if s.startswith("- ") else "  " + s)
-    L.append("\n<i>/노트 3 = 3번 묶음만 · /노트 지킬 · /노트 무따기 = 다른 노트 · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>")
+    L.append("\n<i>/노트 3 = 3번 묶음만 · /노트 무따기 · /노트 프로 · /노트 지킬 = 다른 노트 · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>")
     return "\n".join(L)
 
 
@@ -148,8 +151,12 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     w0 = a.split()[0] if a.split() else ""
     if w0 in ("지킬", "지킬님", "jikill"):
         book, a = "jikill", " ".join(a.split()[1:])
+    elif w0 in ("프로", "무따기프로", "pro"):
+        book, a = "pro", " ".join(a.split()[1:])
     elif w0 in ("무따기", "mudda"):
         book, a = "mudda", " ".join(a.split()[1:])
+        if a.split() and a.split()[0] in ("프로", "pro"):         # /노트 무따기 프로
+            book, a = "pro", " ".join(a.split()[1:])
     sec = sections(load(book))
     only = int(a) if a.isdigit() else None
     text = _tg(sec, only, book)
