@@ -927,7 +927,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
-    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
+    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ha" title="하이킨아시 캔들 - 평균으로 다듬은 봉 (추세 · 들고 가기 보기 쉽게). 봉 모양만 바뀌고 매물대 · 가격선 · 주문 · 현재가는 실제 가격 그대로">하이킨아시</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvSync" title="차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 어디에 저장할지 - 💾 이 브라우저만 / ☁️ 서버(폰 · PC 같이)">💾 브라우저 저장</button>
@@ -5645,7 +5645,7 @@ async function lvEnter() {
   lv.key = key; clearTimeout(lv.timer);
   lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
-  lv.cs = []; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0; lv.boxData = null; lv.ret = null; lv.retT = 0;
+  lv.cs = []; lv.ha = null; lv.haPL = null; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0; lv.boxData = null; lv.ret = null; lv.retT = 0;
   lv.meas = null; lv.mpend = null; lv.mhover = null; lv.mmode = false;
   lv.et = null; lv.etN = 0; $('etBadge').hidden = true; $('etPop').hidden = true;
   lvLoading(true);
@@ -5707,7 +5707,7 @@ async function lvTick(first) {
     lv.d = d;
     const cs = d.candles.map((c) => ({ ...c, time: c.time + KST_SEC }));
     if (first || !lv.cs.length) {
-      lv.cs = cs; lv.times.length = 0; cs.forEach((c) => lv.times.push(c.time)); lv.cand.setData(cs);
+      lv.cs = cs; lv.times.length = 0; cs.forEach((c) => lv.times.push(c.time)); lvCandSet();
       const n = cs.length;
       if (n) {
         // 종목 · 봉 간격마다 마지막으로 보던 위치 · 줌 (맨 오른쪽 봉 기준) - 없으면 최근 150 / 120 봉
@@ -5730,7 +5730,7 @@ async function lvTick(first) {
         const L = lv.cs[lv.cs.length - 1];
         if (c.time < L.time) continue;
         if (c.time === L.time) lv.cs[lv.cs.length - 1] = c; else { lv.cs.push(c); lv.times.push(c.time); }
-        lv.cand.update(c);
+        lvCandUpd();
       }
     }
     lvIndicators(); lvPositions(d); lvRiskBar(d.risk); lvYSave();
@@ -5785,10 +5785,34 @@ function lvYLoad() {
 }
 // 박스 · 가격선 켜기 · 끄기 (#lvLay) - 기본 다 켬
 const LV_LAY_OF = { box: 'box', range: 'range', am_r: 'am', am_s: 'am', bob_u: 'bob', bob_d: 'bob', ob: 'ob' };
-function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, ck: true, ...(store.get('lvLay', {}) || {}) }; }
+function lvLayOn() { return { box: true, range: true, am: true, bob: true, ob: true, lvl: true, ret: true, edge: true, ck: true, ha: false, ...(store.get('lvLay', {}) || {}) }; }
 /* ── 더캔이지추격깨 우위표 (차트 위) - 새 봉이 마감할 때마다 서버에서 (같은 마감 봉은 서버가 저장해 둔 것) ── */
 const ET_IC = (v) => v > 0 ? '🟢' : v < 0 ? '🔴' : '⚪';
 /* 단타 점검표 7칸 - 칸을 누르면 직접 바꿈 (자동 → 매수 → 매도 → 중립 → 자동) · 자동 판정이 바뀌면 직접 바꾼 것은 풀림 */
+/* 하이킨아시 (보이는 봉만) - lv.cs 는 늘 실제 봉 (지표 · 매물대 · 주문 · 우위표 · 점검표는 실제 가격)
+   종가 = (시+고+저+종)/4 · 시가 = 직전 하이킨아시 (시가+종가)/2 · 고 · 저 = 실제 고저와 위 둘 중 큰 · 작은 값
+   켜면 봉 오른쪽 가격표는 숨기고, 실제 현재가 선을 따로 그림 (하이킨아시 종가는 평균이라 실제 가격과 다름) */
+function lvHaNext(p, c) {
+  const hc = (c.open + c.high + c.low + c.close) / 4, ho = p ? (p.open + p.close) / 2 : (c.open + c.close) / 2;
+  return { time: c.time, open: ho, high: Math.max(c.high, ho, hc), low: Math.min(c.low, ho, hc), close: hc };
+}
+function lvCandSet() {
+  if (!lv.cand) return;
+  const on = !!lvLayOn().ha;
+  if (on) { lv.ha = []; for (const c of lv.cs) lv.ha.push(lvHaNext(lv.ha[lv.ha.length - 1], c)); } else lv.ha = null;
+  lv.cand.setData(on ? lv.ha : lv.cs);
+  lv.cand.applyOptions({ lastValueVisible: !on, priceLineVisible: !on });
+  if (lv.haPL) { try { lv.cand.removePriceLine(lv.haPL); } catch (e) { /* 이미 지워짐 */ } lv.haPL = null; }
+  if (on && lv.cs.length) lv.haPL = lv.cand.createPriceLine({ price: lv.cs[lv.cs.length - 1].close, color: '#E6E8EE', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '현재가' });
+}
+function lvCandUpd() {
+  const c = lv.cs[lv.cs.length - 1];
+  if (!lv.ha) { lv.cand.update(c); return; }
+  const n = lv.cs.length;
+  if (lv.ha.length === n) lv.ha[n - 1] = lvHaNext(lv.ha[n - 2], c); else lv.ha.push(lvHaNext(lv.ha[lv.ha.length - 1], c));
+  lv.cand.update(lv.ha[n - 1]);
+  if (lv.haPL) lv.haPL.applyOptions({ price: c.close });
+}
 async function ckLoad() {
   if (!lv.chart || !lvLayOn().ck) { ckDraw(); return; }
   const key = lv.key;
@@ -6391,6 +6415,7 @@ $('lvLay').onclick = (e) => {
   lvBoxDraw(); lvDrawRedraw();
   if (b.dataset.v === 'edge') { if (on.edge) etLoad(); else etDraw(); }
   if (b.dataset.v === 'ck') { if (on.ck) ckLoad(); else ckDraw(); }
+  if (b.dataset.v === 'ha') lvCandSet();
 };
 lvLayBtns();
 $('lvInd').onclick = (e) => {
