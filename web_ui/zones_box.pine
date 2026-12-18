@@ -367,7 +367,7 @@ if amOn and barstate.isconfirmed and array.size(amBx) > 0
 // ── 미장 되돌림봉 (직선님 무따기 프로) ──
 //   미장 전 추세(미장 시작 직전 1시간봉 20이평이 3봉 전보다 아래 = 하락 · 위 = 상승)를 미장(뉴욕 09시 봉 ~ 16시 봉)에서 처음 바꾼 1시간봉:
 //   하락이었으면 '양봉 · 직전 봉 고가 위 마감' 첫 봉, 상승이었으면 '음봉 · 직전 봉 저가 아래 마감' 첫 봉.
-//   그 뒤 같은 미장 안에서 그 봉 종가에서 미장 KTR(뉴욕 09시 봉 폭) 1개 이상 더 가야 확정 · 미장마다 하나 (서버 services/zones.py find_usrev 와 같은 규칙)
+//   그 뒤 같은 미장 안에서 그 봉 종가에서 미장 KTR 1개 이상 더 가야 확정 · 미장마다 하나 (서버 services/zones.py find_usrev 와 같은 규칙)
 [uH, uL, uO, uC, uT, uPH, uPL, uM1, uM4] = request.security(syminfo.tickerid, "60",
      [high[1], low[1], open[1], close[1], time[1], high[2], low[2], ta.sma(close, 20)[2], ta.sma(close, 20)[5]], lookahead = barmerge.lookahead_on)
 var usBx   = array.new<box>()
@@ -399,7 +399,7 @@ if usOn and timeframe.in_seconds() <= 3600 and not na(uT) and uT != nz(usLastT)
     nyD = dayofweek(uT, "America/New_York")
     if nyH >= 9 and nyH <= 16 and nyD != dayofweek.saturday and nyD != dayofweek.sunday
         nyDay = dayofmonth(uT, "America/New_York")
-        if na(usDay) or nyDay != usDay               // 새 미장 - 기존 추세(직전 봉까지 20이평 기울기) · KTR(장 시작을 품은 봉 폭)
+        if na(usDay) or nyDay != usDay               // 새 미장 - 기존 추세(직전 봉까지 20이평 기울기) · KTR
             usDay := nyDay
             usKtr := nyH == 9 ? uH - uL : 0.0
             usTrend := na(uM1) or na(uM4) ? 0 : uM1 > uM4 ? 1 : uM1 < uM4 ? -1 : 0

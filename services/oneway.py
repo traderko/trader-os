@@ -175,7 +175,7 @@ async def _ktrs(aid: int, group: str, sid: str, opened: datetime, now: datetime)
             out[tf] = _ktr_cache[key]
             continue
         if now < opened + timedelta(minutes=grid.TIMEFRAMES[tf][1]):
-            continue                                  # 첫 봉이 아직 안 끝남
+            continue                                  # KTR 봉이 아직 안 끝남
         try:
             start, end = grid._window([opened], tf, now)
             candles = await grid._candles(aid, group, "mt5", tf, start, end)
@@ -796,7 +796,7 @@ async def status_text() -> str:
                 err = str(getattr(e, "detail", e))[:120]
         L.append("")
         if not m:
-            L.append(f"{html.escape(_label(group))}: {html.escape(err) or 'KTR을 아직 못 구함 (장 시작 첫 봉 전이거나 MT5 연결 안 됨)'}")
+            L.append(f"{html.escape(_label(group))}: {html.escape(err) or 'KTR을 아직 못 구함 (장 시작 직후이거나 MT5 연결 안 됨)'}")
             continue
         L.append(f"<b>{html.escape(_label(group))}</b> · {m['session']} · 장 폭 {_p(m['hi'] - m['lo'])}")
         L.append("   <i>숫자 = 오늘 KTR 배수 (괄호 = 평소 KTR 배수) · 평소 = 지난 20거래일 같은 장 시작 봉 평균</i>")
