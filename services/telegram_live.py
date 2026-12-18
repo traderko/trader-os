@@ -25,6 +25,7 @@
 # 상태: data/telegram_live.json (고정 메시지 번호, getUpdates offset) - 서버를 재시작해도 같은 메시지를 이어서 고침
 
 import asyncio
+import math
 import html
 import json
 import os
@@ -581,7 +582,7 @@ class TelegramLive:
             who = (f"{str(num)[-4:]} " if many_acc else "") + f"{sym} {'BUY' if typ == 0 else 'SELL'}" + (f" {n}개" if n > 1 else "")
             row = [{"text": f"🛑 SL · {who}"[:40], "callback_data": f"pos:sl:{key}"},
                    {"text": "🎯 TP", "callback_data": f"pos:tp:{key}"},
-                   {"text": "⚖️ 본전", "callback_data": f"pos:be:{key}"}]
+                   {"text": "⚖️ 본절", "callback_data": f"pos:be:{key}"}]
             if mixed:                                  # SL/TP 가 제각각 - 가장 많이 걸린 값으로 전부 맞추기
                 row.append({"text": "📋 맞추기", "callback_data": f"pos:sameall:{aid}:{ticket}"})
             rows.append(row)
@@ -857,11 +858,22 @@ class TelegramLive:
             return "포지션 없음"
         if field == "be":
             vol = sum(p["volume"] for p in targets)
-            price = sum(p["price_open"] * p["volume"] for p in targets) / vol
+            avg = sum(p["price_open"] * p["volume"] for p in targets) / vol
+            price = avg
+            try:                                    # 본절 = 수수료 · 스왑까지 넣어 닿아도 순손익 0 이 되는 가격 (평단에서 이익 쪽으로 조금)
+                at, _, _ = await self._at_price(aid, me, targets)
+                base, slope = at(avg), at(avg + 1) - at(avg)
+                if slope:
+                    price = avg - base / slope
+            except Exception as e:
+                print(f"[telegram_live] 본절(수수료 포함) 계산 실패 - 평단으로: {e}")
             if isinstance(me.get("digits"), int):
+                step = 10 ** -me["digits"]
+                buy = me["type"] == 0               # 반올림이 손실 쪽으로 가지 않게 (매수는 올림 · 매도는 내림)
+                price = (math.ceil(price / step - 1e-9) if buy else math.floor(price / step + 1e-9)) * step
                 price = round(price, me["digits"])
             self._bg(self._apply_level(client, token, chat_id, aid, "sl", price, targets, me))
-            return "본전 SL 설정 중"
+            return "본절 SL (수수료 포함) 설정 중"
         cur = targets[0].get(field) if len(targets) == 1 else None
         label = "SL(손절)" if field == "sl" else "TP(익절)"
         name = label.split('(')[0]
