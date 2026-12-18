@@ -589,6 +589,8 @@ def _tg(text: str) -> None:
     if not (c["bot_token"] and c["chat_id"]):
         return
     lv, text = alert_level.decorate_html("edge_table", text)
+    if lv == "off":                                  # 🚫 끔 (/중요도)
+        return
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
                       json={"chat_id": __import__("services.rooms", fromlist=["to"]).to("edge_table", c["chat_id"]), "text": text, "parse_mode": "HTML", "disable_web_page_preview": True,

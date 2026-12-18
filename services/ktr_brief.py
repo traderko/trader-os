@@ -352,6 +352,8 @@ async def _brief_once(now: datetime, st: dict) -> None:
                                        for g in c["groups"]]]}
         from services import alert_level                  # 알림 중요도 (기본 🔕 조용 - 소리 없이)
         lv, text = alert_level.decorate_html("ktr_brief", text)
+        if lv == "off":                                   # 🚫 끔 (/중요도)
+            return
         if s.get("mid"):
             await asyncio.to_thread(_tg, "editMessageText", chat=s.get("cid"), message_id=s["mid"], text=text, parse_mode="HTML",
                                     reply_markup=markup, disable_web_page_preview=True)

@@ -1223,7 +1223,7 @@ async def read_alerts():
     from services import alert_level as al
     c = al.cfg()
     return {"levels": list(al.LEVELS), "level_kr": al.LEVEL_KR,
-            "categories": [{"kind": k, "label": lb, "group": g, "default": d, "level": c["levels"][k]} for k, lb, d, g in al.CATEGORIES],
+            "categories": [{"kind": k, "label": lb, "group": g, "default": al._DEFAULT_LEVEL.get(k, d), "level": c["levels"][k]} for k, lb, d, g in al.CATEGORIES],
             "urgent_chat_id": c["urgent_chat_id"], "repeat_min": c["repeat_min"], "repeat_max": c["repeat_max"]}
 
 

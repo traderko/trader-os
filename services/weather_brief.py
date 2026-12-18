@@ -356,8 +356,9 @@ async def loop(live=None) -> None:
                     and due <= now < due + timedelta(hours=3)):
                 text = await _morning_text(c, now.date())
                 lv, text = alert_level.decorate_html("weather", text)
-                await asyncio.to_thread(_tg, "sendMessage", text=text, parse_mode="HTML", reply_markup=cond_markup(today),
-                                        disable_web_page_preview=True, **({"disable_notification": True} if lv == "quiet" else {}))
+                if lv != "off":                                  # 🚫 끔 (/중요도)
+                    await asyncio.to_thread(_tg, "sendMessage", text=text, parse_mode="HTML", reply_markup=cond_markup(today),
+                                            disable_web_page_preview=True, **({"disable_notification": True} if lv == "quiet" else {}))
                 save_cfg({"sent": today})
         except Exception as e:
             print(f"[weather] 아침 날씨 실패: {e}")

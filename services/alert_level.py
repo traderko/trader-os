@@ -23,8 +23,8 @@ import os
 import time
 import uuid
 
-LEVELS = ("urgent", "high", "normal", "quiet")
-LEVEL_KR = {"urgent": "🔴 긴급", "high": "🟠 중요", "normal": "⚪ 보통", "quiet": "🔕 조용"}
+LEVELS = ("urgent", "high", "normal", "quiet", "off")
+LEVEL_KR = {"urgent": "🔴 긴급", "high": "🟠 중요", "normal": "⚪ 보통", "quiet": "🔕 조용", "off": "🚫 끔"}
 DEFAULTS = {"urgent_chat_id": "", "repeat_min": 3, "repeat_max": 5}
 URGENT_HEAD = "🔴🔴🔴 긴급 🔴🔴🔴"
 LINE = "━━━━━━━━━━━━━━"
@@ -89,6 +89,11 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("weather", "아침 날씨 · 컨디션 체크", "normal", "생활"),
 ]
 _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}
+# 기본으로 꺼 두는 시장 분석 알림 (매물대 · 원웨이 · 우위표 …) - 체결 · 잠금 · 손실 · 증거금 같은 기본 알림은 켜 둠
+#   2026-12-18 사용자 요청: 기본 알림 빼고 다 끔. 예전에 중요도를 따로 정해 뒀어도 한 번은 끔(off_v1) → 그 뒤로는 /중요도 에서 켜면 켜짐
+DEFAULT_OFF = ("oneway", "zone", "ktr_brief", "scenario", "regime", "forecast", "edge_table", "retrace", "double_pattern", "ma_touch", "weather")
+for _k in DEFAULT_OFF:
+    _DEFAULT_LEVEL[_k] = "off"
 # 보내는 곳이 쓰는 이름 → 위 목록의 kind
 # 긴급이어도 다시 알림 · 확인 버튼을 붙이지 않는 것 (자기 버튼 · 카운트다운이 있는 알림)
 NO_REPEAT = {"nosl_guard"}
@@ -106,7 +111,10 @@ def cfg() -> dict:
         out["repeat_max"] = min(20, max(0, int(raw.get("repeat_max", DEFAULTS["repeat_max"]))))
     except (TypeError, ValueError):
         pass
-    lv = raw.get("levels") or {}
+    lv = dict(raw.get("levels") or {})
+    if not raw.get("off_v1"):                       # 한 번은 시장 분석 알림을 끔 (예전에 정해 둔 중요도보다 먼저)
+        for k in DEFAULT_OFF:
+            lv[k] = "off"
     out["levels"] = {k: (lv.get(k) if lv.get(k) in LEVELS else d) for k, d in _DEFAULT_LEVEL.items()}
     return out
 
@@ -114,6 +122,9 @@ def cfg() -> dict:
 def save(patch: dict) -> dict:
     from services.settings_service import get_settings, update_settings
     cur = dict(get_settings().get("alerts") or {})
+    if not cur.get("off_v1"):                       # 처음 바꿀 때 지금 보이는 중요도(꺼 둔 것 포함)를 그대로 저장
+        cur["levels"] = dict(cfg()["levels"])
+        cur["off_v1"] = True
     if "levels" in patch:
         lv = dict(cur.get("levels") or {})
         lv.update({k: v for k, v in (patch.pop("levels") or {}).items() if k in _DEFAULT_LEVEL and v in LEVELS})
@@ -141,6 +152,11 @@ def level_of(kind: str | None) -> str:
     if k.startswith("guide:"):
         return lv.get("guide", "normal")
     return "normal"
+
+
+def is_off(kind: str | None) -> bool:
+    """🚫 끔 - 아예 안 보냄 (텔레그램 · 앱 푸시 둘 다)"""
+    return level_of(kind) == "off"
 
 
 def kind_from_payload(payload: str | None) -> str | None:
@@ -183,6 +199,8 @@ async def send_html(live, client, kind: str | None, text: str, markup: dict | No
     if not (t["bot_token"] and t["chat_id"]):
         return {"ok": False}
     lv, text = decorate_html(kind, text)
+    if lv == "off":
+        return {"ok": True, "off": True}
     rows = list((markup or {}).get("inline_keyboard") or [])
     targets = [t["chat_id"]]
     if lv == "urgent":
@@ -330,11 +348,12 @@ def _view(page: int = 0) -> tuple[str, dict]:
     rows.append(nav)
     rows.append([{"text": "🔔 긴급 알림 시험", "callback_data": "al:t"}])
     uc = c["urgent_chat_id"]
-    text = ("🔔 <b>알림 중요도</b> — 버튼을 누를 때마다 🔴 긴급 → 🟠 중요 → ⚪ 보통 → 🔕 조용 순서로 바뀜\n"
+    text = ("🔔 <b>알림 중요도</b> — 버튼을 누를 때마다 🔴 긴급 → 🟠 중요 → ⚪ 보통 → 🔕 조용 → 🚫 끔 순서로 바뀜\n"
             "🔴 긴급: 큰 머리말 + [✅ 확인] 누를 때까지 "
             f"{c['repeat_min']}분마다 다시 (최대 {c['repeat_max']}번)"
             + (f" · 긴급 대화방 {html.escape(uc)} 에도" if uc else "") + "\n"
-            "🟠 중요: 머리말 · ⚪ 보통: 그대로 · 🔕 조용: 알림음 없이\n\n"
+            "🟠 중요: 머리말 · ⚪ 보통: 그대로 · 🔕 조용: 알림음 없이 · 🚫 끔: 안 보냄\n"
+            "<i>매물대 · 원웨이 · 우위표 같은 시장 분석 알림은 기본 🚫 끔 - 필요한 것만 눌러 켜세요</i>\n\n"
             "<i>긴급 전용 대화방: 그룹을 만들어 이 봇을 넣고, 그 그룹에서 /id → /중요도 긴급방 &lt;chat id&gt;\n"
             "다시 알림: /중요도 반복 3 5 (3분마다 최대 5번)</i>")
     return text, {"inline_keyboard": rows}

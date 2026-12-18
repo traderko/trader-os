@@ -266,6 +266,8 @@ def _tg(text_: str, png: bytes | None = None) -> None:
     if not (c["bot_token"] and c["chat_id"]):
         return
     lv, text_ = alert_level.decorate_html("double_pattern", text_)
+    if lv == "off":                                  # 🚫 끔 (/중요도)
+        return
     quiet = {"disable_notification": True} if lv == "quiet" else {}
     if png and len(text_) <= 1000:                       # 사진 설명은 1024자까지
         try:

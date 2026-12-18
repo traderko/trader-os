@@ -441,6 +441,8 @@ def _tg_send(t: str, mk: dict) -> None:
     if not (c["bot_token"] and c["chat_id"]):
         return
     lv, t = alert_level.decorate_html("forecast", t)
+    if lv == "off":                                  # 🚫 끔 (/중요도)
+        return
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
                       json={"chat_id": __import__("services.rooms", fromlist=["to"]).to("forecast", c["chat_id"]), "text": t, "parse_mode": "HTML", "reply_markup": mk,

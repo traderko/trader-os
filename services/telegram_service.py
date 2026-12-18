@@ -50,6 +50,8 @@ class TelegramService:
         try:
             from services import alert_level
             level, title, body = alert_level.decorate_plain(kind, title, body)
+            if level == "off":                              # 🚫 끔 (/중요도)
+                return
             quiet = level == "quiet"
             from services import rooms                      # 📍 매물대방 · 📈 흐름방 등 알림 전용 방 (services/rooms.py)
             chats = [rooms.chat_for_kind(kind)]
