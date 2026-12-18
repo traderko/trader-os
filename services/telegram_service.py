@@ -47,6 +47,8 @@ class TelegramService:
             from services import alert_level
             level, title, body = alert_level.decorate_plain(kind, title, body)
             quiet = level == "quiet"
+            from services import rooms                      # 📺 트뷰방 등 알림 전용 방 (services/rooms.py)
+            chats = [rooms.chat_for_kind(kind)]
             if level == "urgent" and alert_level.norm(kind) not in alert_level.NO_REPEAT:
                 text = f"{title}\n{body}" if title else body
                 aid = alert_level.register(text, None, buttons)

@@ -529,10 +529,10 @@ def _what(kind: str, b, lo: float, hi: float, g: str) -> str:
     return f"1시간 120이평 {_p(lo, g)}"
 
 
-def _notify(title: str, body: str) -> None:
+def _notify(title: str, body: str, kind: str = "zone") -> None:
     try:
         from services.fcm_service import get_fcm_service
-        get_fcm_service().send(title, body, '{"type":"zone"}')
+        get_fcm_service().send(title, body, json.dumps({"type": kind}))
     except Exception as e:
         print(f"[zones] 알림 실패: {e}")
 
@@ -782,7 +782,7 @@ async def tv_hook(raw: str) -> dict:
     side = d.get("side") if d.get("side") in ("지지", "저항") else ""
     title = f"📍 [트뷰] {_label(group) if group else str(d.get('sym') or '')} " + (f"{side} 도착" if side else "알림")
     if st["alert"]:
-        _notify(title, txt)
+        _notify(title, txt, "tv_zone")                      # 📺 트뷰방이 있으면 그리로 (services/rooms.py)
     if side and group and st.get("tp_alert", True):
         try:
             pos_lines = await asyncio.wait_for(_profit_positions(group, side), 20)
@@ -800,7 +800,7 @@ async def tv_hook(raw: str) -> dict:
                 txt + "\n" + "\n".join(pos_lines) +
                 f"\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {'아래' if side == '저항' else '위'} 근처)으로 옮겨 "
                 "이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
-                '{"type":"zone_tp"}')
+                '{"type":"tv_zone_tp"}')
     return {"ok": True}
 
 

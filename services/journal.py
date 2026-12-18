@@ -1593,7 +1593,8 @@ async def _auto_once(st: dict) -> None:
             _save(st)
             try:
                 png, msg = await build_session(aid, g, s)
-                ok, why = await asyncio.to_thread(_send_photo_sync, png, msg)
+                from services import rooms                # 📒 일지방이 있으면 그리로 (services/rooms.py)
+                ok, why = await asyncio.to_thread(_send_photo_sync, png, msg, rooms.chat("journal") or None)
                 if not ok:
                     print(f"[journal] 보내기 실패: {why}")
             except Exception as e:

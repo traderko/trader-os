@@ -92,7 +92,7 @@ _DEFAULT_LEVEL = {k: lv for k, _, lv, _ in CATEGORIES}
 # 보내는 곳이 쓰는 이름 → 위 목록의 kind
 # 긴급이어도 다시 알림 · 확인 버튼을 붙이지 않는 것 (자기 버튼 · 카운트다운이 있는 알림)
 NO_REPEAT = {"nosl_guard"}
-ALIAS = {"trade_lock_consec_clear": "trade_lock_unlocked", "trade_lock_whipsaw_end": "trade_lock_unlocked", "addon": "grid", "guideline": "guide"}
+ALIAS = {"tv_zone": "zone", "tv_zone_tp": "zone_tp", "trade_lock_consec_clear": "trade_lock_unlocked", "trade_lock_whipsaw_end": "trade_lock_unlocked", "addon": "grid", "guideline": "guide"}
 
 
 # ── 설정 ──

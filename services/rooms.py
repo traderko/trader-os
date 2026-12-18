@@ -1,0 +1,109 @@
+"""알림 전용 대화방 - 메인 대화방이 길어서 알림 종류별로 따로 받는 텔레그램 방
+
+  📝 근거방 (reason)  : 진입 · 청산할 때 근거만 짧게 (services/reason_room.py) · /근거방
+  📺 트뷰방  (tv)      : 트레이딩뷰 웹훅 알림 (매물대 지표 alert · 그 익절 자리 알림) · /트뷰방
+  📒 일지방  (journal) : 매매일지 자동 그림 (묶음이 끝나면) · /일지방
+
+  방을 정하면 그 알림은 메인 대신 그 방으로 (중요도를 🔴 긴급으로 바꾼 알림은 메인 + 긴급방 그대로)
+  방에서도 그 방에 맞는 버튼 · 명령은 됨 (근거방: 근거 버튼 · /근거 · 일지방: /일지 · 일지 버튼)
+  만들기: 텔레그램에서 그룹을 만들어 봇을 넣고 → 그 그룹에서 /id → 메인방에서 /트뷰방 -100…  · 끄기: /트뷰방 끄기
+
+설정: settings "rooms" = {"tv": "", "journal": ""} · 근거방은 예전 그대로 settings "reason_room" = {"chat_id": ""}
+"""
+from __future__ import annotations
+
+import asyncio
+
+NAMES = {"reason": "📝 근거방", "tv": "📺 트뷰방", "journal": "📒 일지방"}
+DESC = {"reason": "진입 · 청산할 때 근거만 짧게 (체결 알림은 메인방 그대로)",
+        "tv": "트레이딩뷰 웹훅 알림 (매물대 지표 · 그 익절 자리)",
+        "journal": "매매일지 그림 (묶음이 끝나면 자동)"}
+CMD = {"reason": "/근거방", "tv": "/트뷰방", "journal": "/일지방"}
+# 알림 종류(kind) → 방 (텔레그램 · 푸시 공용 알림 FCMService.send 의 payload type)
+KIND_ROOM = {"tv_zone": "tv", "tv_zone_tp": "tv"}
+
+
+def chat(name: str) -> str:
+    from services.settings_service import get_settings
+    s = get_settings()
+    if name == "reason":
+        return str((s.get("reason_room") or {}).get("chat_id") or "").strip()
+    return str((s.get("rooms") or {}).get(name) or "").strip()
+
+
+def set_chat(name: str, v: str) -> None:
+    from services.settings_service import get_settings, update_settings
+    s = get_settings()
+    if name == "reason":
+        cur = dict(s.get("reason_room") or {})
+        cur["chat_id"] = v
+        update_settings({"reason_room": cur})
+        return
+    cur = dict(s.get("rooms") or {})
+    cur[name] = v
+    update_settings({"rooms": cur})
+
+
+def room_of(cid: str) -> str | None:
+    """이 대화방이 어느 알림방인지 (없으면 None)"""
+    cid = str(cid or "")
+    if not cid:
+        return None
+    for n in NAMES:
+        if chat(n) == cid:
+            return n
+    return None
+
+
+def chat_for_kind(kind: str | None) -> str | None:
+    """이 알림을 보낼 방 - 정해진 방이 있으면 그 방, 아니면 None (= 메인)"""
+    n = KIND_ROOM.get(kind or "")
+    return (chat(n) or None) if n else None
+
+
+def post(name: str, text: str, buttons: list | None = None, room: str | None = None) -> dict:
+    """그 방으로 글자 그대로 보내기 (동기 - asyncio.to_thread 로)"""
+    import requests
+    from services.settings_service import telegram_cfg
+    t = telegram_cfg()
+    room = room or chat(name)
+    if not (t["bot_token"] and room):
+        return {}
+    body = {"chat_id": room, "text": text[:4000], "disable_web_page_preview": True}
+    if buttons:
+        body["reply_markup"] = {"inline_keyboard": buttons}
+    url = f"https://api.telegram.org/bot{t['bot_token']}/sendMessage"
+    try:
+        out = requests.post(url, json=body, timeout=10).json()
+        if not out.get("ok") and buttons:                  # 버튼 때문에 실패하면 버튼 없이라도
+            body.pop("reply_markup", None)
+            out = requests.post(url, json=body, timeout=10).json()
+        return out
+    except Exception as e:
+        print(f"[rooms] {name} 보내기 실패: {e}")
+        return {}
+
+
+async def cmd(live, client, token, cid: str, name: str, arg: str = "") -> None:
+    """/근거방 · /트뷰방 · /일지방  <chat id> | 끄기 | (비우면 지금 상태)"""
+    label, c = NAMES[name], CMD[name]
+    v = (arg or "").strip().split()
+    v = v[0] if v else ""
+    if v in ("끄기", "off"):
+        set_chat(name, "")
+        await live._send(client, token, cid, f"{label}을 껐어요. 이 알림은 다시 메인방으로 와요.")
+        return
+    if v:
+        r = await asyncio.to_thread(post, name, f"{label}이 됐어요 - 여기로 {DESC[name]} 알림이 와요.", None, v)
+        if not r.get("ok"):
+            await live._send(client, token, cid, f"❌ {v} 로 보내지 못했어요. 봇을 그 그룹에 넣었는지, "
+                                                 "그 그룹에서 /id 로 받은 숫자(보통 -100…)인지 확인해 주세요.")
+            return
+        set_chat(name, v)
+        await live._send(client, token, cid, f"✅ {label} 설정 완료 ({v})")
+        return
+    lines = ["<b>알림 전용 방</b>"]
+    for n, lb in NAMES.items():
+        lines.append(f"{lb}: {chat(n) or '없음'}  <i>({DESC[n]})</i>")
+    lines.append(f"\n<i>만들기: 텔레그램에서 그룹을 만들고 이 봇을 넣기 → 그 그룹에서 /id → 여기서 {c} -100…\n끄기: {c} 끄기</i>")
+    await live._send(client, token, cid, "\n".join(lines))

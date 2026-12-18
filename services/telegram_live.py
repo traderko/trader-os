@@ -1511,8 +1511,10 @@ class TelegramLive:
                     text = raw.lower()
                     cid = str(chat["id"])
                     mine = cid == str(telegram_cfg()["chat_id"] or "")
-                    from services import reason_room as _rr
-                    in_room = (not mine) and _rr.is_room(cid)      # 📝 근거방 - 근거 버튼 · 글 입력 · /근거 만
+                    from services import rooms as _rooms
+                    _rname = None if mine else _rooms.room_of(cid)  # 알림 전용 방 (services/rooms.py)
+                    in_room = _rname == "reason"                   # 📝 근거방 - 근거 버튼 · 글 입력 · /근거 만
+                    in_jr = _rname == "journal"                    # 📒 일지방 - /일지 만
                     _w = raw.split()
                     _ask_help = (mine and len(_w) >= 2 and _w[0].startswith("/") and _w[1].lower() in ("도움말", "help")
                                  and _w[0].lower().split("@")[0] not in ("/도움말", "/help"))
@@ -1635,7 +1637,7 @@ class TelegramLive:
                     elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
                         from services import zones              # 매물대 표시 · 도착 알림
                         await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/일지") or text.startswith("/journal")):
+                    elif (mine or in_jr) and (text.startswith("/일지") or text.startswith("/journal")) and not (text.startswith("/일지방") or text.startswith("/journalroom")):
                         from services import journal              # 매매일지 자동 차트 (5분 · 1시간 + 표 + 규칙 점검)
                         asyncio.get_running_loop().create_task(
                             journal.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
@@ -1663,6 +1665,12 @@ class TelegramLive:
                     elif mine and (text.startswith("/봉") or text.startswith("/bars")):
                         from services import bar_export          # 과거 봉 zip 으로 받기 (연구용)
                         await bar_export.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/트뷰방") or text.startswith("/tvroom")):
+                        from services import rooms                # 📺 트레이딩뷰 웹훅 알림만 받는 방
+                        await rooms.cmd(self, client, token, cid, "tv", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/일지방") or text.startswith("/journalroom")):
+                        from services import rooms                # 📒 매매일지 그림만 받는 방
+                        await rooms.cmd(self, client, token, cid, "journal", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/근거방") or text.startswith("/reasonroom")):
                         from services import reason_room          # 📝 진입 · 청산 근거만 받는 대화방
                         await reason_room.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -2002,8 +2010,8 @@ class TelegramLive:
                     else:
                         from services import forecast
                         answer = await forecast.button(data)
-                elif data.startswith("jr:"):           # /일지 나쁜순 번호 버튼 → 그 묶음 그림 (services/journal.py)
-                    if cid != str(telegram_cfg()["chat_id"] or ""):
+                elif data.startswith("jr:"):           # /일지 나쁜순 번호 버튼 → 그 묶음 그림 (services/journal.py) - 메인 · 📒 일지방
+                    if cid != str(telegram_cfg()["chat_id"] or "") and __import__("services.rooms", fromlist=["room_of"]).room_of(cid) != "journal":
                         answer = "등록된 대화에서만 쓸 수 있습니다"
                     else:
                         from services import journal
@@ -2105,6 +2113,8 @@ class TelegramLive:
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
                             {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 지킬 · /노트 추가 내용)"},
+                            {"command": "tvroom", "description": "📺 트뷰방 - 트레이딩뷰 알림만 받는 대화방 (/트뷰방 -100… · 끄기)"},
+                            {"command": "journalroom", "description": "📒 일지방 - 매매일지 그림만 받는 대화방 (/일지방 -100… · 끄기)"},
                             {"command": "reasonroom", "description": "📝 근거방 - 진입 · 청산 근거만 받는 대화방 (/근거방 -100… · 끄기)"},
                             {"command": "scenario", "description": "🧭 오늘 시나리오 - 주봉~1시간봉 우위 · 가까운 매물대 (/시나리오 끄기 · 시간 08:30)"},
                             {"command": "squeeze", "description": "4·8시간봉 볼린저 수렴 뒤 원래 추세로 갔나 검증 (/수렴 730)"},
