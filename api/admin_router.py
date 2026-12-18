@@ -637,8 +637,14 @@ async def guidelines_test(body: dict | None = None):
     key = (body or {}).get("key")
     r = (get_settings()["guidelines"]["rules"] or {}).get(key) if key else None
     items = get_settings()["guidelines"]["items"] or ["(지침 목록이 비어 있습니다)"]
-    text = (r or {}).get("text") or "\n".join(f"□ {x}" for x in random.sample(items, min(2, len(items))))
-    label = next((x["label"] for x in guidelines.RULES if x["key"] == key), "지침")
+    # 문구가 없는 규칙(무작위 지침 · 그날 첫 진입)은 그 규칙의 '개씩' 만큼 - 무작위 지침 미리 보내기 버튼은 무작위 지침 개수
+    cr = r or (get_settings()["guidelines"]["rules"] or {}).get("random_items") or {}
+    try:
+        n = max(1, int(cr.get("count", 1)))
+    except (TypeError, ValueError):
+        n = 1
+    text = (r or {}).get("text") or "\n".join(f"□ {x}" for x in random.sample(items, min(n, len(items))))
+    label = next((x["label"] for x in guidelines.RULES if x["key"] == (key or "random_items")), "지침")
     await asyncio.to_thread(guidelines.send, text, f"(관리 화면에서 보낸 미리보기 · {label})")
     return {"ok": True}
 
