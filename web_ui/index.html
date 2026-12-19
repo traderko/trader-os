@@ -4827,6 +4827,11 @@ async function btLoad() {
     if (!bt.d || bt.key !== key) { bt.key = bt.list.some((x) => x.key === key) ? key : bt.list[0].key; bt.d = await api('/backtest/' + encodeURIComponent(bt.key)); bt.my = null; }
     if (!bt.my) { try { bt.my = await api('/backtest/' + encodeURIComponent(bt.key) + '/tags'); } catch { bt.my = { tags: {}, names: [] }; } }
     btRender();
+    if (bt.restore) {                          /* 실시간 차트에서 뒤로가기로 돌아옴 → 보던 만큼 펼치고 그 자리로 */
+      const r = bt.restore; bt.restore = null;
+      while (bt.shown < r.shown && !$('btMore').hidden) btMore();
+      requestAnimationFrame(() => window.scrollTo(0, r.y));
+    }
   } catch (e) { box.innerHTML = `<div class="empty">⚠ ${esc(e.message)}</div>`; }
 }
 function btRender() {
@@ -4936,6 +4941,8 @@ function btChart(x) {                         // 실시간 탭 · 그 종목 · 
   lv.sym = sym; store.set('lvSym', sym); lv.tf = tf; store.set('lvTf', tf);
   const buy = x.d === '매수', marks = [{ ms: msOf(x.t), text: `진입 ${x.e}`, color: buy ? '#00FF00' : '#F23645', shape: buy ? 'arrowUp' : 'arrowDown', pos: buy ? 'belowBar' : 'aboveBar' },
     { ms: msOf(x.xt), text: `${x.k} ${x.x}`, color: x.u >= 0 ? '#26C281' : '#F23645', shape: 'circle', pos: 'aboveBar' }];
+  bt.back = { y: window.scrollY, shown: bt.shown };   /* 폰 뒤로가기 = 백테스트 목록으로 (방문 기록 하나 넣어 둠 - 안 그러면 사이트를 나가 버림) */
+  try { history.pushState({ btb: 1 }, '', '#lv'); } catch {}
   showTab('lv');
   const t0 = Date.now();
   const go = () => {
@@ -5581,6 +5588,12 @@ function jvOpen(key, title) {
 }
 function jvShut() { $('jv').hidden = true; document.body.style.overflow = ''; jvSubKill(); if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
 window.addEventListener('popstate', () => { if (!$('jv').hidden) jvShut(); });
+window.addEventListener('popstate', () => {    /* 백테스트 → 실시간 차트에서 뒤로가기 */
+  if (!bt.back || !$('jv').hidden) return;
+  bt.restore = bt.back; bt.back = null;
+  if (lv.hist) { lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; lv.key = ''; }
+  aMode = 'bt'; lsSet('traderos:amode', 'bt'); showTab('ana');
+});
 window.addEventListener('hashchange', () => { if (!$('jv').hidden && location.hash !== '#jr/chart') jvShut(); });
 $('jvClose').onclick = () => { if (history.state && history.state.jv) history.back(); else jvShut(); };
 $('jvTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (b && b.dataset.tf !== jv.tf) { jv.tf = b.dataset.tf; store.set('jvTf', jv.tf); jvLoad(); } };
