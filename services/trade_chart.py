@@ -3,7 +3,7 @@
   그림: 캔들 + 더블비(20이평 · 볼린저 20,2 종가 · 볼린저 4,4 시가) + 120이평(장기)
         + 시가박스(아시아 · 유로 · 미장 첫 1시간봉 고가~저가, 최근 3개) + 가까운 매물대(services/zones.py, 최대 5개)
         + 진입 ▲▼ · 청산 ✕ · SL · TP 선
-  그림 아래 시간봉 버튼 (1분 · 3분 · 5분 · 15분 · 1시간 · 4시간) - 누르면 그 그림이 그 시간봉으로 바뀜
+  그림 아래 시간봉 버튼 (2분 · 3분 · 5분 · 10분 · 1시간 · 2시간 · 4시간) - 누르면 그 그림이 그 시간봉으로 바뀜
   어디로: 📝 근거방이 있으면 근거방 (근거 글 바로 아래), 없으면 체결 알림이 가는 방
   구간매매(🧱) 주문은 빼고 · 체결 알림 중요도가 🚫 끔이면 안 보냄
 
@@ -22,10 +22,10 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 KST = ZoneInfo("Asia/Seoul")
-TF = {"1m": ("M1", 1), "3m": ("M3", 3), "5m": ("M5", 5), "15m": ("M15", 15), "1h": ("H1", 60), "4h": ("H4", 240)}
-TF_KR = {"1m": "1분", "3m": "3분", "5m": "5분", "15m": "15분", "1h": "1시간", "4h": "4시간"}
-TF_IN = {"1분": "1m", "1m": "1m", "3분": "3m", "3m": "3m", "5분": "5m", "5m": "5m", "15분": "15m", "15m": "15m",
-         "1시간": "1h", "1h": "1h", "60분": "1h", "4시간": "4h", "4h": "4h"}
+TF = {"2m": ("M2", 2), "3m": ("M3", 3), "5m": ("M5", 5), "10m": ("M10", 10), "1h": ("H1", 60), "2h": ("H2", 120), "4h": ("H4", 240)}
+TF_KR = {"2m": "2분", "3m": "3분", "5m": "5분", "10m": "10분", "1h": "1시간", "2h": "2시간", "4h": "4시간"}
+TF_IN = {"2분": "2m", "2m": "2m", "3분": "3m", "3m": "3m", "5분": "5m", "5m": "5m", "10분": "10m", "10m": "10m",
+         "1시간": "1h", "1h": "1h", "60분": "1h", "2시간": "2h", "2h": "2h", "4시간": "4h", "4h": "4h"}
 DEFAULTS = {"on": True, "tfs": ["5m", "1h"]}
 BARS = 100                   # 그림에 보이는 봉 수
 WARM = 130                   # 120이평 · 볼린저 계산용 앞쪽 봉
@@ -348,7 +348,8 @@ def caption(ctx: dict, tf: str) -> str:
 
 
 def buttons(ref: str, tf: str) -> list:
-    return [[{"text": ("· " + TF_KR[t] + " ·") if t == tf else TF_KR[t], "callback_data": f"tc:{ref}:{t}"} for t in TF]]
+    b = [{"text": ("· " + TF_KR[t] + " ·") if t == tf else TF_KR[t], "callback_data": f"tc:{ref}:{t}"} for t in TF]
+    return [b[:4], b[4:]]                              # 분봉 한 줄 · 시간봉 한 줄 (버튼 글자 크게)
 
 
 # ── 텔레그램 ──
@@ -462,7 +463,7 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     elif w:
         tfs = [TF_IN.get(x.lower()) for x in w]
         if not all(tfs):
-            await live._send(client, token, cid, "❌ 시간봉은 1분 · 3분 · 5분 · 15분 · 1시간 · 4시간 중에서 1~3개 (예: /체결차트 5분 1시간)")
+            await live._send(client, token, cid, "❌ 시간봉은 2분 · 3분 · 5분 · 10분 · 1시간 · 2시간 · 4시간 중에서 1~3개 (예: /체결차트 5분 1시간)")
             return
         save({"tfs": list(dict.fromkeys(tfs))[:3], "on": True})
     c = cfg()
