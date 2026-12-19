@@ -1,9 +1,11 @@
-"""📈 체결 차트 - 진입 · 청산 알림 뒤에 차트 그림 (기본 5분봉 · 1시간봉 두 장)
+"""📈 체결 차트 - 진입 · 청산 때 차트 그림 (기본 5분봉 위 · 1시간봉 아래를 합친 한 장)
+  근거방이 있으면 근거 글 · 근거 버튼과 한 메시지로 (services/reason_room.py · 글이 1000자 넘으면 따로)
+  색 고정: 20이평 형광 녹색 · 120이평 주황 · 볼린저(20,2) 흰색 · 볼린저(4,4 시가) 빨강
 
   그림: 캔들 + 더블비(20이평 · 볼린저 20,2 종가 · 볼린저 4,4 시가) + 120이평(장기)
         + 시가박스(아시아 · 유로 · 미장 첫 1시간봉 고가~저가, 최근 3개) + 가까운 매물대(services/zones.py, 최대 5개)
         + 진입 ▲▼ · 청산 ✕ · SL · TP 선
-  그림 아래 시간봉 버튼 (2분 · 3분 · 5분 · 10분 · 1시간 · 2시간 · 4시간) - 누르면 그 그림이 그 시간봉으로 바뀜
+  그림 아래 시간봉 버튼 (2분 · 3분 · 5분 · 10분 · 1시간 · 2시간 · 4시간) - 누르면 맨 위 칸이 그 시간봉으로 바뀜
   어디로: 📝 근거방이 있으면 근거방 (근거 글 바로 아래), 없으면 체결 알림이 가는 방
   구간매매(🧱) 주문은 빼고 · 체결 알림 중요도가 🚫 끔이면 안 보냄
 
@@ -207,129 +209,140 @@ def _p(v: float, digits: int) -> str:
     return f"{v:,.{digits}f}"
 
 
-def png(ctx: dict, tf: str, d: dict) -> bytes | None:
-    """그림 (순수 계산 · 실패하면 None) - 글자 크게"""
+def _draw(ax, ctx: dict, tf: str, d: dict) -> None:
+    """그림 한 칸 - 캔들 · 더블비 · 120이평 · 시가박스 · 매물대 · 진입 · 청산 · SL · TP (글자 크게)"""
+    from matplotlib.patches import Rectangle
+    bars, ind = d["bars"], d["ind"]
+    n = len(bars)
+    mins = TF[tf][1]
+    dg = int(ctx.get("digits", 2))
+    buy = str(ctx.get("side", "")).upper() == "BUY"
+    t_in, p_in = ctx["entry"]
+    ex = ctx.get("exit")
+    lo = min(b["l"] for b in bars)
+    hi = max(b["h"] for b in bars)
+    for v in [p_in] + ([ex[1]] if ex else []):
+        lo, hi = min(lo, v), max(hi, v)
+    rng = hi - lo or 1.0
+    far = []
+    for name, v in (("SL", ctx.get("sl")), ("TP", ctx.get("tp"))):
+        if v:
+            if lo - rng * 0.35 <= v <= hi + rng * 0.35:
+                lo, hi = min(lo, v), max(hi, v)
+            else:
+                far.append(f"{name} {_p(v, dg)}")
+    pad = (hi - lo) * 0.06
+    y0, y1 = lo - pad, hi + pad
+    ax.set_facecolor("#131722")
+    gap = (y1 - y0) * 0.05
+    labels: list[tuple] = []                       # (우선순위, x, y, 글자, 색, 크기, 오른쪽 칸인지, 굵게) - 겹치면 우선순위 낮은 것을 뺌
+    R = n + 1.0                                    # 오른쪽 빈 칸 (가격 글자 자리)
+
+    def lab(x, y, s, col, size=13, pri=5, right=False, bold=False):
+        labels.append((pri, x, y, s, col, size, right, bold))
+
+    # 매물대 - 가까운 것만 흐리게
+    ref = ex[1] if ex else p_in
+    zs = [z for z in d.get("zones") or [] if z[2] >= y0 and z[1] <= y1]
+    zs = sorted(zs, key=lambda z: min(abs(ref - z[1]), abs(ref - z[2])))[:MAX_ZONES]
+    for name, zlo, zhi in zs:
+        ax.add_patch(Rectangle((-1, zlo), n + 2, max(zhi - zlo, rng * 0.004), fc="#9E9E9E", alpha=0.13, lw=0, zorder=1))
+        lab(0, zhi, f"{name} {_p(zlo, dg)}~{_p(zhi, dg)}", "#C8CBD2", 12, pri=6)
+    # 시가박스
+    for b in d.get("boxes") or []:
+        x0 = _idx(bars, b["t0"], mins)
+        if x0 is None:
+            x0 = -1
+        w = min(n + 1 - x0, max(60 / mins * 8, 3))       # 대략 그 장 동안 (8시간)
+        col = SESS_COL.get(b["sid"], "#9E9E9E")
+        ax.add_patch(Rectangle((x0 - 0.4, b["lo"]), w, b["hi"] - b["lo"], fc=col, alpha=0.10, ec=col, lw=1.2, ls="--", zorder=2))
+        if y0 <= b["hi"] <= y1:
+            lab(max(x0, 0), b["hi"], f"{b['name']} 시가박스", col, 12, pri=5)
+    # 볼린저 · 이평
+    xs = list(range(n))
+
+    def line(key, col, lw, ls="-", alpha=1.0):
+        pts = [(x, ind[x][key]) for x in xs if ind[x][key] is not None]
+        if pts:
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], color=col, lw=lw, ls=ls, alpha=alpha, zorder=4)
+    line("u20", "#FFFFFF", 1.1, alpha=0.85)         # 색 고정 (사용자 요청 2026-12-19): 볼린저 20,2 흰색
+    line("l20", "#FFFFFF", 1.1, alpha=0.85)
+    line("u4", "#FF1744", 1.1, "--", 0.85)          # 볼린저 4,4 (시가) 빨강
+    line("l4", "#FF1744", 1.1, "--", 0.85)
+    line("ma20", "#39FF14", 2.0)                    # 20이평 형광 녹색
+    line("ma120", "#FF9800", 2.6)                   # 120이평 주황
+    # 캔들
+    for k, x in enumerate(bars):
+        up = x["c"] >= x["o"]
+        c = "#26A69A" if up else "#F23645"
+        ax.vlines(k, x["l"], x["h"], color=c, linewidth=1.0, zorder=5)
+        ax.add_patch(Rectangle((k - 0.35, min(x["o"], x["c"])), 0.7, max(abs(x["c"] - x["o"]), rng * 0.002),
+                               fc=c, ec=c, lw=0.3, zorder=6))
+    # SL · TP
+    for name, v, col in (("SL", ctx.get("sl"), "#F23645"), ("TP", ctx.get("tp"), "#26A69A")):
+        if v and y0 <= v <= y1:
+            ax.axhline(v, color=col, lw=1.4, ls="--", zorder=7)
+            lab(R, v, f"{name} {_p(v, dg)}", col, 14, pri=3, right=True, bold=True)
+    # 진입 · 청산
+    xi = _idx(bars, t_in, mins)
+    cin = "#26A69A" if buy else "#F23645"
+    if xi is not None:
+        ax.scatter([xi], [p_in], marker="^" if buy else "v", s=260, color=cin, edgecolors="white", linewidths=1.2, zorder=9)
+    ax.axhline(p_in, color=cin, lw=0.9, ls=":", alpha=0.9, zorder=7)
+    lab(R, p_in, f"진입 {_p(p_in, dg)}", cin, 15, pri=1, right=True, bold=True)
+    if ex:
+        xe = _idx(bars, ex[0], mins)
+        if xe is None:
+            xe = n - 1
+        ax.scatter([xe], [ex[1]], marker="X", s=240, color="#FFFFFF", edgecolors="#131722", linewidths=1.0, zorder=9)
+        if xi is not None:
+            ax.plot([xi, xe], [p_in, ex[1]], color="#FFFFFF", lw=1.0, ls=":", alpha=0.7, zorder=8)
+        lab(R, ex[1], f"청산 {_p(ex[1], dg)}", "#FFFFFF", 15, pri=2, right=True, bold=True)
+    put: list[tuple[bool, float]] = []
+    for pri, x, y, txt, col, size, right, bold in sorted(labels, key=lambda z: z[0]):
+        if any((rr == right or x > n * 0.6) and abs(y - u) < gap for rr, u in put):
+            continue
+        put.append((right, y))
+        ax.text(x, y, txt, color=col, fontsize=size, ha="left", va="center" if right else "bottom", zorder=10,
+                fontweight="bold" if bold else None, bbox=dict(fc="#131722", ec="none", alpha=0.8, pad=1.5))
+    ax.set_ylim(y0, y1)
+    ax.set_xlim(-1, n + n * 0.2)
+    step = max(1, n // 6)
+    fmt = "%H:%M" if mins < 60 else "%m/%d %H시"
+    ax.set_xticks(range(0, n, step))
+    ax.set_xticklabels([datetime.fromtimestamp(bars[k]["t"], KST).strftime(fmt) for k in range(0, n, step)],
+                       color="#B2B5BE", fontsize=13)
+    ax.yaxis.tick_right()
+    ax.tick_params(axis="y", colors="#B2B5BE", labelsize=14)
+    for sp in ax.spines.values():
+        sp.set_color("#2A2E39")
+    ax.grid(color="#2A2E39", linewidth=0.6)
+    title = f"{ctx.get('label') or ctx['symbol']} {'매수' if buy else '매도'} {'청산' if ex else '진입'} · {TF_KR[tf]}봉"
+    ax.set_title(title, color="#E6E8EE", fontsize=20, fontweight="bold", loc="left")
+    if far:
+        ax.text(0.99, 1.01, " · ".join(far) + " (화면 밖)", transform=ax.transAxes, ha="right", va="bottom",
+                color="#B2B5BE", fontsize=12)
+
+
+def png_multi(ctx: dict, panels: list[tuple[str, dict]]) -> bytes | None:
+    """여러 시간봉을 위아래로 합친 그림 한 장 (순수 계산 · 실패하면 None)"""
     try:
         import io
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        from matplotlib.patches import Rectangle
         from services.journal import _font
         _font()
-        bars, ind = d["bars"], d["ind"]
-        n = len(bars)
-        mins = TF[tf][1]
-        dg = int(ctx.get("digits", 2))
-        buy = str(ctx.get("side", "")).upper() == "BUY"
-        t_in, p_in = ctx["entry"]
-        ex = ctx.get("exit")
-        lo = min(b["l"] for b in bars)
-        hi = max(b["h"] for b in bars)
-        for v in [p_in] + ([ex[1]] if ex else []):
-            lo, hi = min(lo, v), max(hi, v)
-        rng = hi - lo or 1.0
-        far = []
-        for name, v in (("SL", ctx.get("sl")), ("TP", ctx.get("tp"))):
-            if v:
-                if lo - rng * 0.35 <= v <= hi + rng * 0.35:
-                    lo, hi = min(lo, v), max(hi, v)
-                else:
-                    far.append(f"{name} {_p(v, dg)}")
-        pad = (hi - lo) * 0.06
-        y0, y1 = lo - pad, hi + pad
-        fig, ax = plt.subplots(figsize=(10, 6.4), dpi=110)
+        panels = [(tf, d) for tf, d in panels if d]
+        if not panels:
+            return None
+        fig, axs = plt.subplots(len(panels), 1, figsize=(10, 5.6 * len(panels)), dpi=110)
         fig.patch.set_facecolor("#131722")
-        ax.set_facecolor("#131722")
-        gap = (y1 - y0) * 0.05
-        labels: list[tuple] = []                       # (우선순위, x, y, 글자, 색, 크기, 오른쪽 칸인지, 굵게) - 겹치면 우선순위 낮은 것을 뺌
-        R = n + 1.0                                    # 오른쪽 빈 칸 (가격 글자 자리)
-
-        def lab(x, y, s, col, size=13, pri=5, right=False, bold=False):
-            labels.append((pri, x, y, s, col, size, right, bold))
-
-        # 매물대 - 가까운 것만 흐리게
-        ref = ex[1] if ex else p_in
-        zs = [z for z in d.get("zones") or [] if z[2] >= y0 and z[1] <= y1]
-        zs = sorted(zs, key=lambda z: min(abs(ref - z[1]), abs(ref - z[2])))[:MAX_ZONES]
-        for name, zlo, zhi in zs:
-            ax.add_patch(Rectangle((-1, zlo), n + 2, max(zhi - zlo, rng * 0.004), fc="#9E9E9E", alpha=0.13, lw=0, zorder=1))
-            lab(0, zhi, f"{name} {_p(zlo, dg)}~{_p(zhi, dg)}", "#C8CBD2", 12, pri=6)
-        # 시가박스
-        for b in d.get("boxes") or []:
-            x0 = _idx(bars, b["t0"], mins)
-            if x0 is None:
-                x0 = -1
-            w = min(n + 1 - x0, max(60 / mins * 8, 3))       # 대략 그 장 동안 (8시간)
-            col = SESS_COL.get(b["sid"], "#9E9E9E")
-            ax.add_patch(Rectangle((x0 - 0.4, b["lo"]), w, b["hi"] - b["lo"], fc=col, alpha=0.10, ec=col, lw=1.2, ls="--", zorder=2))
-            if y0 <= b["hi"] <= y1:
-                lab(max(x0, 0), b["hi"], f"{b['name']} 시가박스", col, 12, pri=5)
-        # 볼린저 · 이평
-        xs = list(range(n))
-
-        def line(key, col, lw, ls="-", alpha=1.0):
-            pts = [(x, ind[x][key]) for x in xs if ind[x][key] is not None]
-            if pts:
-                ax.plot([p[0] for p in pts], [p[1] for p in pts], color=col, lw=lw, ls=ls, alpha=alpha, zorder=4)
-        line("u20", "#42A5F5", 1.0, alpha=0.8)
-        line("l20", "#42A5F5", 1.0, alpha=0.8)
-        line("u4", "#BA68C8", 0.9, "--", 0.55)
-        line("l4", "#BA68C8", 0.9, "--", 0.55)
-        line("ma20", "#FFEB3B", 1.8)
-        line("ma120", "#FF9800", 2.6)
-        # 캔들
-        for k, x in enumerate(bars):
-            up = x["c"] >= x["o"]
-            c = "#26A69A" if up else "#F23645"
-            ax.vlines(k, x["l"], x["h"], color=c, linewidth=1.0, zorder=5)
-            ax.add_patch(Rectangle((k - 0.35, min(x["o"], x["c"])), 0.7, max(abs(x["c"] - x["o"]), rng * 0.002),
-                                   fc=c, ec=c, lw=0.3, zorder=6))
-        # SL · TP
-        for name, v, col in (("SL", ctx.get("sl"), "#F23645"), ("TP", ctx.get("tp"), "#26A69A")):
-            if v and y0 <= v <= y1:
-                ax.axhline(v, color=col, lw=1.4, ls="--", zorder=7)
-                lab(R, v, f"{name} {_p(v, dg)}", col, 14, pri=3, right=True, bold=True)
-        # 진입 · 청산
-        xi = _idx(bars, t_in, mins)
-        cin = "#26A69A" if buy else "#F23645"
-        if xi is not None:
-            ax.scatter([xi], [p_in], marker="^" if buy else "v", s=260, color=cin, edgecolors="white", linewidths=1.2, zorder=9)
-        ax.axhline(p_in, color=cin, lw=0.9, ls=":", alpha=0.9, zorder=7)
-        lab(R, p_in, f"진입 {_p(p_in, dg)}", cin, 15, pri=1, right=True, bold=True)
-        if ex:
-            xe = _idx(bars, ex[0], mins)
-            if xe is None:
-                xe = n - 1
-            ax.scatter([xe], [ex[1]], marker="X", s=240, color="#FFFFFF", edgecolors="#131722", linewidths=1.0, zorder=9)
-            if xi is not None:
-                ax.plot([xi, xe], [p_in, ex[1]], color="#FFFFFF", lw=1.0, ls=":", alpha=0.7, zorder=8)
-            lab(R, ex[1], f"청산 {_p(ex[1], dg)}", "#FFFFFF", 15, pri=2, right=True, bold=True)
-        put: list[tuple[bool, float]] = []
-        for pri, x, y, txt, col, size, right, bold in sorted(labels, key=lambda z: z[0]):
-            if any((rr == right or x > n * 0.6) and abs(y - u) < gap for rr, u in put):
-                continue
-            put.append((right, y))
-            ax.text(x, y, txt, color=col, fontsize=size, ha="left", va="center" if right else "bottom", zorder=10,
-                    fontweight="bold" if bold else None, bbox=dict(fc="#131722", ec="none", alpha=0.8, pad=1.5))
-        ax.set_ylim(y0, y1)
-        ax.set_xlim(-1, n + n * 0.2)
-        step = max(1, n // 6)
-        fmt = "%H:%M" if mins < 60 else "%m/%d %H시"
-        ax.set_xticks(range(0, n, step))
-        ax.set_xticklabels([datetime.fromtimestamp(bars[k]["t"], KST).strftime(fmt) for k in range(0, n, step)],
-                           color="#B2B5BE", fontsize=13)
-        ax.yaxis.tick_right()
-        ax.tick_params(axis="y", colors="#B2B5BE", labelsize=14)
-        for sp in ax.spines.values():
-            sp.set_color("#2A2E39")
-        ax.grid(color="#2A2E39", linewidth=0.6)
-        title = f"{ctx.get('label') or ctx['symbol']} {'매수' if buy else '매도'} {'청산' if ex else '진입'} · {TF_KR[tf]}봉"
-        ax.set_title(title, color="#E6E8EE", fontsize=20, fontweight="bold", loc="left")
-        if far:
-            ax.text(0.99, 1.01, " · ".join(far) + " (화면 밖)", transform=ax.transAxes, ha="right", va="bottom",
-                    color="#B2B5BE", fontsize=12)
-        fig.tight_layout()
+        if len(panels) == 1:
+            axs = [axs]
+        for ax, (tf, d) in zip(axs, panels):
+            _draw(ax, ctx, tf, d)
+        fig.tight_layout(h_pad=1.6)
         buf = io.BytesIO()
         fig.savefig(buf, format="png", facecolor=fig.get_facecolor())
         plt.close(fig)
@@ -339,12 +352,17 @@ def png(ctx: dict, tf: str, d: dict) -> bytes | None:
         return None
 
 
-LEGEND = "노랑 20이평 · 파랑 볼린저(20,2) · 보라 점선 볼린저(4,4 시가) · 주황 120이평 · 회색 매물대 · 점선 박스 시가박스"
+def png(ctx: dict, tf: str, d: dict) -> bytes | None:
+    return png_multi(ctx, [(tf, d)])
 
 
-def caption(ctx: dict, tf: str) -> str:
+LEGEND = "형광녹색 20이평 · 흰색 볼린저(20,2) · 빨강 점선 볼린저(4,4 시가) · 주황 120이평 · 회색 매물대 · 점선 박스 시가박스"
+
+
+def caption(ctx: dict, tfs: list[str]) -> str:
     buy = str(ctx.get("side", "")).upper() == "BUY"
-    return f"📈 {ctx.get('label') or ctx['symbol']} {'매수' if buy else '매도'} {'청산' if ctx.get('exit') else '진입'} · {TF_KR[tf]}봉\n{LEGEND}"
+    return (f"📈 {ctx.get('label') or ctx['symbol']} {'매수' if buy else '매도'} {'청산' if ctx.get('exit') else '진입'}"
+            f" · {' · '.join(TF_KR[t] for t in tfs)}봉\n{LEGEND}")
 
 
 def buttons(ref: str, tf: str) -> list:
@@ -409,35 +427,75 @@ def _label(symbol: str) -> str:
     return symbol
 
 
-async def post(ctx: dict) -> None:
-    """체결 알림 뒤 - 기본 시간봉마다 그림 한 장씩"""
-    c = cfg()
-    if not c.get("on"):
-        return
-    kind = "trade_close" if ctx.get("exit") else "trade_open"
+def _update(ref: str, ctx: dict) -> None:
+    d = _load()
+    d[ref] = {**ctx, "saved": time.time()}
+    try:
+        tmp = _path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, _path())
+    except Exception as e:
+        print(f"[체결차트] 저장 실패: {e}")
+
+
+async def image(ctx: dict, tfs: list[str]) -> bytes | None:
+    """시간봉마다 한 칸 - 위아래로 합친 그림 한 장"""
+    panels = []
+    for tf in tfs:
+        try:
+            panels.append((tf, await data(ctx, tf)))
+        except Exception as e:
+            print(f"[체결차트] {tf} 봉 실패: {e}")
+    return await asyncio.to_thread(png_multi, ctx, panels)
+
+
+def wanted(kind: str) -> bool:
+    if not cfg().get("on"):
+        return False
     try:
         from services import alert_level
-        if alert_level.is_off(kind):
-            return
+        return not alert_level.is_off(kind)
     except Exception:
-        pass
-    cid = target(kind)
+        return True
+
+
+def _prep(ctx: dict) -> dict:
+    return {**ctx, "label": ctx.get("label") or _label(ctx["symbol"]), "tfs": list(ctx.get("tfs") or cfg()["tfs"])}
+
+
+async def send_with_text(cid: str, text: str, tag_rows: list, ctx: dict) -> bool:
+    """근거 글 + 그림 한 장 + 근거 버튼 + 시간봉 버튼을 한 메시지로 (글이 길면 False - 따로 보내게)"""
+    if not cid or len(text) > 1000:
+        return False
+    ctx = _prep(ctx)
+    img = await image(ctx, ctx["tfs"])
+    if not img:
+        return False
+    ref = _remember({**ctx, "caption": text, "tag_rows": tag_rows or []})
+    return await asyncio.to_thread(_tg_photo, cid, img, text, (tag_rows or []) + buttons(ref, ctx["tfs"][0]))
+
+
+async def post(ctx: dict, cid: str | None = None) -> None:
+    """그림만 따로 (근거방이 없거나 근거 글이 길 때) - 위아래로 합친 한 장"""
+    kind = "trade_close" if ctx.get("exit") else "trade_open"
+    if not wanted(kind):
+        return
+    cid = cid or target(kind)
     if not cid:
         return
-    ctx = {**ctx, "label": ctx.get("label") or _label(ctx["symbol"])}
-    ref = _remember(ctx)
-    for tf in c["tfs"]:
-        try:
-            d = await data(ctx, tf)
-            img = await asyncio.to_thread(png, ctx, tf, d) if d else None
-            if img:
-                await asyncio.to_thread(_tg_photo, cid, img, caption(ctx, tf), buttons(ref, tf))
-        except Exception as e:
-            print(f"[체결차트] {tf} 실패: {e}")
+    ctx = _prep(ctx)
+    try:
+        img = await image(ctx, ctx["tfs"])
+        if img:
+            ref = _remember(ctx)
+            await asyncio.to_thread(_tg_photo, cid, img, caption(ctx, ctx["tfs"]), buttons(ref, ctx["tfs"][0]))
+    except Exception as e:
+        print(f"[체결차트] 실패: {e}")
 
 
 async def button(cid: str, data_: str, message_id: int | None) -> str:
-    """tc:<ref>:<tf> - 그 그림을 그 시간봉으로 바꿈"""
+    """tc:<ref>:<tf> - 맨 위 칸을 그 시간봉으로 바꿈 (아래 칸은 그대로)"""
     parts = data_.split(":")
     if len(parts) != 3 or parts[2] not in TF:
         return "알 수 없는 버튼"
@@ -445,12 +503,16 @@ async def button(cid: str, data_: str, message_id: int | None) -> str:
     ctx = _load().get(ref)
     if not ctx:
         return "오래된 차트라 다시 그릴 수 없어요"
-    d = await data(ctx, tf)
-    img = await asyncio.to_thread(png, ctx, tf, d) if d else None
+    tfs = [t for t in (ctx.get("tfs") or [ctx.get("tf") or "5m"]) if t in TF] or ["5m"]
+    tfs = [tf] + tfs[1:]
+    img = await image(ctx, tfs)
     if not img:
         return "봉을 받지 못했어요"
-    ok = await asyncio.to_thread(_tg_edit, cid, int(message_id or 0), img, caption(ctx, tf), buttons(ref, tf))
-    return f"{TF_KR[tf]}봉" if ok else "바꾸지 못했어요"
+    ctx["tfs"] = tfs
+    _update(ref, ctx)
+    cap = ctx.get("caption") or caption(ctx, tfs)
+    ok = await asyncio.to_thread(_tg_edit, cid, int(message_id or 0), img, cap, (ctx.get("tag_rows") or []) + buttons(ref, tf))
+    return f"위 칸 {TF_KR[tf]}봉" if ok else "바꾸지 못했어요"
 
 
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:
@@ -469,7 +531,7 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
     c = cfg()
     await live._send(client, token, cid,
                      f"📈 <b>체결 차트</b> {'켜짐' if c['on'] else '꺼짐'} · 기본 {' · '.join(TF_KR[t] for t in c['tfs'])}봉\n"
-                     "진입 · 청산 알림 뒤에 시간봉마다 그림 한 장 (근거방이 있으면 근거방으로)\n"
+                     "진입 · 청산 때 근거방 글에 그림을 붙여서 (근거방이 없으면 체결 알림 방으로 그림만)\n"
                      f"{LEGEND}\n"
-                     "그림 아래 버튼으로 그 그림의 시간봉을 바꿀 수 있어요.\n"
+                     "그림은 시간봉마다 한 칸씩 위아래로 합친 한 장 · 아래 버튼으로 맨 위 칸 시간봉을 바꿀 수 있어요.\n"
                      "<i>/체결차트 5분 1시간 (1~3개) · /체결차트 끄기 · 켜기</i>")

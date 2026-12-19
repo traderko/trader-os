@@ -552,26 +552,36 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
     if "type" not in payload:                 # 알림 중요도 (services/alert_level.py) - 진입 · 청산
         payload = {**payload, "type": "trade_close" if data.entry_type == "CLOSE" else "trade_open"}
     fcm.send(title, body, json.dumps(payload), buttons=buttons)
-    try:                                      # 📝 근거방 - 근거만 짧게 따로 (services/reason_room.py) · 구간매매 주문은 빼고
-        from services import reason_room
-        from services.grid import kind_of
-        if reason_room.chat() and kind_of(data.magic) is None:
-            await reason_room.post_trade(data.entry_type == "OPEN", title, body, buttons, notes,
-                                         list(dict.fromkeys(tid for tid, _, _ in items)))
-    except Exception as e:
-        print(f"[trade] 근거방 실패: {e}")
-    try:                                      # 📈 체결 차트 - 5분 · 1시간 그림 (services/trade_chart.py) · 구간매매 주문은 빼고
+    try:                                      # 📝 근거방 (services/reason_room.py) + 📈 체결 차트 (services/trade_chart.py) · 구간매매 주문은 빼고
         from services.grid import kind_of
         if kind_of(data.magic) is None:
-            asyncio.create_task(_post_chart(account_id, data, items, kst_time))
+            asyncio.create_task(_post_reason_chart(account_id, data, items, kst_time, title, body, buttons, notes))
     except Exception as e:
-        print(f"[trade] 체결 차트 실패: {e}")
+        print(f"[trade] 근거방 · 체결 차트 실패: {e}")
 
 
-async def _post_chart(account_id: int, data, items: list, kst_time) -> None:
-    from services import trade_chart
-    from db.session import AsyncSessionLocal
+async def _post_reason_chart(account_id: int, data, items: list, kst_time, title, body, buttons, notes) -> None:
+    """근거방이 있으면 근거 글 + 차트 그림 한 장 (한 메시지) · 없으면 차트만 체결 알림 방으로"""
+    from services import reason_room, trade_chart
+    ctx = None
     try:
+        if trade_chart.cfg().get("on"):
+            ctx = await _chart_ctx(account_id, data, items, kst_time)
+    except Exception as e:
+        print(f"[trade] 체결 차트 준비 실패: {e}")
+    try:
+        if reason_room.chat():
+            await reason_room.post_trade(data.entry_type == "OPEN", title, body, buttons, notes,
+                                         list(dict.fromkeys(tid for tid, _, _ in items)), chart=ctx)
+        elif ctx:
+            await trade_chart.post(ctx)
+    except Exception as e:
+        print(f"[trade] 근거방 실패: {e}")
+
+
+async def _chart_ctx(account_id: int, data, items: list, kst_time) -> dict:
+    from db.session import AsyncSessionLocal
+    if True:
         import time as _tt
         vol = sum(d.volume for _, d, _ in items) or 0
         avg = sum(d.price * d.volume for _, d, _ in items) / vol if vol else data.price
@@ -592,9 +602,7 @@ async def _post_chart(account_id: int, data, items: list, kst_time) -> None:
             ctx["exit"] = [t_ev, avg]
             ctx["sl"] = next((t.sl for t in trs if t.sl), None)
             ctx["tp"] = next((t.tp for t in trs if t.tp), None)
-        await trade_chart.post(ctx)
-    except Exception as e:
-        print(f"[trade] 체결 차트 실패: {e}")
+        return ctx
 
 
 async def _group_message(db: AsyncSession, account_id: int, account_number: str, items: list) -> tuple[str, str, list | None]:

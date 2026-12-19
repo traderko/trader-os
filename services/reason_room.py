@@ -7,6 +7,7 @@
         + 🏷 청산 근거 버튼
   정해진 시각의 '근거 없는 거래' 알림도 근거방이 있으면 그리로
 체결 알림 자체는 메인방에 그대로 (근거방은 추가로 한 번 더)
+📈 체결 차트(services/trade_chart.py)가 켜져 있으면 근거 글을 차트 그림 한 장에 붙여서 (1000자 넘으면 글 · 그림 따로)
 구간매매(🧱) 주문은 계획된 것이라 빼고
 
 설정: settings "reason_room" = {"chat_id": ""} (services/rooms.py - 매물대방 · 일지방과 같은 방식)
@@ -60,8 +61,10 @@ def compose(entry: bool, title: str, body: str, notes: list[str], tags: list[str
     return "\n".join(lines)
 
 
-async def post_trade(entry: bool, title: str, body: str, buttons: list | None, notes: list[str], trade_ids: list[int]) -> None:
-    """체결 알림을 보낸 뒤 - 근거방이 있으면 근거만 짧게"""
+async def post_trade(entry: bool, title: str, body: str, buttons: list | None, notes: list[str], trade_ids: list[int],
+                     chart: dict | None = None) -> None:
+    """체결 알림을 보낸 뒤 - 근거방이 있으면 근거만 짧게
+    chart: 체결 차트 정보 (services/trade_chart.py) - 있으면 그림 한 장에 이 글을 붙여 보냄 (글이 길면 글 따로 · 그림 따로)"""
     if not chat():
         return
     tags: list[str] = []
@@ -73,6 +76,17 @@ async def post_trade(entry: bool, title: str, body: str, buttons: list | None, n
         except Exception as e:
             print(f"[근거방] 진입 근거 읽기 실패: {e}")
     text = compose(entry, title, body, notes, tags)
+    if chart:
+        from services import trade_chart
+        if trade_chart.wanted("trade_open" if entry else "trade_close"):
+            try:
+                if await trade_chart.send_with_text(chat(), text, tag_rows(buttons), chart):
+                    return
+            except Exception as e:
+                print(f"[근거방] 차트 붙이기 실패: {e}")
+            await asyncio.to_thread(_post, text, tag_rows(buttons))
+            await trade_chart.post(chart, chat())
+            return
     await asyncio.to_thread(_post, text, tag_rows(buttons))
 
 
