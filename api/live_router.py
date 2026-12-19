@@ -2,6 +2,7 @@
 #
 # 실시간 차트 (웹 '⚡ 실시간' 탭)
 #   GET  /live/{계좌번호}?group=nasdaq&tf=1m&since=0   봉 (since 를 주면 그 뒤 것만) + 이 종목 포지션 + 비중 · 묶음 손실
+#   GET  /live/{계좌번호}/at?group=nasdaq&tf=1m&t=<UTC 초>   📅 날짜로 이동 - 그 시각 앞 450봉 · 뒤 300봉 (실시간 차트 '날짜 이동')
 #   GET  /live/{계좌번호}/boxes?group=nasdaq&tf=1m     매물대 · 횡보 · AM · BOB · 시가박스 · 주요 가격선 (지금 기준, 몇 분마다)
 #   POST /live/{계좌번호}/close {tickets:[…]}           포지션 청산 (차트 아래 [청산] · [전부 청산])
 #   POST /live/{계좌번호}/market {group, side, lot, sl?} 랏만 넣고 바로 시장가 (거래 잠금이면 거절)
@@ -288,6 +289,30 @@ async def snap(account_number: int, group: str, tf: str = "1m", since: int = 0, 
     rk = risk(group, pos, float(e["balance"]) if e else 0.0, csize or float(gi.get("point") or 0), size_rule.cfg()["pct"], _limit())
     return {"group": group, "label": journal.LABEL.get(group, group), "tf": tf, "now": int(now),
             "digits": 2 if group in ("gold", "oil") else 1, "candles": cs, "positions": pos, "risk": rk}
+
+
+AT_BEFORE, AT_AFTER = 450, 300      # 📅 날짜로 이동 - 그 시각 앞 · 뒤 봉 수
+
+
+@router.get("/{account_number}/at")
+async def at(account_number: int, group: str, tf: str = "1m", t: int = 0, db: AsyncSession = Depends(get_db)):
+    """📅 날짜로 이동 (트뷰 '날짜로 이동'처럼) - 그 시각 앞 AT_BEFORE 봉 · 뒤 AT_AFTER 봉
+    앞 · 뒤를 따로 받음 (워커는 한 번에 5000봉까지 · 주말이 끼면 시간으로 3일 더)"""
+    if tf not in TF:
+        raise HTTPException(400, "tf 는 " + " · ".join(TF))
+    acc = await _acc(db, account_number)
+    sec, now = TF[tf][1], time.time()
+    t = int(min(max(t or now, OLDEST + sec * AT_BEFORE * 2), now))
+    gap = 3 * 86400 if sec < 86400 else 0
+    try:
+        before = await _rates(acc.id, group, tf, t - AT_BEFORE * sec * 1.3 - gap, t + 1)
+        after = await _rates(acc.id, group, tf, t + 1, min(now + 60, t + AT_AFTER * sec * 1.3 + gap)) if t < now - sec else []
+    except Exception as e:
+        raise HTTPException(502, f"봉을 받지 못했어요: {_err(e)}")
+    seen = {c["time"]: c for c in before + after}
+    cs = [seen[k] for k in sorted(seen)]
+    i = next((k for k, c in enumerate(cs) if c["time"] > t), len(cs))
+    return {"group": group, "tf": tf, "t": t, "candles": cs[max(0, i - AT_BEFORE):i + AT_AFTER]}
 
 
 _edge_cache: dict[tuple, dict] = {}

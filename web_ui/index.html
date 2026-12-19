@@ -276,6 +276,9 @@
   .fcg details { color: var(--muted); font-size: 14px; }
   .lvdbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: rgba(41,98,255,.15); border: 1px solid #2962FF; }
   .lvdbar[hidden] { display: none; }
+  .lvgo { font-size: 17px; } .lvgo > span { font-weight: 600; margin-right: auto; }
+  .lvgo input { font-size: 18px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  .lvgo .btn { font-size: 16px; }
   .lvdbar #lvDMsg { font-weight: 600; margin-right: auto; }
   #lvDraw.on, #lvAtl.on, #lvMeas.on { background: #2962FF; color: #fff; }
   /* 오른쪽 큰 스크롤 손잡이 (폰에서 차트를 끌면 페이지가 안 내려가서) */
@@ -954,6 +957,7 @@
     <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ha" title="하이킨아시 캔들 - 평균으로 다듬은 봉 (추세 · 들고 가기 보기 쉽게). 봉 모양만 바뀌고 매물대 · 가격선 · 주문 · 현재가는 실제 가격 그대로">하이킨아시</button><button data-v="sc" title="🧭 오늘 시나리오 - 주봉 · 일봉 · 8시간 · 4시간 · 2시간 · 1시간 우위 + 위 · 아래 가까운 매물대 + 오늘 할 일 (지킬님 시나리오 매매)">시나리오</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
+    <button class="btn small ghost" id="lvGoDate" title="트뷰 '날짜로 이동'처럼 - 날짜 · 시각을 고르면 그 봉으로 (지난 봉은 실시간을 멈추고 봄)">📅 날짜 이동</button>
     <button class="btn small ghost" id="lvSync" title="차트 설정(종목 · 봉 간격 · 위치 · 박스 켜기 · 높이 …)을 어디에 저장할지 - 💾 이 브라우저만 / ☁️ 서버(폰 · PC 같이)">💾 브라우저 저장</button>
     <button class="btn small ghost" id="lvSplitBtn" title="차트 2개 나란히 (넓은 화면은 좌우 · 폰은 위아래) - 두 번째 차트는 종목 · 봉 간격 따로">◫ 2개</button>
     <button class="btn small ghost" id="lvDraw" title="차트에서 두 점을 눌러 추세선 · 선을 누르면 연장 · 삭제">✏️ 추세선</button>
@@ -961,6 +965,9 @@
     <button class="btn small ghost" id="lvAtl" title="트뷰 TOS 박스 지표와 같은 자동 추세선 (변곡 왼쪽 · 오른쪽 5봉, 낮아지는 고점 = 빨강 저항 · 높아지는 저점 = 청록 지지)">📐 자동 추세선</button>
     <button class="btn small ghost" id="lvPine" title="트레이딩뷰 'TOS 박스' 지표 (매물대 · AM · BOB · 추세선) 코드를 그대로 복사 - Pine 편집기에 붙여 넣기">📋 트뷰 지표 복사</button>
   </div>
+  <div class="lvdbar lvgo" id="lvGoBox" hidden><span>📅 이동할 날짜 · 시각 (한국 시간)</span>
+    <input type="datetime-local" id="lvGoT" step="60"><button class="btn small" id="lvGoOk">이동</button><button class="btn small ghost" id="lvGoX">닫기</button></div>
+  <div class="lvdbar lvgo" id="lvHist" hidden><span id="lvHistMsg"></span><button class="btn small" id="lvHistX">⇥ 지금(실시간)으로</button></div>
   <div class="lvdbar" id="lvDBar" hidden><span id="lvDMsg"></span>
     <button class="btn small ghost" id="lvDExt">→ 오른쪽 연장</button><button class="btn small ghost" id="lvDDel">🗑 삭제</button>
     <button class="btn small ghost" id="lvDAll">모두 지우기</button><button class="btn small ghost" id="lvDDone">닫기</button></div>
@@ -5685,6 +5692,7 @@ async function lvEnter() {
   if (lv.chart && lv.key === key) { lvTick(); lvBoxes(); return; }
   lvYSave(); lvViewFlush();
   lv.key = key; clearTimeout(lv.timer);
+  if (lv.hist) { lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; }   /* 종목 · 봉 간격을 바꾸면 📅 지난 날짜 보기는 끝 */
   lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
   lv.cs = []; lv.ha = null; lv.haPL = null; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0; lv.boxData = null; lv.ret = null; lv.retT = 0;
@@ -5740,7 +5748,7 @@ function lvLoading(on, msg) {
 async function lvTick(first) {
   clearTimeout(lv.timer);
   if (tab !== 'lv' || !lv.chart) return;
-  if (document.hidden || lv.busy || lvP2Off()) { lv.timer = setTimeout(lvTick, 2000); return; }
+  if (document.hidden || lv.busy || lvP2Off() || lv.hist) { lv.timer = setTimeout(lvTick, 2000); return; }   /* 📅 지난 날짜를 보는 중이면 시세를 안 붙임 */
   const key = lv.key; lv.busy = true;
   try {
     const last = lv.cs.length ? lv.cs[lv.cs.length - 1].time - KST_SEC : 0;
@@ -6666,7 +6674,57 @@ document.querySelectorAll('.lvgrip').forEach((g) => {
 });
 addEventListener('pagehide', () => lvViewFlush());
 document.addEventListener('visibilitychange', () => { if (document.hidden) lvViewFlush(); });
+// ── 📅 날짜로 이동 (트뷰처럼) - 불러온 봉 안이면 그 자리로 · 더 예전이면 그 날짜 봉을 받아 실시간을 멈추고 봄 (api/live_router.py /at)
+function lvGoCenter(tk) {                     // tk = 차트 시각 (KST 더한 초) - 그 봉을 가운데로 · 📅 표시
+  const t = lv.times; if (!t.length) return;
+  let i = t.findIndex((x) => x > tk); i = i < 0 ? t.length - 1 : Math.max(0, i - 1);
+  const half = lv.tf === '1m' ? 75 : 60;
+  lv.chart.timeScale().setVisibleLogicalRange({ from: i - half, to: i + half });
+  lv.chart.priceScale('right').applyOptions({ autoScale: true });
+  try { lv.cand.setMarkers([{ time: t[i], position: 'aboveBar', color: '#FFD54F', shape: 'arrowDown', text: '📅' }]); } catch (e) { /* 표시는 없어도 됨 */ }
+}
+function lvGoFmt(ms) { return new Date(ms).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 16); }   /* 'YYYY-MM-DD HH:MM' */
+async function lvGoto(ms) {
+  if (!lv.chart || !isFinite(ms)) return;
+  const sec = LV_SEC[lv.tf], utc = Math.floor(ms / 1000);
+  const first = lv.cs.length ? lv.cs[0].time - KST_SEC : Infinity, last = lv.cs.length ? lv.cs[lv.cs.length - 1].time - KST_SEC : 0;
+  if (!lv.hist && utc >= first + 130 * sec && utc <= last + sec) { lvGoCenter(utc + KST_SEC); return; }   /* 불러온 봉 안 (120이평이 보이는 곳) */
+  lvViewFlush(); lv.hist = true; lv.noSave = true; lvLoading(true);
+  try {
+    const d = await api(`/live/${lvAcc()}/at?` + new URLSearchParams({ group: lv.sym, tf: lv.tf, t: utc }));
+    if (!lv.hist) return;
+    const cs = d.candles.map((c) => ({ ...c, time: c.time + KST_SEC }));
+    lv.cs = cs; lv.times.length = 0; cs.forEach((c) => lv.times.push(c.time)); lvCandSet(); lvIndicators();
+    lvLoading(false, cs.length ? '' : '그 날짜 봉이 없어요 (MT5 가 그만큼 과거 봉을 안 갖고 있을 수 있어요)');
+    lvGoCenter(utc + KST_SEC);
+    $('lvHistMsg').textContent = `📅 ${lvGoFmt(ms)} 보는 중 · 실시간 멈춤`; $('lvHist').hidden = false;
+  } catch (e) { lvLoading(false, '⚠ ' + e.message); }
+}
+function lvHistExit() {
+  lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; lv.key = '';
+  lvEnter().then(() => { if (lv.chart) { const n = lv.cs.length; lv.chart.timeScale().setVisibleLogicalRange({ from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 }); } });
+}
+$('lvGoDate').onclick = () => {
+  const box = $('lvGoBox'); box.hidden = !box.hidden;
+  if (box.hidden) return;
+  let ms = Date.now();
+  try {                                        /* 처음 값 = 지금 화면 가운데 봉 시각 */
+    const r = lv.chart && lv.chart.timeScale().getVisibleLogicalRange();
+    if (r && lv.times.length) { const i = Math.min(lv.times.length - 1, Math.max(0, Math.round((r.from + r.to) / 2))); ms = (lv.times[i] - KST_SEC) * 1000; }
+  } catch (e) { /* 지금 시각으로 */ }
+  $('lvGoT').value = lvGoFmt(ms).replace(' ', 'T');
+  $('lvGoT').focus();
+};
+$('lvGoX').onclick = () => { $('lvGoBox').hidden = true; };
+$('lvGoOk').onclick = () => {
+  const v = $('lvGoT').value; if (!v) return;
+  const ms = Date.parse(v + ':00+09:00');        /* 입력은 한국 시간으로 봄 (기기 시간대와 상관없이) */
+  $('lvGoBox').hidden = true; lvGoto(ms);
+};
+$('lvGoT').onkeydown = (e) => { if (e.key === 'Enter') $('lvGoOk').onclick(); };
+$('lvHistX').onclick = lvHistExit;
 $('lvNow').onclick = () => {
+  if (lv.hist) { lvHistExit(); return; }
   if (!lv.chart) return;
   const n = lv.cs.length;    // 지금 · 기본 줌으로 (기억한 위치도 이걸로)
   lv.chart.timeScale().setVisibleLogicalRange({ from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 });
