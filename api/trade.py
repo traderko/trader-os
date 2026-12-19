@@ -560,6 +560,41 @@ async def _notify_trade(account_id: int, account_number: str, trade_id: int, dat
                                          list(dict.fromkeys(tid for tid, _, _ in items)))
     except Exception as e:
         print(f"[trade] 근거방 실패: {e}")
+    try:                                      # 📈 체결 차트 - 5분 · 1시간 그림 (services/trade_chart.py) · 구간매매 주문은 빼고
+        from services.grid import kind_of
+        if kind_of(data.magic) is None:
+            asyncio.create_task(_post_chart(account_id, data, items, kst_time))
+    except Exception as e:
+        print(f"[trade] 체결 차트 실패: {e}")
+
+
+async def _post_chart(account_id: int, data, items: list, kst_time) -> None:
+    from services import trade_chart
+    from db.session import AsyncSessionLocal
+    try:
+        import time as _tt
+        vol = sum(d.volume for _, d, _ in items) or 0
+        avg = sum(d.price * d.volume for _, d, _ in items) / vol if vol else data.price
+        t_ev = kst_time.timestamp() if kst_time else _tt.time()
+        ctx = {"aid": account_id, "symbol": data.symbol, "side": data.position, "entry": [t_ev, avg]}
+        if data.entry_type == "CLOSE":
+            ids = list(dict.fromkeys(tid for tid, _, _ in items))
+            async with AsyncSessionLocal() as db:
+                trs = [t for t in [await db.get(Trade, i) for i in ids] if t is not None]
+            ins = [t for t in trs if t.price_open and t.open_time]
+            if ins:
+                v = sum((t.volume or 0) for t in ins) or len(ins)
+                p_in = sum(t.price_open * ((t.volume or 0) or 1) for t in ins) / (v if any(t.volume for t in ins) else len(ins))
+                t_in = min(t.open_time for t in ins)
+                t_in = (t_in if t_in.tzinfo else t_in.replace(tzinfo=timezone.utc)).timestamp()
+                ctx["entry"] = [t_in, p_in]
+                ctx["side"] = ins[0].position or data.position
+            ctx["exit"] = [t_ev, avg]
+            ctx["sl"] = next((t.sl for t in trs if t.sl), None)
+            ctx["tp"] = next((t.tp for t in trs if t.tp), None)
+        await trade_chart.post(ctx)
+    except Exception as e:
+        print(f"[trade] 체결 차트 실패: {e}")
 
 
 async def _group_message(db: AsyncSession, account_id: int, account_number: str, items: list) -> tuple[str, str, list | None]:

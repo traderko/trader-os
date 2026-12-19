@@ -1622,6 +1622,9 @@ class TelegramLive:
                     elif mine and (text.startswith("/손절없음") or text.startswith("/nosl")):
                         from services import nosl_guard         # 손절 없는 포지션 자동청산 켜기 · 끄기 · %
                         await nosl_guard.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    elif mine and (text.startswith("/체결차트") or text.startswith("/tradechart")):
+                        from services import trade_chart            # 진입 · 청산 뒤 차트 그림 (5분 · 1시간)
+                        await trade_chart.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/알림방") or text.startswith("/alertroom")):
                         from services import rooms              # 알림마다 보낼 방 고르기 · 내 방 만들기
                         await rooms.cmd_route(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
@@ -1871,6 +1874,15 @@ class TelegramLive:
                         from services import alert_level
                         try:
                             answer = await alert_level.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                        except Exception as e:
+                            answer = f"실패: {e}"[:190]
+                elif data.startswith("tc:"):          # 📈 체결 차트 시간봉 바꾸기 (services/trade_chart.py)
+                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
+                        answer = "등록된 대화에서만 쓸 수 있습니다"
+                    else:
+                        from services import trade_chart
+                        try:
+                            answer = await trade_chart.button(cid, data, (cb.get("message") or {}).get("message_id"))
                         except Exception as e:
                             answer = f"실패: {e}"[:190]
                 elif data.startswith("ar:"):          # /알림방 알림마다 방 바꾸기 (services/rooms.py)
@@ -2151,6 +2163,7 @@ class TelegramLive:
                             {"command": "zoneroom", "description": "📍 매물대방 - 매물대 도착 · 익절 자리 알림만 받는 대화방 (/매물대방 -100… · 끄기)"},
                             {"command": "liveroom", "description": "📊 현황방 - 실시간 현황만 있는 대화방 (/현황방 -100… · 끄기)"},
                             {"command": "flowroom", "description": "📈 흐름방 - 원웨이 · 장 성격 · 우위표 등 장 흐름 알림 방 (/흐름방 -100… · 끄기)"},
+                            {"command": "tradechart", "description": "📈 체결 차트 - 진입 · 청산 뒤 5분 · 1시간 그림 (/체결차트 5분 1시간 · 끄기)"},
                             {"command": "alertroom", "description": "📮 알림방 - 알림마다 보낼 방 고르기 · 내 방 만들기 (/알림방)"},
                             {"command": "journalroom", "description": "📒 일지방 - 매매일지 그림만 받는 대화방 (/일지방 -100… · 끄기)"},
                             {"command": "reasonroom", "description": "📝 근거방 - 진입 · 청산 근거만 받는 대화방 (/근거방 -100… · 끄기)"},
