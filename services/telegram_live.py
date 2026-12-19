@@ -1643,7 +1643,7 @@ class TelegramLive:
                     elif mine and text.startswith("/calc"):
                         await self.calc(client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and (text.startswith("/구간120") or text.startswith("/ma120")):
-                        from services import telegram_grid          # 🧱 120이평 구간 (지킬님 3분 장기이평)
+                        from services import telegram_grid          # 🧱 120이평 구간 (3분 장기이평)
                         await telegram_grid.cmd_ma120(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
                     elif mine and text.startswith("/grids"):
                         from services import telegram_grid
@@ -2175,7 +2175,7 @@ class TelegramLive:
                             {"command": "zoneroom", "description": "📍 매물대방 - 매물대 도착 · 익절 자리 알림만 받는 대화방 (/매물대방 -100… · 끄기)"},
                             {"command": "liveroom", "description": "📊 현황방 - 실시간 현황만 있는 대화방 (/현황방 -100… · 끄기)"},
                             {"command": "flowroom", "description": "📈 흐름방 - 원웨이 · 장 성격 · 우위표 등 장 흐름 알림 방 (/흐름방 -100… · 끄기)"},
-                            {"command": "ma120", "description": "🧱 120이평 구간 - 지킬님 3분 장기이평 구간 주문 (/구간120 골드 매수 · 랏 바꾸기)"},
+                            {"command": "ma120", "description": "🧱 120이평 구간 - 3분 장기이평 구간 주문 (/구간120 골드 매수 · 랏 바꾸기)"},
                             {"command": "tradechart", "description": "📈 체결 차트 - 진입 · 청산 뒤 5분 · 1시간 그림 (/체결차트 5분 1시간 · 끄기)"},
                             {"command": "alertroom", "description": "📮 알림방 - 알림마다 보낼 방 고르기 · 내 방 만들기 (/알림방)"},
                             {"command": "journalroom", "description": "📒 일지방 - 매매일지 그림만 받는 대화방 (/일지방 -100… · 끄기)"},

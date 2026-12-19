@@ -836,7 +836,7 @@ def _ma120_text(p: dict) -> str:
     tps = p.get("tps") or []
     tp_rows = [f"{t['k']}개 체결 → " + (f"{_fmt(p['tp_first'], d)} 익절" if t["k"] == 1 else f"{_fmt(p['tp_rest'], d)} 전부 익절") + f"  {t['pnl']:+,.2f}"
                for t in tps]
-    lines = [f"🧱 <b>120이평 구간 미리보기</b> (지킬님 3분 장기이평 · 백테스트 그대로)",
+    lines = [f"🧱 <b>120이평 구간 미리보기</b> (3분 장기이평 · 백테스트 그대로)",
              f"<b>{html.escape(p['symbol'])} {'매수' if buy else '매도'}</b> · {p['ktr']:g}pt 간격 × {p['n']}개 · 구간마다 {p['levels'][0]['lot']:g}lot",
              "<pre>" + html.escape("\n".join(rows)) + "</pre>",
              "💰 <b>익절</b>\n<pre>" + html.escape("\n".join(tp_rows)) + "</pre>",
