@@ -243,11 +243,14 @@ def _draw(ax, ctx: dict, tf: str, d: dict) -> None:
 
     # 매물대 - 가까운 것만 흐리게
     ref = ex[1] if ex else p_in
-    zs = [z for z in d.get("zones") or [] if z[2] >= y0 and z[1] <= y1]
+    zs = [z for z in d.get("zones") or [] if z[2] >= y0 and z[1] <= y1
+          and (z[2] - z[1]) <= (y1 - y0) * 0.3]           # 화면의 30% 넘게 넓은 매물대는 빼고 (화면이 회색으로 덮여서)
     zs = sorted(zs, key=lambda z: min(abs(ref - z[1]), abs(ref - z[2])))[:MAX_ZONES]
     for name, zlo, zhi in zs:
         ax.add_patch(Rectangle((-1, zlo), n + 2, max(zhi - zlo, rng * 0.004), fc="#9E9E9E", alpha=0.13, lw=0, zorder=1))
-        lab(0, zhi, f"{name} {_p(zlo, dg)}~{_p(zhi, dg)}", "#C8CBD2", 12, pri=6)
+        ly = min(zhi, y1 - (y1 - y0) * 0.04)               # 위쪽이 화면 밖이면 화면 안쪽에 (잘리지 않게)
+        if ly > max(zlo, y0):
+            lab(0, ly, f"{name} {_p(zlo, dg)}~{_p(zhi, dg)}", "#C8CBD2", 12, pri=6)
     # 시가박스
     for b in d.get("boxes") or []:
         x0 = _idx(bars, b["t0"], mins)
@@ -256,7 +259,7 @@ def _draw(ax, ctx: dict, tf: str, d: dict) -> None:
         w = min(n + 1 - x0, max(60 / mins * 8, 3))       # 대략 그 장 동안 (8시간)
         col = SESS_COL.get(b["sid"], "#9E9E9E")
         ax.add_patch(Rectangle((x0 - 0.4, b["lo"]), w, b["hi"] - b["lo"], fc=col, alpha=0.10, ec=col, lw=1.2, ls="--", zorder=2))
-        if y0 <= b["hi"] <= y1:
+        if y0 <= b["hi"] <= y1 - (y1 - y0) * 0.04:
             lab(max(x0, 0), b["hi"], f"{b['name']} 시가박스", col, 12, pri=5)
     # 볼린저 · 이평
     xs = list(range(n))
@@ -297,13 +300,18 @@ def _draw(ax, ctx: dict, tf: str, d: dict) -> None:
         ax.scatter([xe], [ex[1]], marker="X", s=240, color="#FFFFFF", edgecolors="#131722", linewidths=1.0, zorder=9)
         if xi is not None:
             ax.plot([xi, xe], [p_in, ex[1]], color="#FFFFFF", lw=1.0, ls=":", alpha=0.7, zorder=8)
-        lab(R, ex[1], f"청산 {_p(ex[1], dg)}", "#FFFFFF", 15, pri=2, right=True, bold=True)
-    put: list[tuple[bool, float]] = []
+        if abs(ex[1] - p_in) < gap:                    # 진입 · 청산 가격이 붙어 있으면 한 줄로 (청산이 가려지지 않게)
+            labels[:] = [z for z in labels if z[0] != 1]
+            lab(R, (p_in + ex[1]) / 2, f"진입 {_p(p_in, dg)}\n청산 {_p(ex[1], dg)}", "#FFFFFF", 14, pri=1, right=True, bold=True)
+        else:
+            lab(R, ex[1], f"청산 {_p(ex[1], dg)}", "#FFFFFF", 15, pri=2, right=True, bold=True)
+    put: list[tuple[bool, float, int]] = []
     for pri, x, y, txt, col, size, right, bold in sorted(labels, key=lambda z: z[0]):
-        if any((rr == right or x > n * 0.6) and abs(y - u) < gap for rr, u in put):
+        k = txt.count("\n") + 1                       # 줄 수 - 두 줄 글자는 그만큼 자리를 더 차지
+        if any((rr == right or x > n * 0.6) and abs(y - u) < gap * (k + kk) / 2 for rr, u, kk in put):
             continue
-        put.append((right, y))
-        ax.text(x, y, txt, color=col, fontsize=size, ha="left", va="center" if right else "bottom", zorder=10,
+        put.append((right, y, k))
+        ax.text(x, y, txt, color=col, fontsize=size, ha="left", va="center" if right else "bottom", zorder=10, clip_on=True,
                 fontweight="bold" if bold else None, bbox=dict(fc="#131722", ec="none", alpha=0.8, pad=1.5))
     ax.set_ylim(y0, y1)
     ax.set_xlim(-1, n + n * 0.2)
