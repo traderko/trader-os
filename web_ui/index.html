@@ -172,6 +172,21 @@
   .pos .pl strong { display: block; font-size: 15px; }
   .pos .pl small { font-size: 11.5px; }
   .empty { padding: 28px 14px; text-align: center; color: var(--muted); }
+  /* 🧪 백테스트 (분석 탭) - 글자 크게 */
+  #aBt { font-size: 16px; }
+  #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
+  .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
+  .btk div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+  .btk b { display: block; font-size: 24px; line-height: 1.15; } .btk span { color: var(--muted); font-size: 13px; }
+  .btk .neg b { color: var(--down); } .btk .pos b { color: var(--up); }
+  .btf { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .btf select, .btf input { font-size: 16px; min-height: 40px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .btf label { display: flex; align-items: center; gap: 6px; } .btf input[type=checkbox] { width: 20px; height: 20px; min-height: 0; }
+  .btl { display: flex; flex-direction: column; gap: 8px; }
+  .btr { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
+  .btr.stop { border-color: #F23645; } .btr .h { font-weight: 600; } .btr .m { color: var(--muted); font-size: 14px; grid-column: 1 / -1; }
+  .btr .u { font-size: 20px; font-weight: 700; text-align: right; } .btr .u.p { color: #26A69A; } .btr .u.n { color: #F23645; }
+  .btr button { grid-column: 1 / -1; justify-self: start; font-size: 15px; }
   .jrnav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
   .jrnav input { font-size: 16px; padding: 6px 8px; }
   .jrcard { margin: 0 0 18px; }
@@ -277,7 +292,7 @@
   .lvdbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 0 0 6px; padding: 6px 10px; border-radius: 10px; background: rgba(41,98,255,.15); border: 1px solid #2962FF; }
   .lvdbar[hidden] { display: none; }
   .lvgo { font-size: 17px; } .lvgo > span { font-weight: 600; margin-right: auto; }
-  .lvgo input { font-size: 18px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  .lvgo input { font-size: 18px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
   .lvgo .btn { font-size: 16px; }
   .lvdbar #lvDMsg { font-weight: 600; margin-right: auto; }
   #lvDraw.on, #lvAtl.on, #lvMeas.on { background: #2962FF; color: #fff; }
@@ -1174,6 +1189,9 @@
 </section>
 <!-- 거래 분석: MAE·MFE (얼마나 흔들렸고 얼마나 갔나) · 증거금 사용률별 위험 (services/analysis.py) -->
 <section class="tab" id="tab-ana">
+  <div class="seg" id="aMode"><button data-m="me">📊 내 거래 분석</button><button data-m="bt">🧪 백테스트</button></div>
+  <div id="aBt" hidden></div>
+  <div id="aMe">
   <div class="seg" id="aPeriod">
     <button data-d="7">1주</button><button data-d="30">1개월</button><button data-d="90">3개월</button><button data-d="180">6개월</button>
   </div>
@@ -1184,6 +1202,7 @@
   <p class="hint2" id="aNote" hidden></p>
   <button class="btn small ghost" id="aRe" style="margin:0 0 10px" title="MT5 에서 다시 받아 처음부터 계산 (봉은 저장된 건 다시 받지 않음)">다시 계산</button>
   <div id="aBody"><div class="empty">불러오는 중…</div></div>
+  </div>
 </section>
 
 <section class="tab" id="tab-jr">
@@ -4760,8 +4779,92 @@ function aSegs() {
 $('aPeriod').onclick = (e) => { const b = e.target.closest('button[data-d]'); if (!b) return; aDays = Number(b.dataset.d); lsSet('traderos:adays', String(aDays)); loadAna(); };
 $('aTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (!b) return; aTf = b.dataset.tf; lsSet('traderos:atf', aTf); loadAna(); };
 $('aRe').onclick = () => { aRefresh = true; loadAna(); };
+// ── 🧪 백테스트 (api/backtest_router.py · data/backtest/*.json) - 거래 목록 · 거르기 · [📈 차트] = 실시간 차트 그 날짜로
+let aMode = lsGet('traderos:amode', 'me') === 'bt' ? 'bt' : 'me';
+let bt = { list: null, key: null, d: null, view: [], shown: 0 };
+function aModeShow() {
+  document.querySelectorAll('#aMode button').forEach((b) => b.classList.toggle('on', b.dataset.m === aMode));
+  $('aMe').hidden = aMode !== 'me'; $('aBt').hidden = aMode !== 'bt';
+}
+$('aMode').onclick = (e) => { const b = e.target.closest('button[data-m]'); if (!b || b.dataset.m === aMode) return; aMode = b.dataset.m; lsSet('traderos:amode', aMode); loadAna(); };
+async function btLoad() {
+  const box = $('aBt');
+  try {
+    if (!bt.list) { box.innerHTML = '<div class="empty">불러오는 중…</div>'; bt.list = await api('/backtest'); }
+    if (!bt.list.length) { box.innerHTML = '<div class="empty">아직 백테스트 결과가 없어요.<br><small class="muted">Claude 가 계산한 결과를 서버 data/backtest 에 넣으면 여기 보여요.</small></div>'; return; }
+    const key = bt.key && bt.list.some((x) => x.key === bt.key) ? bt.key : (lsGet('traderos:btkey', '') || bt.list[0].key);
+    if (!bt.d || bt.key !== key) { bt.key = bt.list.some((x) => x.key === key) ? key : bt.list[0].key; bt.d = await api('/backtest/' + encodeURIComponent(bt.key)); }
+    btRender();
+  } catch (e) { box.innerHTML = `<div class="empty">⚠ ${esc(e.message)}</div>`; }
+}
+function btRender() {
+  const d = bt.d, tr = d.trades || [];
+  const ms = [...new Set(tr.map((x) => x.t.slice(0, 7)))].sort(), ss2 = [...new Set(tr.map((x) => x.s))];
+  const f = (() => { try { return JSON.parse(lsGet('traderos:btf', '{}')) || {}; } catch { return {}; } })();
+  $('aBt').innerHTML = (bt.list.length > 1 ? `<div class="btf"><select id="btKey">${bt.list.map((x) => `<option value="${esc(x.key)}"${x.key === bt.key ? ' selected' : ''}>${esc(x.title)}</option>`).join('')}</select></div>` : '')
+    + `<h3>${esc(d.title || bt.key)}</h3><p class="rule">${esc(d.rule || '')}${d.period ? '<br>' + esc(d.period) : ''}</p>`
+    + `<div class="btk" id="btK"></div>`
+    + `<div class="btf">`
+    + `<select id="btS"><option value="">종목 전부</option>${ss2.map((x) => `<option${f.s === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
+    + `<select id="btR"><option value="">익절 · 손절 전부</option>${['익절', '손절'].map((x) => `<option${f.r === x ? ' selected' : ''}>${x}</option>`).join('')}<option value="loss"${f.r === 'loss' ? ' selected' : ''}>손실만</option></select>`
+    + `<select id="btM"><option value="">모든 달</option>${ms.map((x) => `<option${f.m === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
+    + `<select id="btD"><option value="">매수 · 매도</option>${['매수', '매도'].map((x) => `<option${f.d === x ? ' selected' : ''}>${x}</option>`).join('')}</select>`
+    + `<label><input type="checkbox" id="btO"${f.o ? ' checked' : ''}> 두 조건(미장 고점 실패 · 2시간 기본비 반대) 빼기</label>`
+    + `<input type="date" id="btDay" value="${esc(f.day || '')}">`
+    + `</div><div class="btl" id="btL"></div><button class="btn small ghost" id="btMore" style="margin-top:10px" hidden></button>`
+    + (d.note ? `<p class="hint2" style="margin-top:12px">${esc(d.note)}</p>` : '');
+  ['btS', 'btR', 'btM', 'btD', 'btO', 'btDay'].forEach((k) => $(k).addEventListener('change', btApply));
+  if ($('btKey')) $('btKey').onchange = () => { bt.key = $('btKey').value; lsSet('traderos:btkey', bt.key); bt.d = null; btLoad(); };
+  $('btMore').onclick = btMore;
+  $('btL').onclick = (e) => { const b = e.target.closest('button[data-i]'); if (b) btChart(bt.view[Number(b.dataset.i)]); };
+  btApply();
+}
+function btApply() {
+  const s = $('btS').value, r = $('btR').value, m = $('btM').value, dd = $('btD').value, o = $('btO').checked, day = $('btDay').value;
+  lsSet('traderos:btf', JSON.stringify({ s, r, m, d: dd, o, day }));
+  bt.view = (bt.d.trades || []).filter((x) => (!s || x.s === s) && (!r || (r === 'loss' ? x.u < 0 : x.k === r)) && (!m || x.t.slice(0, 7) === m)
+    && (!dd || x.d === dd) && (!o || !x.o) && (!day || x.t.slice(0, 10) === day || x.xt.slice(0, 10) === day));
+  const v = bt.view, n = v.length, w = v.filter((x) => x.u > 0).length, st = v.filter((x) => x.k === '손절').length, sum = v.reduce((a, x) => a + x.u, 0);
+  let eq = 0, pk = 0, dd2 = 0; for (const x of v) { eq += x.u; pk = Math.max(pk, eq); dd2 = Math.min(dd2, eq - pk); }
+  const h = Math.floor(n / 2), a = v.slice(0, h).reduce((t, x) => t + x.u, 0), sg = (x) => (x >= 0 ? '+' : '') + x.toFixed(0);
+  const mixed = new Set(v.map((x) => x.s)).size > 1;
+  $('btK').innerHTML = [['거래', n + '건', ''], ['승률', n ? Math.round(w / n * 100) + '%' : '-', ''], ['손절', st + '번', st ? 'neg' : ''],
+    ['합' + (mixed ? ' (종목 섞임)' : ''), sg(sum) + '칸', sum < 0 ? 'neg' : 'pos'], ['앞 · 뒤 절반', sg(a) + ' · ' + sg(sum - a), ''], ['최대 낙폭', dd2.toFixed(0) + '칸', dd2 < 0 ? 'neg' : '']]
+    .map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('');
+  bt.shown = 0; $('btL').innerHTML = ''; btMore();
+}
+function btMore() {
+  const f2 = (x) => Number(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const part = bt.view.slice(bt.shown, bt.shown + 150);
+  $('btL').insertAdjacentHTML('beforeend', part.map((x, j) => {
+    const i = bt.shown + j, cls = x.u > 0 ? 'p' : x.u < 0 ? 'n' : '';
+    return `<div class="btr${x.k === '손절' ? ' stop' : ''}"><div class="h">${i + 1}. ${esc(x.s)} ${esc(x.d)} · ${esc(x.t)}</div><div class="u ${cls}">${x.u > 0 ? '+' : ''}${x.u.toFixed(1)}칸</div>`
+      + `<div class="m">첫 진입 ${f2(x.e)} · 체결 ${x.f.length}개 (${x.f.map(f2).join(' · ')}) · 평단 ${f2(x.a)}<br>`
+      + `${esc(x.k)} ${f2(x.x)} · ${esc(x.xt)} · 보유 ${x.h}시간${x.g.length ? '<br>걸린 조건: ' + x.g.map(esc).join(' · ') + (x.o ? ' <b>(두 조건)</b>' : '') : ''}</div>`
+      + `<button class="btn small ghost" data-i="${i}">📈 실시간 차트에서 보기</button></div>`;
+  }).join(''));
+  bt.shown += part.length;
+  $('btMore').hidden = bt.shown >= bt.view.length; $('btMore').textContent = `더 보기 (${bt.view.length - bt.shown}건 남음)`;
+}
+function btChart(x) {                         // 실시간 탭 · 그 종목 · 시간봉으로 가서 진입 시각으로 (📅 날짜 이동과 같음) + 진입 · 청산 표시
+  const [sym, tf] = (bt.d.sym || {})[x.s] || [];
+  if (!sym) return;
+  const msOf = (t) => Date.parse(t.replace(' ', 'T') + ':00+09:00');
+  lv.sym = sym; store.set('lvSym', sym); lv.tf = tf; store.set('lvTf', tf);
+  const buy = x.d === '매수', marks = [{ ms: msOf(x.t), text: `진입 ${x.e}`, color: buy ? '#00FF00' : '#F23645', shape: buy ? 'arrowUp' : 'arrowDown', pos: buy ? 'belowBar' : 'aboveBar' },
+    { ms: msOf(x.xt), text: `${x.k} ${x.x}`, color: x.u >= 0 ? '#26C281' : '#F23645', shape: 'circle', pos: 'aboveBar' }];
+  showTab('lv');
+  const t0 = Date.now();
+  const go = () => {
+    if (lv.chart && lv.key && lv.key.includes(sym + tf) && lv.cs.length && !lv.loading) lvGoto(msOf(x.t), marks);
+    else if (Date.now() - t0 < 20000) setTimeout(go, 300);
+  };
+  setTimeout(go, 300);
+}
 async function loadAna() {
   if (!acc) return;
+  aModeShow();
+  if (aMode === 'bt') return btLoad();
   aSegs();
   const path = aPath(), want = path;
   const refresh = aRefresh; aRefresh = false;
@@ -6675,20 +6778,24 @@ document.querySelectorAll('.lvgrip').forEach((g) => {
 addEventListener('pagehide', () => lvViewFlush());
 document.addEventListener('visibilitychange', () => { if (document.hidden) lvViewFlush(); });
 // ── 📅 날짜로 이동 (트뷰처럼) - 불러온 봉 안이면 그 자리로 · 더 예전이면 그 날짜 봉을 받아 실시간을 멈추고 봄 (api/live_router.py /at)
-function lvGoCenter(tk) {                     // tk = 차트 시각 (KST 더한 초) - 그 봉을 가운데로 · 📅 표시
+function lvGoCenter(tk, marks) {              // tk = 차트 시각 (KST 더한 초) - 그 봉을 가운데로 · 📅 표시 (marks = 🧪 백테스트의 진입 · 청산 표시)
   const t = lv.times; if (!t.length) return;
-  let i = t.findIndex((x) => x > tk); i = i < 0 ? t.length - 1 : Math.max(0, i - 1);
+  const at = (k) => { let j = t.findIndex((x) => x > k); return j < 0 ? t.length - 1 : Math.max(0, j - 1); };
+  let i = at(tk);
   const half = lv.tf === '1m' ? 75 : 60;
   lv.chart.timeScale().setVisibleLogicalRange({ from: i - half, to: i + half });
   lv.chart.priceScale('right').applyOptions({ autoScale: true });
-  try { lv.cand.setMarkers([{ time: t[i], position: 'aboveBar', color: '#FFD54F', shape: 'arrowDown', text: '📅' }]); } catch (e) { /* 표시는 없어도 됨 */ }
+  const mk = marks && marks.length
+    ? marks.filter((m) => m.ms / 1000 + KST_SEC >= t[0] && m.ms / 1000 + KST_SEC <= t[t.length - 1] + LV_SEC[lv.tf]).map((m) => ({ time: t[at(m.ms / 1000 + KST_SEC)], position: m.pos || 'aboveBar', color: m.color, shape: m.shape || 'circle', text: m.text || '' }))
+    : [{ time: t[i], position: 'aboveBar', color: '#FFD54F', shape: 'arrowDown', text: '📅' }];
+  try { lv.cand.setMarkers(mk.sort((a, b) => a.time - b.time)); } catch (e) { /* 표시는 없어도 됨 */ }
 }
 function lvGoFmt(ms) { return new Date(ms).toLocaleString('sv-SE', { timeZone: 'Asia/Seoul' }).slice(0, 16); }   /* 'YYYY-MM-DD HH:MM' */
-async function lvGoto(ms) {
+async function lvGoto(ms, marks) {
   if (!lv.chart || !isFinite(ms)) return;
   const sec = LV_SEC[lv.tf], utc = Math.floor(ms / 1000);
   const first = lv.cs.length ? lv.cs[0].time - KST_SEC : Infinity, last = lv.cs.length ? lv.cs[lv.cs.length - 1].time - KST_SEC : 0;
-  if (!lv.hist && utc >= first + 130 * sec && utc <= last + sec) { lvGoCenter(utc + KST_SEC); return; }   /* 불러온 봉 안 (120이평이 보이는 곳) */
+  if (!lv.hist && utc >= first + 130 * sec && utc <= last + sec) { lvGoCenter(utc + KST_SEC, marks); return; }   /* 불러온 봉 안 (120이평이 보이는 곳) */
   lvViewFlush(); lv.hist = true; lv.noSave = true; lvLoading(true);
   try {
     const d = await api(`/live/${lvAcc()}/at?` + new URLSearchParams({ group: lv.sym, tf: lv.tf, t: utc }));
@@ -6696,7 +6803,7 @@ async function lvGoto(ms) {
     const cs = d.candles.map((c) => ({ ...c, time: c.time + KST_SEC }));
     lv.cs = cs; lv.times.length = 0; cs.forEach((c) => lv.times.push(c.time)); lvCandSet(); lvIndicators();
     lvLoading(false, cs.length ? '' : '그 날짜 봉이 없어요 (MT5 가 그만큼 과거 봉을 안 갖고 있을 수 있어요)');
-    lvGoCenter(utc + KST_SEC);
+    lvGoCenter(utc + KST_SEC, marks);
     $('lvHistMsg').textContent = `📅 ${lvGoFmt(ms)} 보는 중 · 실시간 멈춤`; $('lvHist').hidden = false;
   } catch (e) { lvLoading(false, '⚠ ' + e.message); }
 }
