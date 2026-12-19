@@ -5591,7 +5591,7 @@ window.addEventListener('popstate', () => { if (!$('jv').hidden) jvShut(); });
 window.addEventListener('popstate', () => {    /* 백테스트 → 실시간 차트에서 뒤로가기 */
   if (!bt.back || !$('jv').hidden) return;
   bt.restore = bt.back; bt.back = null;
-  if (lv.hist) { lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; lv.key = ''; }
+  if (lv.hist || lv.pin) { lv.pin = null; lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; lv.key = ''; lvP2Pin(null); }
   aMode = 'bt'; lsSet('traderos:amode', 'bt'); showTab('ana');
 });
 window.addEventListener('hashchange', () => { if (!$('jv').hidden && location.hash !== '#jr/chart') jvShut(); });
@@ -5891,7 +5891,7 @@ async function lvEnter() {
   if (lv.chart && lv.key === key) { lvTick(); lvBoxes(); return; }
   lvYSave(); lvViewFlush();
   lv.key = key; clearTimeout(lv.timer);
-  if (lv.hist) { lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; }   /* 종목 · 봉 간격을 바꾸면 📅 지난 날짜 보기는 끝 */
+  if (lv.hist) { lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; if (lv.pin) lvPinGo(); }   /* 종목 · 봉 간격을 바꿔도 📅 고정한 시각은 그대로 (그 봉 간격으로 다시 불러옴) */
   lvSubKill();
   if (lv.chart) { lv.chart.remove(); lv.chart = null; }
   lv.cs = []; lv.ha = null; lv.haPL = null; lv.times.length = 0; lv.prim = null; lv.plines = []; lv.olines = []; lv.boxT = 0; lv.boxData = null; lv.ret = null; lv.retT = 0;
@@ -6891,7 +6891,10 @@ async function lvGoto(ms, marks) {
   if (!lv.chart || !isFinite(ms)) return;
   const sec = LV_SEC[lv.tf], utc = Math.floor(ms / 1000);
   const first = lv.cs.length ? lv.cs[0].time - KST_SEC : Infinity, last = lv.cs.length ? lv.cs[lv.cs.length - 1].time - KST_SEC : 0;
-  if (!lv.hist && utc >= first + 130 * sec && utc <= last + sec) { lvGoCenter(utc + KST_SEC, marks); return; }   /* 불러온 봉 안 (120이평이 보이는 곳) */
+  const np = !lv.pin || lv.pin.ms !== ms;
+  lv.pin = { ms, marks };                     /* 이 시각으로 고정 - 봉 간격 · 종목을 바꿔도 다시 여기로 · ✕ 나 '지금' 누르면 풀림 */
+  if (np && !window.PANE2) lvP2Pin(lv.pin);   /* ◫ 두 번째 차트도 같은 시각으로 */
+  void first; void last; void sec;
   lvViewFlush(); lv.hist = true; lv.noSave = true; lvLoading(true);
   try {
     const d = await api(`/live/${lvAcc()}/at?` + new URLSearchParams({ group: lv.sym, tf: lv.tf, t: utc }));
@@ -6903,7 +6906,33 @@ async function lvGoto(ms, marks) {
     $('lvHistMsg').textContent = `📅 ${lvGoFmt(ms)} 보는 중 · 실시간 멈춤`; $('lvHist').hidden = false;
   } catch (e) { lvLoading(false, '⚠ ' + e.message); }
 }
+function lvPinGo() {                          // 고정한 시각으로 다시 (차트를 새로 불러온 뒤)
+  const p = lv.pin, k = lv.key, t0 = Date.now();
+  if (!p) return;
+  const go = () => {
+    if (lv.pin !== p || lv.key !== k) return;
+    if (lv.chart && lv.cs.length && !lv.loading) lvGoto(p.ms, p.marks);
+    else if (Date.now() - t0 < 20000) setTimeout(go, 300);
+  };
+  setTimeout(go, 300);
+}
+function lvPinSet(p) {                        // ◫ 두 번째 차트(?pane=2) 쪽 - 첫 화면이 부름
+  if (!p) { if (lv.pin || lv.hist) { lv.pin = null; if (lv.hist) lvHistExit(); } return; }
+  lv.pin = p; lv.key = lv.key || ''; lvPinGo();
+}
+function lvP2Pin(p) {                         // 첫 화면 → 두 번째 차트에 고정 시각 넘기기 (아직 뜨는 중이면 잠깐 기다림)
+  const f = $('lv2'); if (!f) return;
+  const t0 = Date.now();
+  const go = () => {
+    let w = null; try { w = f.contentWindow; } catch (e) { return; }
+    if (w && typeof w.lvPinSet === 'function' && w.document.readyState === 'complete') { try { w.lvPinSet(p); } catch (e) { /* 두 번째 차트는 없어도 됨 */ } }
+    else if (Date.now() - t0 < 20000) setTimeout(go, 300);
+  };
+  go();
+}
 function lvHistExit() {
+  const had = !!lv.pin; lv.pin = null;
+  if (had && !window.PANE2) lvP2Pin(null);
   lv.hist = false; lv.noSave = false; $('lvHist').hidden = true; lv.key = '';
   lvEnter().then(() => { if (lv.chart) { const n = lv.cs.length; lv.chart.timeScale().setVisibleLogicalRange({ from: n - (lv.tf === '1m' ? 150 : 120), to: n + 8 }); } });
 }
