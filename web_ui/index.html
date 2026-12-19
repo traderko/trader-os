@@ -186,11 +186,17 @@
   .btr { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; }
   .btr.stop { border-color: #F23645; } .btr .h { font-weight: 600; } .btr .m { color: var(--muted); font-size: 14px; grid-column: 1 / -1; }
   .btr .u { font-size: 20px; font-weight: 700; text-align: right; } .btr .u.p { color: #26A69A; } .btr .u.n { color: #F23645; }
-  .btr button { grid-column: 1 / -1; justify-self: start; font-size: 15px; }
+  .btr > button { grid-column: 1 / -1; justify-self: start; font-size: 15px; }
   .btags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; align-items: center; } .btth { width: 100%; font-weight: 600; font-size: 15px; }
   .btags button { font: inherit; font-size: 15px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
   .btags button small { color: var(--muted); font-size: 12.5px; } .btags button.on { background: #F23645; border-color: #F23645; color: #fff; } .btags button.on small { color: #ffe3e6; }
-  .btgs { display: flex; flex-wrap: wrap; gap: 4px; } .btg { font-size: 13.5px; padding: 2px 8px; border-radius: 999px; background: rgba(242,54,69,.12); color: #d1243a; }
+  .btgs { display: flex; flex-wrap: wrap; gap: 4px; } .btgs:empty { display: none; } .btg.mine { background: rgba(37,99,235,.12); color: var(--accent); }
+  .btbtn { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; } .btbtn button { font-size: 15px; }
+  .bted[hidden] { display: none; }
+  .bted { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-radius: 8px; background: var(--bg); }
+  .bted button { font: inherit; font-size: 15px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .bted button.on { background: var(--accent); border-color: var(--accent); color: #fff; } .bted button:disabled { opacity: .7; }
+  .btadd { display: flex; gap: 6px; width: 100%; } .btadd input { flex: 1; font-size: 16px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); } .btg { font-size: 13.5px; padding: 2px 8px; border-radius: 999px; background: rgba(242,54,69,.12); color: #d1243a; }
   .jrnav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
   .jrnav input { font-size: 16px; padding: 6px 8px; }
   .jrcard { margin: 0 0 18px; }
@@ -4797,7 +4803,8 @@ async function btLoad() {
     if (!bt.list) { box.innerHTML = '<div class="empty">불러오는 중…</div>'; bt.list = await api('/backtest'); }
     if (!bt.list.length) { box.innerHTML = '<div class="empty">아직 백테스트 결과가 없어요.<br><small class="muted">Claude 가 계산한 결과를 서버 data/backtest 에 넣으면 여기 보여요.</small></div>'; return; }
     const key = bt.key && bt.list.some((x) => x.key === bt.key) ? bt.key : (lsGet('traderos:btkey', '') || bt.list[0].key);
-    if (!bt.d || bt.key !== key) { bt.key = bt.list.some((x) => x.key === key) ? key : bt.list[0].key; bt.d = await api('/backtest/' + encodeURIComponent(bt.key)); }
+    if (!bt.d || bt.key !== key) { bt.key = bt.list.some((x) => x.key === key) ? key : bt.list[0].key; bt.d = await api('/backtest/' + encodeURIComponent(bt.key)); bt.my = null; }
+    if (!bt.my) { try { bt.my = await api('/backtest/' + encodeURIComponent(bt.key) + '/tags'); } catch { bt.my = { tags: {}, names: [] }; } }
     btRender();
   } catch (e) { box.innerHTML = `<div class="empty">⚠ ${esc(e.message)}</div>`; }
 }
@@ -4817,38 +4824,73 @@ function btRender() {
     + `</div><div class="btags" id="btT"></div><div class="btl" id="btL"></div><button class="btn small ghost" id="btMore" style="margin-top:10px" hidden></button>`
     + (d.note ? `<p class="hint2" style="margin-top:12px">${esc(d.note)}</p>` : '');
   bt.ex = new Set(Array.isArray(f.ex) ? f.ex : f.o ? ['미장고점실패', '2시간기본비반대'] : []);
-  ['btS', 'btR', 'btM', 'btD', 'btDay'].forEach((k) => $(k).addEventListener('change', btApply));
+  ['btS', 'btR', 'btM', 'btD', 'btDay'].forEach((k) => $(k).addEventListener('change', () => btApply()));
   $('btT').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; const t = b.dataset.t; bt.ex.has(t) ? bt.ex.delete(t) : bt.ex.add(t); btApply(); };
   if ($('btKey')) $('btKey').onchange = () => { bt.key = $('btKey').value; lsSet('traderos:btkey', bt.key); bt.d = null; btLoad(); };
   $('btMore').onclick = btMore;
-  $('btL').onclick = (e) => { const b = e.target.closest('button[data-i]'); if (b) btChart(bt.view[Number(b.dataset.i)]); };
+  $('btL').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.c != null) return btChart(bt.view[Number(b.dataset.c)]);
+    if (b.dataset.e != null) { const i = Number(b.dataset.e), ed = $('btE' + i); ed.hidden = !ed.hidden; if (!ed.hidden) ed.innerHTML = btEditor(bt.view[i], i); return; }
+    if (b.dataset.tt != null) { const i = Number(b.dataset.i), x = bt.view[i], t = b.dataset.tt, m = btMine(x);
+      return btSave(x, m.includes(t) ? m.filter((y) => y !== t) : m.concat([t]), i); }
+    if (b.dataset.add != null) { const i = Number(b.dataset.add), x = bt.view[i], v = ($('btNew' + i).value || '').trim(); if (!v) return;
+      return btSave(x, btMine(x).concat([v]), i); }
+  };
+  $('btL').onkeydown = (e) => { if (e.key === 'Enter' && e.target.id && e.target.id.startsWith('btNew')) { const b = e.target.parentElement.querySelector('button[data-add]'); if (b) b.click(); } };
   btApply();
 }
 // 피해야 할 이유 태그 - 이름 (백테스트 파일의 g 값) → 보여 줄 말 · 누르면 그 태그가 붙은 거래를 빼고 다시 셈
 const BT_TAG = { '미장고점실패': '미장 고점 실패', '미장저점실패': '미장 저점 실패', '2시간기본비반대': '2시간 기본비 반대', '4시간기본비반대': '4시간 기본비 반대',
   '1시간기본비반대': '1시간 기본비 반대', '1시간120이평부근': '1시간 120이평 부근', '1시간수축': '1시간 수축', '1시간전저고실패': '1시간 전저고 실패', '지표시간': '지표 시간(대략)' };
 const btTag = (t) => BT_TAG[t] || t;
-function btApply() {
+/* 내가 붙인 태그 (api/backtest_router.py /backtest/{key}/tags) - 거래 id = 종목|진입 시각 */
+const btId = (x) => x.s + '|' + x.t;
+const btMine = (x) => (bt.my && bt.my.tags[btId(x)]) || [];
+const btAll = (x) => x.g.concat(btMine(x).filter((t) => !x.g.includes(t)));
+function btTagsHtml(x) {
+  const mine = btMine(x);
+  return x.g.map((t) => `<span class="btg">🚫 ${esc(btTag(t))}</span>`).join('') + mine.filter((t) => !x.g.includes(t)).map((t) => `<span class="btg mine">✏️ ${esc(btTag(t))}</span>`).join('');
+}
+function btEditor(x, i) {
+  const names = [...new Set(Object.keys(BT_TAG).concat((bt.my && bt.my.names) || []))], mine = btMine(x);
+  return names.map((t) => {
+    const auto = x.g.includes(t), on = auto || mine.includes(t);
+    return `<button data-tt="${esc(t)}" data-i="${i}" class="${on ? 'on' : ''}"${auto ? ' disabled title="자동으로 붙은 조건"' : ''}>${on ? '✓ ' : ''}${esc(btTag(t))}</button>`;
+  }).join('') + `<span class="btadd"><input id="btNew${i}" placeholder="새 태그 (예: 뉴스 직후)" maxlength="30"><button data-add="${i}">추가</button></span>`;
+}
+async function btSave(x, tags, i) {
+  try {
+    bt.my = await api('/backtest/' + encodeURIComponent(bt.key) + '/tags', { method: 'PUT', body: JSON.stringify({ id: btId(x), tags }) });
+    const g = $('btG' + i); if (g) g.innerHTML = btTagsHtml(x);
+    const ed = $('btE' + i); if (ed) ed.innerHTML = btEditor(x, i);
+    btApply(true);
+  } catch (e) { toast('⚠ 태그 저장 실패: ' + e.message); }
+}
+function btApply(keepList) {
   const s = $('btS').value, r = $('btR').value, m = $('btM').value, dd = $('btD').value, day = $('btDay').value;
   lsSet('traderos:btf', JSON.stringify({ s, r, m, d: dd, day, ex: [...bt.ex] }));
   const base = (bt.d.trades || []).filter((x) => (!s || x.s === s) && (!m || x.t.slice(0, 7) === m) && (!dd || x.d === dd)
     && (!day || x.t.slice(0, 10) === day || x.xt.slice(0, 10) === day));
   /* 태그마다: 지금 거르기(종목 · 월 · 방향 · 날짜) 안에서 붙은 거래 수 · 그 거래들 합 */
   const st0 = {};
-  for (const x of base) for (const t of x.g) { const o = st0[t] || (st0[t] = { n: 0, u: 0, stop: 0 }); o.n++; o.u += x.u; o.stop += x.k === '손절'; }
+  for (const x of base) for (const t of btAll(x)) { const o = st0[t] || (st0[t] = { n: 0, u: 0, stop: 0 }); o.n++; o.u += x.u; o.stop += x.k === '손절'; }
   const order = Object.keys(BT_TAG).concat(Object.keys(st0).filter((t) => !(t in BT_TAG)));
+  const mineSet = new Set((bt.my && bt.my.names) || []);
   $('btT').innerHTML = '<span class="btth">🚫 피해야 할 이유 - 누르면 그 거래를 빼고 다시 셈</span>' + order.filter((t) => st0[t] || bt.ex.has(t)).map((t) => {
     const o = st0[t] || { n: 0, u: 0, stop: 0 };
-    return `<button data-t="${esc(t)}" class="${bt.ex.has(t) ? 'on' : ''}">${bt.ex.has(t) ? '✕ ' : ''}${esc(btTag(t))} <small>${o.n}건 · 손절 ${o.stop} · ${o.u >= 0 ? '+' : ''}${o.u.toFixed(0)}칸</small></button>`;
+    return `<button data-t="${esc(t)}" class="${bt.ex.has(t) ? 'on' : ''}">${bt.ex.has(t) ? '✕ ' : mineSet.has(t) && !(t in BT_TAG) ? '✏️ ' : ''}${esc(btTag(t))} <small>${o.n}건 · 손절 ${o.stop} · ${o.u >= 0 ? '+' : ''}${o.u.toFixed(0)}칸</small></button>`;
   }).join('');
-  bt.view = base.filter((x) => (!r || (r === 'loss' ? x.u < 0 : x.k === r)) && !x.g.some((t) => bt.ex.has(t)));
-  const v = bt.view, n = v.length, w = v.filter((x) => x.u > 0).length, st = v.filter((x) => x.k === '손절').length, sum = v.reduce((a, x) => a + x.u, 0);
+  const view = base.filter((x) => (!r || (r === 'loss' ? x.u < 0 : x.k === r)) && !btAll(x).some((t) => bt.ex.has(t)));
+  if (!keepList) bt.view = view;
+  const v = view, n = v.length, w = v.filter((x) => x.u > 0).length, st = v.filter((x) => x.k === '손절').length, sum = v.reduce((a, x) => a + x.u, 0);
   let eq = 0, pk = 0, dd2 = 0; for (const x of v) { eq += x.u; pk = Math.max(pk, eq); dd2 = Math.min(dd2, eq - pk); }
   const h = Math.floor(n / 2), a = v.slice(0, h).reduce((t, x) => t + x.u, 0), sg = (x) => (x >= 0 ? '+' : '') + x.toFixed(0);
   const mixed = new Set(v.map((x) => x.s)).size > 1;
   $('btK').innerHTML = [['거래', n + '건', ''], ['승률', n ? Math.round(w / n * 100) + '%' : '-', ''], ['손절', st + '번', st ? 'neg' : ''],
     ['합' + (mixed ? ' (종목 섞임)' : ''), sg(sum) + '칸', sum < 0 ? 'neg' : 'pos'], ['앞 · 뒤 절반', sg(a) + ' · ' + sg(sum - a), ''], ['최대 낙폭', dd2.toFixed(0) + '칸', dd2 < 0 ? 'neg' : '']]
     .map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('');
+  if (keepList) return;                       /* 태그를 붙였을 때는 목록을 다시 그리지 않음 (보던 자리 그대로) - 숫자 · 태그 칸만 */
   bt.shown = 0; $('btL').innerHTML = ''; btMore();
 }
 function btMore() {
@@ -4859,8 +4901,9 @@ function btMore() {
     return `<div class="btr${x.k === '손절' ? ' stop' : ''}"><div class="h">${i + 1}. ${esc(x.s)} ${esc(x.d)} · ${esc(x.t)}</div><div class="u ${cls}">${x.u > 0 ? '+' : ''}${x.u.toFixed(1)}칸</div>`
       + `<div class="m">첫 진입 ${f2(x.e)} · 체결 ${x.f.length}개 (${x.f.map(f2).join(' · ')}) · 평단 ${f2(x.a)}<br>`
       + `${esc(x.k)} ${f2(x.x)} · ${esc(x.xt)} · 보유 ${x.h}시간</div>`
-      + (x.g.length ? `<div class="m btgs">${x.g.map((t) => `<span class="btg">🚫 ${esc(btTag(t))}</span>`).join('')}</div>` : '')
-      + `<button class="btn small ghost" data-i="${i}">📈 실시간 차트에서 보기</button></div>`;
+      + `<div class="m btgs" id="btG${i}">${btTagsHtml(x)}</div>`
+      + `<div class="btbtn"><button class="btn small ghost" data-c="${i}">📈 실시간 차트에서 보기</button><button class="btn small ghost" data-e="${i}">🏷 태그 붙이기</button></div>`
+      + `<div class="bted" id="btE${i}" hidden></div></div>`;
   }).join(''));
   bt.shown += part.length;
   $('btMore').hidden = bt.shown >= bt.view.length; $('btMore').textContent = `더 보기 (${bt.view.length - bt.shown}건 남음)`;
