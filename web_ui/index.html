@@ -187,6 +187,10 @@
   .btr.stop { border-color: #F23645; } .btr .h { font-weight: 600; } .btr .m { color: var(--muted); font-size: 14px; grid-column: 1 / -1; }
   .btr .u { font-size: 20px; font-weight: 700; text-align: right; } .btr .u.p { color: #26A69A; } .btr .u.n { color: #F23645; }
   .btr button { grid-column: 1 / -1; justify-self: start; font-size: 15px; }
+  .btags { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; align-items: center; } .btth { width: 100%; font-weight: 600; font-size: 15px; }
+  .btags button { font: inherit; font-size: 15px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  .btags button small { color: var(--muted); font-size: 12.5px; } .btags button.on { background: #F23645; border-color: #F23645; color: #fff; } .btags button.on small { color: #ffe3e6; }
+  .btgs { display: flex; flex-wrap: wrap; gap: 4px; } .btg { font-size: 13.5px; padding: 2px 8px; border-radius: 999px; background: rgba(242,54,69,.12); color: #d1243a; }
   .jrnav { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 8px; }
   .jrnav input { font-size: 16px; padding: 6px 8px; }
   .jrcard { margin: 0 0 18px; }
@@ -4809,21 +4813,35 @@ function btRender() {
     + `<select id="btR"><option value="">익절 · 손절 전부</option>${['익절', '손절'].map((x) => `<option${f.r === x ? ' selected' : ''}>${x}</option>`).join('')}<option value="loss"${f.r === 'loss' ? ' selected' : ''}>손실만</option></select>`
     + `<select id="btM"><option value="">모든 달</option>${ms.map((x) => `<option${f.m === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
     + `<select id="btD"><option value="">매수 · 매도</option>${['매수', '매도'].map((x) => `<option${f.d === x ? ' selected' : ''}>${x}</option>`).join('')}</select>`
-    + `<label><input type="checkbox" id="btO"${f.o ? ' checked' : ''}> 두 조건(미장 고점 실패 · 2시간 기본비 반대) 빼기</label>`
     + `<input type="date" id="btDay" value="${esc(f.day || '')}">`
-    + `</div><div class="btl" id="btL"></div><button class="btn small ghost" id="btMore" style="margin-top:10px" hidden></button>`
+    + `</div><div class="btags" id="btT"></div><div class="btl" id="btL"></div><button class="btn small ghost" id="btMore" style="margin-top:10px" hidden></button>`
     + (d.note ? `<p class="hint2" style="margin-top:12px">${esc(d.note)}</p>` : '');
-  ['btS', 'btR', 'btM', 'btD', 'btO', 'btDay'].forEach((k) => $(k).addEventListener('change', btApply));
+  bt.ex = new Set(Array.isArray(f.ex) ? f.ex : f.o ? ['미장고점실패', '2시간기본비반대'] : []);
+  ['btS', 'btR', 'btM', 'btD', 'btDay'].forEach((k) => $(k).addEventListener('change', btApply));
+  $('btT').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; const t = b.dataset.t; bt.ex.has(t) ? bt.ex.delete(t) : bt.ex.add(t); btApply(); };
   if ($('btKey')) $('btKey').onchange = () => { bt.key = $('btKey').value; lsSet('traderos:btkey', bt.key); bt.d = null; btLoad(); };
   $('btMore').onclick = btMore;
   $('btL').onclick = (e) => { const b = e.target.closest('button[data-i]'); if (b) btChart(bt.view[Number(b.dataset.i)]); };
   btApply();
 }
+// 피해야 할 이유 태그 - 이름 (백테스트 파일의 g 값) → 보여 줄 말 · 누르면 그 태그가 붙은 거래를 빼고 다시 셈
+const BT_TAG = { '미장고점실패': '미장 고점 실패', '미장저점실패': '미장 저점 실패', '2시간기본비반대': '2시간 기본비 반대', '4시간기본비반대': '4시간 기본비 반대',
+  '1시간기본비반대': '1시간 기본비 반대', '1시간120이평부근': '1시간 120이평 부근', '1시간수축': '1시간 수축', '1시간전저고실패': '1시간 전저고 실패', '지표시간': '지표 시간(대략)' };
+const btTag = (t) => BT_TAG[t] || t;
 function btApply() {
-  const s = $('btS').value, r = $('btR').value, m = $('btM').value, dd = $('btD').value, o = $('btO').checked, day = $('btDay').value;
-  lsSet('traderos:btf', JSON.stringify({ s, r, m, d: dd, o, day }));
-  bt.view = (bt.d.trades || []).filter((x) => (!s || x.s === s) && (!r || (r === 'loss' ? x.u < 0 : x.k === r)) && (!m || x.t.slice(0, 7) === m)
-    && (!dd || x.d === dd) && (!o || !x.o) && (!day || x.t.slice(0, 10) === day || x.xt.slice(0, 10) === day));
+  const s = $('btS').value, r = $('btR').value, m = $('btM').value, dd = $('btD').value, day = $('btDay').value;
+  lsSet('traderos:btf', JSON.stringify({ s, r, m, d: dd, day, ex: [...bt.ex] }));
+  const base = (bt.d.trades || []).filter((x) => (!s || x.s === s) && (!m || x.t.slice(0, 7) === m) && (!dd || x.d === dd)
+    && (!day || x.t.slice(0, 10) === day || x.xt.slice(0, 10) === day));
+  /* 태그마다: 지금 거르기(종목 · 월 · 방향 · 날짜) 안에서 붙은 거래 수 · 그 거래들 합 */
+  const st0 = {};
+  for (const x of base) for (const t of x.g) { const o = st0[t] || (st0[t] = { n: 0, u: 0, stop: 0 }); o.n++; o.u += x.u; o.stop += x.k === '손절'; }
+  const order = Object.keys(BT_TAG).concat(Object.keys(st0).filter((t) => !(t in BT_TAG)));
+  $('btT').innerHTML = '<span class="btth">🚫 피해야 할 이유 - 누르면 그 거래를 빼고 다시 셈</span>' + order.filter((t) => st0[t] || bt.ex.has(t)).map((t) => {
+    const o = st0[t] || { n: 0, u: 0, stop: 0 };
+    return `<button data-t="${esc(t)}" class="${bt.ex.has(t) ? 'on' : ''}">${bt.ex.has(t) ? '✕ ' : ''}${esc(btTag(t))} <small>${o.n}건 · 손절 ${o.stop} · ${o.u >= 0 ? '+' : ''}${o.u.toFixed(0)}칸</small></button>`;
+  }).join('');
+  bt.view = base.filter((x) => (!r || (r === 'loss' ? x.u < 0 : x.k === r)) && !x.g.some((t) => bt.ex.has(t)));
   const v = bt.view, n = v.length, w = v.filter((x) => x.u > 0).length, st = v.filter((x) => x.k === '손절').length, sum = v.reduce((a, x) => a + x.u, 0);
   let eq = 0, pk = 0, dd2 = 0; for (const x of v) { eq += x.u; pk = Math.max(pk, eq); dd2 = Math.min(dd2, eq - pk); }
   const h = Math.floor(n / 2), a = v.slice(0, h).reduce((t, x) => t + x.u, 0), sg = (x) => (x >= 0 ? '+' : '') + x.toFixed(0);
@@ -4840,7 +4858,8 @@ function btMore() {
     const i = bt.shown + j, cls = x.u > 0 ? 'p' : x.u < 0 ? 'n' : '';
     return `<div class="btr${x.k === '손절' ? ' stop' : ''}"><div class="h">${i + 1}. ${esc(x.s)} ${esc(x.d)} · ${esc(x.t)}</div><div class="u ${cls}">${x.u > 0 ? '+' : ''}${x.u.toFixed(1)}칸</div>`
       + `<div class="m">첫 진입 ${f2(x.e)} · 체결 ${x.f.length}개 (${x.f.map(f2).join(' · ')}) · 평단 ${f2(x.a)}<br>`
-      + `${esc(x.k)} ${f2(x.x)} · ${esc(x.xt)} · 보유 ${x.h}시간${x.g.length ? '<br>걸린 조건: ' + x.g.map(esc).join(' · ') + (x.o ? ' <b>(두 조건)</b>' : '') : ''}</div>`
+      + `${esc(x.k)} ${f2(x.x)} · ${esc(x.xt)} · 보유 ${x.h}시간</div>`
+      + (x.g.length ? `<div class="m btgs">${x.g.map((t) => `<span class="btg">🚫 ${esc(btTag(t))}</span>`).join('')}</div>` : '')
       + `<button class="btn small ghost" data-i="${i}">📈 실시간 차트에서 보기</button></div>`;
   }).join(''));
   bt.shown += part.length;
