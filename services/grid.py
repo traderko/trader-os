@@ -583,9 +583,58 @@ def min_gap() -> float:
         return 1.0
 
 
+# ── 🧱 120이평 구간 (지킬님 3분 장기이평 · 백테스트 그대로) ──────────────
+#   첫 진입 시장가 + step 마다 리밋, 모두 n 개 · 손절 = 첫 진입에서 (n - 0.5) × step · 구간마다 같은 랏 (기본 최소 랏)
+#   익절: 1개만 체결 = 첫 진입 +1칸 (TP) · 2개 이상 체결 = 전부 첫 진입가 (리밋 주문 TP 는 처음부터 첫 진입가,
+#         첫 포지션 TP 는 2번째가 체결되면 워커가 첫 진입가로 바꿈 - trade_lock_worker.py _ma120_loop) · 다 닫히면 남은 리밋 취소
+#   설정: settings "ma120_grid" = {"gold": {"step": 10, "n": 6, "lot": null}, "nasdaq": {...}} (lot null = 최소 랏)
+MA120_DEFAULT = {"gold": {"step": 10.0, "n": 6, "lot": None}, "nasdaq": {"step": 100.0, "n": 5, "lot": None}}
+MA120_COMMENT = "MA120"
+
+
+def ma120_cfg(group: str) -> dict | None:
+    from services.settings_service import get_settings
+    base = MA120_DEFAULT.get(group)
+    if base is None:
+        return None
+    mine = ((get_settings().get("ma120_grid") or {}).get(group) or {})
+    return {**base, **{k: v for k, v in mine.items() if k in base}}
+
+
+def ma120_save(group: str, patch: dict) -> dict:
+    from services.settings_service import get_settings, update_settings
+    allc = dict(get_settings().get("ma120_grid") or {})
+    cur = dict(allc.get(group) or {})
+    for k in ("step", "n", "lot"):
+        if k in patch:
+            cur[k] = patch[k]
+    allc[group] = cur
+    update_settings({"ma120_grid": allc})
+    return ma120_cfg(group)
+
+
+def _ma120_body(body: dict) -> dict:
+    """preset=ma120 → 고정 랏 분할 몸통 (간격 = ktr 자리, 손절 = (n - 0.5) 칸)"""
+    from services import symbols
+    gi = symbols.group_of(str(body.get("symbol") or "")) or symbols.group_by_key(str(body.get("symbol") or ""))
+    c = ma120_cfg(gi["key"]) if gi else None
+    if c is None:
+        raise GridError("120이평 구간은 골드 · 나스닥만 됩니다.")
+    step = _f(body.get("step")) or float(c["step"])
+    n = int(_f(body.get("n")) or c["n"])
+    if not (step > 0 and 1 <= n <= MAX_LEVELS):
+        raise GridError("간격 · 구간 수가 잘못됐습니다.")
+    return {**body, "mode": "avg", "ktr": step, "n": n, "n_auto": False, "stop_mode": "ktr", "stop_ktr": n - 0.5,
+            "lot": _f(body.get("lot")) or (float(c["lot"]) if c.get("lot") else None), "preset": "ma120"}
+
+
 async def make_plan(account_id: int, body: dict) -> dict:
-    """body: symbol, side, mode(ktr|avg), ktr, n, risk_pct, method, lot, stop_mode, stop_ktr, stop_gap - 지금 시세 기준 계획"""
+    """body: symbol, side, mode(ktr|avg), ktr, n, risk_pct, method, lot, stop_mode, stop_ktr, stop_gap - 지금 시세 기준 계획
+    preset="ma120" (+ step · n · lot · ma) 이면 🧱 120이평 구간 (_ma120_body)"""
     from services.worker_client import worker_get
+    preset = body.get("preset") == "ma120"
+    if preset:
+        body = _ma120_body(body)
     symbol = str(body.get("symbol") or "")
     side = "buy" if str(body.get("side", "buy")).lower().startswith("b") else "sell"
     ktr, n = _f(body.get("ktr")), int(_f(body.get("n")) or 0)
@@ -607,8 +656,10 @@ async def make_plan(account_id: int, body: dict) -> dict:
     except Exception as e:
         raise GridError(_detail(e))
     equity = float(c.get("equity") or c.get("balance") or 0)
+    if preset and not body.get("lot"):
+        body["lot"] = float(c.get("volume_min") or 0.01)       # 기본 = 최소 랏
     plan = build_plan(
-        n_auto=n_auto, min_gap=min_gap(), margin_free=c.get("margin_free"),
+        n_auto=n_auto, min_gap=0.5 if preset else min_gap(), margin_free=c.get("margin_free"),
         stop_gap=_f(body.get("stop_gap")) or ktr_stop_gap(), stop_price=_f(body.get("stop_price")),
         mode=mode, side=side, entry=entry, ktr=ktr, n=n, point_value=abs(float(c.get("profit") or 0)),
         margin_per_lot=c.get("margin"), equity=equity, digits=int(c.get("digits") or 2),
@@ -620,6 +671,23 @@ async def make_plan(account_id: int, body: dict) -> dict:
                 currency=c.get("currency"), bid=c.get("bid"), ask=c.get("ask"), method=str(body.get("method") or "equal"))
     if plan.get("margin_total") and c.get("margin_free") is not None and plan["margin_total"] > c["margin_free"]:
         plan["warnings"].append("다 체결되면 필요한 증거금이 지금 여유 증거금보다 큽니다.")
+    if preset:
+        d = -1 if side == "buy" else 1                    # 다음 구간 방향 (반대가 이익)
+        e0, step = plan["entry"], plan["ktr"]
+        pv = plan["point_value"]
+        lv = plan["levels"]
+        # 몇 개 체결 뒤 익절이면 얼마 - 1개 = +1칸 · k개 = 전부 첫 진입가
+        tps = [{"k": 1, "pnl": lv[0]["lot"] * step * pv}] + [{"k": k, "pnl": sum(lv[j]["lot"] * step * j * pv for j in range(k))} for k in range(2, len(lv) + 1)]
+        plan.update(preset="ma120", tp_first=round(e0 - d * step, plan.get("digits") or 2), tp_rest=e0, tps=tps)
+        try:
+            ma = _f(body.get("ma"))
+            if ma:
+                plan["ma"] = ma
+                plan["ma_gap"] = abs(e0 - ma)
+                if abs(e0 - ma) > step * 0.5:
+                    plan["warnings"].append(f"지금 가격이 120이평({ma:,.2f})에서 {abs(e0 - ma):,.2f} 떨어져 있어요 (반 칸 넘음) - 백테스트의 첫 진입 자리와 달라요.")
+        except GridError:
+            pass
     return plan
 
 
@@ -632,17 +700,19 @@ async def execute(db, acc, body: dict, via: str = "웹") -> dict:
         if st.get("locked"):
             raise GridLocked("거래가 잠겨 있습니다. 잠금을 먼저 풀고 다시 하세요.")
     plan = await make_plan(acc.id, body)
+    ma120 = plan.get("preset") == "ma120"
     try:
         res = await worker_post(acc.id, "/grid/place", {
             "symbol": plan["symbol"], "side": plan["side"], "ktr": plan["ktr"], "stop_dist": plan["stop_dist"],
             "sl": plan.get("stop_price"),         # 손절가를 직접 넣었으면 시세가 조금 움직여도 그 가격 그대로
             "lots": [lv["lot"] for lv in plan["levels"]], "magic": new_magic(plan["mode"]),
-            "comment": "KTR" if plan["mode"] == "ktr" else "AVG"})
+            "comment": MA120_COMMENT if ma120 else ("KTR" if plan["mode"] == "ktr" else "AVG"),
+            **({"tp_first": plan["ktr"], "tp_rest_first": True} if ma120 else {})})
     except Exception as e:
         raise GridError(_detail(e))
     try:
         from services.fcm_service import get_fcm_service
-        get_fcm_service().send(f"🧱 구간매매 시작 ({MODE_KR.get(plan['mode'], plan['mode'])} · {via})",
+        get_fcm_service().send(f"🧱 구간매매 시작 ({'120이평 구간' if ma120 else MODE_KR.get(plan['mode'], plan['mode'])} · {via})",
                                "\n".join(result_lines(acc.account_number, plan, res)), '{"type":"grid"}')
     except Exception as e:
         print(f"[grid] 알림 실패: {e}")
@@ -651,8 +721,11 @@ async def execute(db, acc, body: dict, via: str = "웹") -> dict:
 
 def result_lines(account_number, plan: dict, res: dict) -> list[str]:
     d = res.get("digits") or plan.get("digits") or 2
-    lines = [f"계좌 {account_number} · {res['symbol']} {res['side'].upper()} · KTR {plan['ktr']:.{d}f} × {plan['n']}구간",
-             f"진입 {res['fill']:.{d}f} · 손절 {res['sl']:.{d}f} · 총 {plan['total_lot']:g}lot",
+    ma120 = plan.get("preset") == "ma120"
+    lines = [f"계좌 {account_number} · {res['symbol']} {res['side'].upper()} · "
+             + (f"120이평 구간 {plan['ktr']:g}pt 간격 × {plan['n']}개" if ma120 else f"KTR {plan['ktr']:.{d}f} × {plan['n']}구간"),
+             f"진입 {res['fill']:.{d}f} · 손절 {res['sl']:.{d}f} · 총 {plan['total_lot']:g}lot"
+             + (f" · 익절 1개면 {res.get('tp_first', 0):.{d}f} · 여러 개면 {res['fill']:.{d}f} 에 전부" if ma120 and res.get("tp_first") else ""),
              f"다 체결되고 손절이면 {-plan['total_loss']:,.2f}"
              + (f" ({-plan['total_loss_pct']:.1f}%)" if plan.get("total_loss_pct") is not None else "")]
     if res.get("failed"):

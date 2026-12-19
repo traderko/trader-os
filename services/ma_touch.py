@@ -149,7 +149,7 @@ def text(label: str, tf: str, kind: str, st: dict, price: float, h1: int | None,
 
 
 # ══ 보내기 ═══════════════════════════════════════════════════════════
-def _tg(text_: str) -> None:
+def _tg(text_: str, buttons: list | None = None) -> None:
     import requests
     from services import alert_level
     from services.settings_service import telegram_cfg
@@ -162,6 +162,7 @@ def _tg(text_: str) -> None:
     try:
         requests.post(f"https://api.telegram.org/bot{c['bot_token']}/sendMessage",
                       json={"chat_id": __import__("services.rooms", fromlist=["to"]).to("ma_touch", c["chat_id"]), "text": text_, "parse_mode": "HTML", "disable_web_page_preview": True,
+                            **({"reply_markup": {"inline_keyboard": buttons}} if buttons else {}),
                             **({"disable_notification": True} if lv == "quiet" else {})}, timeout=10)
     except Exception as e:
         print(f"[ma_touch] 텔레그램 실패: {e}")
@@ -213,7 +214,17 @@ async def check_once(now: float | None = None) -> int:
         _sent[key] = st["arm_t"]
         if c["h1"] and h1 is not None and h1 != st["al"]:
             continue
-        await asyncio.to_thread(_tg, text(zones._label(g), tf, kind, st, cur["c"], h1, az_txt))
+        btn = None
+        try:                                          # 🧱 이대로 구간 주문 (services/grid.py MA120 · 누르면 미리보기 → 주문 실행)
+            from services import grid as _grid
+            gc = _grid.ma120_cfg(g)
+            if gc:
+                lot_t = f"{gc['lot']:g}" if gc.get("lot") else "최소"
+                btn = [[{"text": f"🧱 이대로 구간 {'매수' if st['al'] > 0 else '매도'} ({lot_t}랏 × {gc['n']}개)",
+                         "callback_data": f"m120:{g}:{'buy' if st['al'] > 0 else 'sell'}:{st['ma']:.2f}"}]]
+        except Exception:
+            btn = None
+        await asyncio.to_thread(_tg, text(zones._label(g), tf, kind, st, cur["c"], h1, az_txt), btn)
         n += 1
     return n
 

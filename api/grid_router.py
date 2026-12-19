@@ -4,6 +4,7 @@
 #
 #   GET  /accounts/{번호}/grid/ktr?symbol=nasdaq&source=mt5|oanda&tf=2m&session=auto|asia|euro|us
 #   GET  /accounts/{번호}/grid/ktr-table?symbol=nasdaq&source=mt5   장 3개 × 시간봉 5개 표
+#   GET · PUT /accounts/{번호}/grid/ma120   🧱 120이평 구간 기본값 (간격 · 구간 수 · 랏)
 #   POST /accounts/{번호}/grid/plan      미리보기 (주문 안 함). 고정 랏 분할는 n 을 비우면 자동, 막히면 {invalid, options, n_auto}
 #   POST /accounts/{번호}/grid/execute   주문 - 거래 잠금 중이면 거절, 지금 시세로 다시 계산해서 넣음
 #   GET  /accounts/{번호}/grid/list      진행 중인 구간매매
@@ -52,6 +53,25 @@ async def grid_ktr(account_number: int, symbol: str, source: str = "mt5", tf: st
 async def grid_ktr_table(account_number: int, symbol: str, source: str = "mt5", db: AsyncSession = Depends(get_db)):
     acc = await _account(db, account_number)
     return await _run(grid.ktr_table(acc.id, symbol, "oanda" if source == "oanda" else "mt5"))
+
+
+@router.get("/{account_number}/grid/ma120")
+async def ma120_get(account_number: int):
+    """🧱 120이평 구간 기본값 {gold: {step, n, lot}, nasdaq: …} (lot null = 최소 랏)"""
+    return {g: grid.ma120_cfg(g) for g in grid.MA120_DEFAULT}
+
+
+@router.put("/{account_number}/grid/ma120")
+async def ma120_put(account_number: int, body: dict):
+    g = str(body.get("group") or "")
+    if g not in grid.MA120_DEFAULT:
+        raise HTTPException(400, "골드 · 나스닥만 됩니다")
+    patch = {}
+    for k in ("step", "n", "lot"):
+        if k in body:
+            v = body[k]
+            patch[k] = None if v in (None, "") else (int(v) if k == "n" else float(v))
+    return grid.ma120_save(g, patch)
 
 
 @router.post("/{account_number}/grid/plan")

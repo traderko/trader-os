@@ -15,6 +15,7 @@
 import argparse
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
@@ -847,6 +848,8 @@ def _trail_once_sync(mt5, aid: int, number: str, c: dict, st: dict, now: float) 
     atr_cache: dict[str, float | None] = {}
     for p in pos:
         sym = p.symbol
+        if str(getattr(p, "comment", "") or "").startswith("MA120"):   # 🧱 120이평 구간은 익절 · 손절이 정해져 있어서 트레일링 안 함
+            continue
         if sym not in atr_cache:
             atr_cache[sym] = AS.atr14(mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_H1, 1, 16))
         atr = atr_cache[sym]
@@ -924,6 +927,58 @@ async def _trail_loop(mt5, account_row):
         except Exception as e:
             print(f"[trail] account={aid} 오류: {e}")
         await asyncio.sleep(LOSS_POLL_SEC)
+
+
+# ── 🧱 120이평 구간 익절 관리 (services/grid.py MA120) ────────────────────
+#   2개 이상 체결 → 첫 포지션 TP 도 첫 진입가로 (리밋들은 처음부터 첫 진입가) · 포지션이 다 닫혔는데 리밋이 남으면 취소
+def _ma120_once_sync(mt5, seen: dict) -> list[str]:
+    out = []
+    lo, hi = 71_700_000, 71_799_999
+    pos = [p for p in (mt5.positions_get() or []) if lo <= p.magic <= hi and str(p.comment or "").startswith("MA120")]
+    ords = [o for o in (mt5.orders_get() or []) if lo <= o.magic <= hi and str(o.comment or "").startswith("MA120")]
+    by: dict[int, list] = {}
+    for p in pos:
+        by.setdefault(p.magic, []).append(p)
+    orphan = seen.setdefault("_orphan", {})
+    for magic, ps in by.items():
+        orphan.pop(magic, None)
+        if len(ps) < 2:
+            continue
+        first = min(ps, key=lambda p: (p.time_msc, p.ticket))
+        e0 = first.price_open
+        si = mt5.symbol_info(first.symbol)
+        d = si.digits if si else 2
+        for p in ps:
+            if abs((p.tp or 0) - e0) > (si.point if si else 0.001) * 0.5:
+                r = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "symbol": p.symbol, "position": p.ticket,
+                                    "sl": p.sl, "tp": round(e0, d)})
+                ok = r is not None and r.retcode == mt5.TRADE_RETCODE_DONE
+                out.append(f"{p.symbol} #{p.ticket} TP → 첫 진입가 {e0:.{d}f}" + ("" if ok else f" 실패 {getattr(r, 'retcode', '?')}"))
+    now = time.time()
+    for o in ords:                                            # 그 묶음 포지션이 다 닫힘 (익절 · 손절) → 남은 리밋 취소
+        if o.magic in by:
+            continue
+        t0 = orphan.setdefault(o.magic, now)                  # 포지션 없이 리밋만 남은 게 5초 넘게 계속되면 (주문 넣는 중 · 순서 차이는 기다림)
+        if now - t0 < 5:
+            continue
+        r = mt5.order_send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+        ok = r is not None and r.retcode == mt5.TRADE_RETCODE_DONE
+        out.append(f"{o.symbol} 리밋 #{o.ticket} 취소" + ("" if ok else f" 실패 {getattr(r, 'retcode', '?')}"))
+    live = {o.magic for o in ords}
+    for k in [k for k in orphan if k not in live]:
+        orphan.pop(k, None)
+    return out
+
+
+async def _ma120_loop(mt5, account_row):
+    seen: dict = {}
+    while True:
+        try:
+            for m in await asyncio.to_thread(_ma120_once_sync, mt5, seen):
+                print(f"[ma120] {account_row.account_number} {m}")
+        except Exception as e:
+            print(f"[ma120] 오류: {e}")
+        await asyncio.sleep(2)
 
 
 # ── 증거금 사용률 잠금 (services/margin_lock.py) ──────────────────────
@@ -1170,6 +1225,7 @@ async def lifespan(app: FastAPI):
     nosl_task = asyncio.create_task(_nosl_guard_loop(mt5, account_row))
     autosl_task = asyncio.create_task(_auto_sl_loop(mt5, account_row))
     trail_task = asyncio.create_task(_trail_loop(mt5, account_row))
+    ma120_task = asyncio.create_task(_ma120_loop(mt5, account_row))
     whipsaw_task = asyncio.create_task(_whipsaw_loop(mt5, account_row))
     noavg_task = asyncio.create_task(_no_avg_loop(mt5, account_row))
     sltp_task = asyncio.create_task(_sltp_watch_loop(mt5))
@@ -1182,6 +1238,7 @@ async def lifespan(app: FastAPI):
     nosl_task.cancel()
     autosl_task.cancel()
     trail_task.cancel()
+    ma120_task.cancel()
     whipsaw_task.cancel()
     noavg_task.cancel()
     sltp_task.cancel()

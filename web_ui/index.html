@@ -172,6 +172,13 @@
   .pos .pl strong { display: block; font-size: 15px; }
   .pos .pl small { font-size: 11.5px; }
   .empty { padding: 28px 14px; text-align: center; color: var(--muted); }
+  /* 🧱 120이평 구간 (구간 탭) */
+  .m120 { font-size: 16px; } .m120f { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+  .m120f .seg { margin: 0; } .m120f .seg button { white-space: nowrap; padding-left: 14px; padding-right: 14px; } .m120f label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--muted); }
+  .m120f input { font-size: 17px; width: 110px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .m120a { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 0; } .m120a .btn { font-size: 16px; }
+  #m120Plan table { border-collapse: collapse; margin-top: 10px; font-size: 16px; } #m120Plan td, #m120Plan th { padding: 4px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+  #m120Plan .w { color: var(--warn); margin-top: 6px; } #m120Plan .sl { margin-top: 8px; font-size: 17px; }
   /* 🧪 백테스트 (분석 탭) - 글자 크게 */
   #aBt { font-size: 16px; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
@@ -1121,6 +1128,20 @@
 
 <!-- 구간매매 -->
 <section class="tab" id="tab-grid">
+  <section class="panel m120" id="m120">
+    <h2 class="gh">🧱 120이평 구간 <small class="muted">지킬님 3분 장기이평 · 백테스트 그대로</small></h2>
+    <p class="hint2">첫 진입 시장가 + 간격마다 리밋 · 손절 = 첫 진입에서 (구간 수 − 0.5)칸 · 익절: 1개만 체결 = +1칸, 여러 개 체결 = 전부 첫 진입가 (TP 자동으로 바꿈) · 다 닫히면 남은 리밋 취소</p>
+    <div class="m120f">
+      <div class="seg two" id="m120Sym"><button data-v="gold" class="on">골드</button><button data-v="nasdaq">나스닥</button></div>
+      <div class="seg two" id="m120Side"><button data-v="buy" class="on">매수</button><button data-v="sell">매도</button></div>
+      <label>간격 (pt)<input id="m120Step" inputmode="decimal" autocomplete="off"></label>
+      <label>구간 수<input id="m120N" inputmode="numeric" autocomplete="off"></label>
+      <label>구간마다 랏 <small>비우면 최소 랏</small><input id="m120Lot" inputmode="decimal" autocomplete="off" placeholder="최소"></label>
+    </div>
+    <div class="m120a"><button class="btn" id="m120Prev">미리보기</button><button class="btn ghost small" id="m120Save" title="지금 간격 · 구간 수 · 랏을 이 종목 기본값으로 (텔레그램 알림 버튼 · /구간120 도 이 값)">기본값으로 저장</button></div>
+    <div id="m120Plan"></div>
+    <div class="m120a"><button class="btn primary" id="m120Go" disabled>주문 실행</button></div>
+  </section>
   <div class="seg" id="gSyms"></div>
   <section class="panel">
     <div class="gtop">
@@ -7284,7 +7305,64 @@ gSeg('gSrc', 'src', gLoadKtr);
 $('gKtrLoad').onclick = gLoadKtr;
 ['gKtr', 'gRisk', 'gRisk2', 'gLot', 'gN', 'gStopKtr', 'gStopPrice'].forEach((id) => $(id).addEventListener('input', () => { gSaveInputs(); gQuickPicks(); gSchedule(); }));
 let gInit = false;
+// ── 🧱 120이평 구간 (services/grid.py MA120 · /accounts/{번호}/grid/ma120 · plan · execute 에 preset=ma120) ──
+let M1 = { sym: lsGet('traderos:m120sym', 'gold'), side: 'buy', cfg: null, plan: null, seq: 0 };
+function m120Segs() {
+  document.querySelectorAll('#m120Sym button').forEach((b) => b.classList.toggle('on', b.dataset.v === M1.sym));
+  document.querySelectorAll('#m120Side button').forEach((b) => b.classList.toggle('on', b.dataset.v === M1.side));
+}
+function m120Fill() {
+  const c = M1.cfg && M1.cfg[M1.sym]; if (!c) return;
+  $('m120Step').value = c.step; $('m120N').value = c.n; $('m120Lot').value = c.lot || '';
+}
+async function m120Enter() {
+  m120Segs();
+  if (!acc || viewOnly()) { $('m120Plan').innerHTML = '<div class="empty">MT5 가 연결된 계좌에서만 쓸 수 있습니다.</div>'; return; }
+  if (!M1.cfg) { try { M1.cfg = await api(`/accounts/${encodeURIComponent(acc.account_number)}/grid/ma120`); m120Fill(); } catch (e) { /* 기본값 못 받음 - 빈 칸 */ } }
+}
+function m120Body() {
+  const num = (id) => { const v = parseFloat($(id).value); return isFinite(v) && v > 0 ? v : null; };
+  return { preset: 'ma120', symbol: M1.sym, side: M1.side, step: num('m120Step'), n: num('m120N'), lot: num('m120Lot') };
+}
+async function m120Plan() {
+  const seq = ++M1.seq; M1.plan = null; $('m120Go').disabled = true;
+  $('m120Plan').innerHTML = '<div class="empty">계산 중…</div>';
+  try {
+    const p = await api(`/accounts/${encodeURIComponent(acc.account_number)}/grid/plan`, { method: 'POST', body: JSON.stringify(m120Body()) });
+    if (seq !== M1.seq) return;
+    if (p.invalid) { $('m120Plan').innerHTML = `<div class="gerr">${esc(p.invalid)}</div>`; return; }
+    const d = p.digits || 2, f = (v) => Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+    const tps = p.tps || [];
+    $('m120Plan').innerHTML = `<table><tr><th>#</th><th>가격</th><th>랏</th><th>여기까지 체결 → 익절</th><th>그때 이익</th></tr>`
+      + p.levels.map((lv, i) => `<tr><td>${lv.no}</td><td>${f(lv.price)}</td><td>${lv.lot}</td><td>${i === 0 ? f(p.tp_first) + ' (+1칸)' : f(p.tp_rest) + ' (첫 진입가)'}</td><td>${tps[i] ? (tps[i].pnl >= 0 ? '+' : '') + tps[i].pnl.toFixed(2) : ''}</td></tr>`).join('')
+      + `</table><div class="sl">🛑 손절 <b>${f(p.sl)}</b> (첫 진입에서 ${p.stop_dist}pt) · 다 체결되고 손절이면 <b style="color:var(--down)">${(-p.total_loss).toFixed(2)}</b>${p.total_loss_pct != null ? ` (${(-p.total_loss_pct).toFixed(1)}%)` : ''}</div>`
+      + `<div class="muted">지금 ${p.side === 'buy' ? '매수가' : '매도가'} ${f(p.entry)} 기준 (첫 진입 = 시장가) · 필요 증거금 ${p.margin_total != null ? p.margin_total.toFixed(2) : '-'} / 여유 ${p.margin_free != null ? Number(p.margin_free).toFixed(2) : '-'}</div>`
+      + (p.warnings || []).map((w) => `<div class="w">⚠ ${esc(w)}</div>`).join('');
+    M1.plan = p; $('m120Go').disabled = false;
+  } catch (e) { if (seq === M1.seq) $('m120Plan').innerHTML = `<div class="gerr">${esc(e.message)}</div>`; }
+}
+$('m120Sym').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; M1.sym = b.dataset.v; lsSet('traderos:m120sym', M1.sym); m120Segs(); m120Fill(); M1.plan = null; $('m120Go').disabled = true; $('m120Plan').innerHTML = ''; };
+$('m120Side').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; M1.side = b.dataset.v; m120Segs(); M1.plan = null; $('m120Go').disabled = true; $('m120Plan').innerHTML = ''; };
+['m120Step', 'm120N', 'm120Lot'].forEach((k) => $(k).addEventListener('input', () => { M1.plan = null; $('m120Go').disabled = true; }));
+$('m120Prev').onclick = m120Plan;
+$('m120Save').onclick = async () => {
+  const b = m120Body();
+  try { const c = await api(`/accounts/${encodeURIComponent(acc.account_number)}/grid/ma120`, { method: 'PUT', body: JSON.stringify({ group: M1.sym, step: b.step, n: b.n, lot: b.lot }) });
+    (M1.cfg = M1.cfg || {})[M1.sym] = c; toast('기본값을 저장했어요 (텔레그램 알림 버튼 · /구간120 도 이 값)'); } catch (e) { toast('⚠ ' + e.message, true); }
+};
+$('m120Go').onclick = async () => {
+  if (!M1.plan) return;
+  const p = M1.plan, nm = M1.sym === 'gold' ? '골드' : '나스닥';
+  if (!(await ask(`${nm} ${p.side === 'buy' ? '매수' : '매도'} 120이평 구간`, `${p.n}개 × ${p.levels[0].lot}랏 (${p.ktr}pt 간격) · 손절 ${p.sl}\n다 체결되고 손절이면 ${(-p.total_loss).toFixed(2)}\n\n지금 시세로 다시 계산해서 바로 주문합니다.`))) return;
+  $('m120Go').disabled = true;
+  try {
+    const r = await api(`/accounts/${encodeURIComponent(acc.account_number)}/grid/execute`, { method: 'POST', body: JSON.stringify(m120Body()) });
+    toast(`주문했어요: ${r.result.symbol} 진입 ${r.result.fill} · 손절 ${r.result.sl}` + (r.result.failed && r.result.failed.length ? ` · 리밋 ${r.result.failed.length}개 실패` : ''));
+    M1.plan = null; $('m120Plan').innerHTML = ''; gLoadList();
+  } catch (e) { toast('⚠ 주문 안 됨: ' + e.message, true); $('m120Go').disabled = false; }
+};
 function gridEnter() {
+  m120Enter();
   if (!gInit) { gInit = true; gLoadInputs(); }
   gSegs(); gGoState();
   if (!G.table || G.table.symbol !== G.sym) gLoadKtr(); else gSchedule(0);

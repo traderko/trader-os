@@ -821,3 +821,105 @@ async def wiz_text(live, client, token, chat_id: str, text: str) -> None:
     if old:
         await live._call(client, token, "deleteMessage", chat_id=chat_id, message_id=old)
     await _wiz_show(live, client, token, chat_id, p["wid"])
+
+
+# ══ 🧱 120이평 구간 (services/grid.py MA120) - /구간120 · 120이평 터치 알림의 [이대로 구간 주문] ══
+MA120_HELP = ("<i>/구간120 골드 매수 (0.02랏) - 미리보기 → [주문 실행]\n"
+              "/구간120 골드 랏 0.02 · /구간120 나스닥 간격 100 · /구간120 골드 구간 6 - 기본값 바꾸기 (랏 최소 = 최소 랏)\n"
+              "익절: 1개만 체결 = +1칸 · 여러 개 체결 = 전부 첫 진입가 (자동으로 TP 바꿈) · 손절 = 첫 진입에서 (구간 수 - 0.5)칸</i>")
+
+
+def _ma120_text(p: dict) -> str:
+    d = p.get("digits") or 2
+    buy = p["side"] == "buy"
+    rows = [f"{lv['no']:>2} {_fmt(lv['price'], d):>11} {lv['lot']:>5.2f}lot" for lv in p["levels"]]
+    tps = p.get("tps") or []
+    tp_rows = [f"{t['k']}개 체결 → " + (f"{_fmt(p['tp_first'], d)} 익절" if t["k"] == 1 else f"{_fmt(p['tp_rest'], d)} 전부 익절") + f"  {t['pnl']:+,.2f}"
+               for t in tps]
+    lines = [f"🧱 <b>120이평 구간 미리보기</b> (지킬님 3분 장기이평 · 백테스트 그대로)",
+             f"<b>{html.escape(p['symbol'])} {'매수' if buy else '매도'}</b> · {p['ktr']:g}pt 간격 × {p['n']}개 · 구간마다 {p['levels'][0]['lot']:g}lot",
+             "<pre>" + html.escape("\n".join(rows)) + "</pre>",
+             "💰 <b>익절</b>\n<pre>" + html.escape("\n".join(tp_rows)) + "</pre>",
+             f"🛑 손절 <b>{_fmt(p['sl'], d)}</b> (첫 진입에서 {p['stop_dist']:g}pt) · 다 체결되고 손절이면 <b>{-p['total_loss']:,.2f}</b>"
+             + (f" ({-p['total_loss_pct']:.1f}%)" if p.get("total_loss_pct") is not None else ""),
+             f"필요 증거금 {_fmt(p.get('margin_total'))} / 여유 {_fmt(p.get('margin_free'))}"]
+    if p.get("ma"):
+        lines.append(f"120이평 {_fmt(p['ma'], d)} · 지금 {_fmt(p['entry'], d)} ({p['ma_gap']:.{d}f} 차이)")
+    lines += [f"⚠ {html.escape(w)}" for w in p.get("warnings") or []]
+    lines.append(f"<i>첫 진입 = 지금 {'매수가' if buy else '매도가'}(시장가) · 주문할 때 지금 시세로 다시 계산 · 10분 안에 눌러야 합니다</i>")
+    return "\n".join(lines)
+
+
+async def ma120_preview(live, client, token, chat_id: str, group: str, side: str, ma: float | None = None,
+                        lot: float | None = None) -> None:
+    acc = await _account(None)
+    if acc is None:
+        await live._send(client, token, chat_id, "계좌를 찾지 못했습니다.")
+        return
+    b = {"preset": "ma120", "symbol": group, "side": side, "ma": ma, "lot": lot}
+    try:
+        p = await grid.make_plan(acc.id, b)
+    except grid.GridError as e:
+        await live._send(client, token, chat_id, f"❌ {html.escape(str(e))}")
+        return
+    now = time.time()
+    for k in [k for k, v in PENDING.items() if now - v["at"] > PENDING_TTL]:
+        PENDING.pop(k, None)
+    pid = secrets.token_hex(4)
+    PENDING[pid] = {"body": dict(b), "account": acc.account_number, "at": now}
+    await live._send(client, token, chat_id, f"계좌 {html.escape(str(acc.account_number))}\n" + _ma120_text(p),
+                     reply_markup={"inline_keyboard": [[
+                         {"text": "✅ 주문 실행", "callback_data": f"grid:go:{pid}"},
+                         {"text": "취소", "callback_data": f"grid:no:{pid}"}]]})
+
+
+async def cmd_ma120(live, client, token, chat_id: str, args: str) -> None:
+    """/구간120 골드 매수 (0.02랏) · /구간120 골드 랏 0.02 · 간격 10 · 구간 6"""
+    w = args.replace(",", " ").split()
+    g = next((_group(x) for x in w if _group(x)), None)
+    if g and len(w) >= 3 and w[1] in ("랏", "lot", "간격", "step", "구간", "n"):
+        key = {"랏": "lot", "lot": "lot", "간격": "step", "step": "step", "구간": "n", "n": "n"}[w[1]]
+        v = w[2].lower().replace("랏", "").replace("lot", "").replace("구간", "")
+        if v in ("최소", "기본", "min"):
+            val = None
+        else:
+            try:
+                val = float(v)
+            except ValueError:
+                await live._send(client, token, chat_id, "❌ 숫자를 넣어 주세요\n" + MA120_HELP)
+                return
+            if key == "n":
+                val = int(val)
+        c = grid.ma120_save(g, {key: val})
+        await live._send(client, token, chat_id, f"✅ {g} 120이평 구간 기본값: {c['step']:g}pt 간격 × {c['n']}개 · 랏 {c['lot'] if c['lot'] else '최소'}")
+        return
+    side = "buy" if any(x in ("매수", "buy", "롱") for x in w) else "sell" if any(x in ("매도", "sell", "숏") for x in w) else None
+    lot = None
+    for x in w:
+        if x.lower().endswith(("랏", "lot")):
+            try:
+                lot = float(x.lower().replace("랏", "").replace("lot", ""))
+            except ValueError:
+                pass
+    if not g or not side:
+        lines = ["🧱 <b>120이평 구간</b> 기본값"]
+        for k in grid.MA120_DEFAULT:
+            c = grid.ma120_cfg(k)
+            lines.append(f"• {k}: {c['step']:g}pt 간격 × {c['n']}개 · 손절 첫 진입에서 {(c['n'] - 0.5) * c['step']:g}pt · 랏 {c['lot'] if c['lot'] else '최소'}")
+        await live._send(client, token, chat_id, "\n".join(lines) + "\n" + MA120_HELP)
+        return
+    await ma120_preview(live, client, token, chat_id, g, side, lot=lot)
+
+
+async def ma120_button(live, client, token, chat_id: str, data: str) -> str:
+    """m120:<묶음>:<buy|sell>:<120이평> - 120이평 터치 알림의 [🧱 이대로 구간 주문]"""
+    parts = data.split(":")
+    if len(parts) < 3:
+        return "잘못된 버튼"
+    ma = None
+    try:
+        ma = float(parts[3]) if len(parts) > 3 else None
+    except ValueError:
+        pass
+    await ma120_preview(live, client, token, chat_id, parts[1], parts[2], ma=ma)
+    return "미리보기"

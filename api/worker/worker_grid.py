@@ -3,7 +3,8 @@
 # 구간매매 주문 - 첫 진입 시장가 + KTR 간격 리밋 주문, 모두 같은 손절가. (계산은 services/grid.py)
 # 이 워커가 붙어 있는 MT5 연결을 그대로 쓴다 (initialize/shutdown 하지 않음).
 #
-#   POST /grid/place   {symbol, side, ktr, lots[], stop_dist, sl?, magic, comment}  sl 이 있으면 그 손절가 그대로
+#   POST /grid/place   {symbol, side, ktr, lots[], stop_dist, sl?, magic, comment, tp_first?, tp_rest_first?}  sl 이 있으면 그 손절가 그대로
+#                      🧱 120이평 구간 (services/grid.py MA120): tp_first = 첫 진입 TP 거리 · tp_rest_first = 리밋들 TP 를 첫 진입가로
 #   GET  /grid/list    진행 중인 구간매매 (magic 71700000~71799999) - 포지션·대기 주문 묶어서
 #   POST /grid/close   {magic, pending_only} 대기 주문 취소 (+ 포지션 청산)
 #   POST /grid/market  {symbol, side, lot, sl?}  랏만 넣고 바로 시장가 (웹 ⚡ 실시간 차트) - magic 0 = 직접 거래와 같게 (자동손절 · 비중 알림 그대로)
@@ -78,14 +79,25 @@ async def place(request: Request, body: dict):
         if stop_dist <= min_dist:
             raise HTTPException(400, f"손절 거리({stop_dist:.{d}f})가 스프레드·브로커 최소 거리({min_dist:.{d}f})보다 작습니다.")
 
+        tp_first = float(body.get("tp_first") or 0)
+        tp0 = round(entry + (-sgn) * tp_first, d) if tp_first > 0 else 0.0
         res = mt5.order_send({
             "action": mt5.TRADE_ACTION_DEAL, "symbol": name, "volume": _norm_lot(lots[0], info),
-            "type": mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL, "price": entry, "sl": sl, "tp": 0.0,
+            "type": mt5.ORDER_TYPE_BUY if buy else mt5.ORDER_TYPE_SELL, "price": entry, "sl": sl, "tp": tp0,
             "deviation": 30, "magic": magic, "comment": f"{comment} 1", "type_time": mt5.ORDER_TIME_GTC,
             "type_filling": _filling(mt5, info)})
         if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
             raise HTTPException(400, f"시장가 주문 실패: {getattr(res, 'retcode', '?')} {getattr(res, 'comment', mt5.last_error())}")
         fill = getattr(res, "price", 0) or entry
+        tp_rest = round(fill, d) if body.get("tp_rest_first") else 0.0     # 2개 이상 체결되면 전부 첫 진입가에서 익절
+        if tp_first > 0 and abs(fill - entry) > 1e-9:                     # 체결가가 달라졌으면 첫 TP 도 체결가 기준으로
+            try:
+                pos = [p for p in (mt5.positions_get(symbol=name) or []) if p.magic == magic]
+                if pos:
+                    mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "symbol": name, "position": pos[0].ticket, "sl": sl,
+                                    "tp": round(fill + (-sgn) * tp_first, d)})
+            except Exception:
+                pass
 
         placed, failed = [{"no": 1, "ticket": res.order, "price": fill, "lot": _norm_lot(lots[0], info), "kind": "market"}], []
         for i in range(1, len(lots)):
@@ -93,7 +105,7 @@ async def place(request: Request, body: dict):
             r = mt5.order_send({
                 "action": mt5.TRADE_ACTION_PENDING, "symbol": name, "volume": _norm_lot(lots[i], info),
                 "type": mt5.ORDER_TYPE_BUY_LIMIT if buy else mt5.ORDER_TYPE_SELL_LIMIT, "price": price,
-                "sl": sl, "tp": 0.0, "magic": magic, "comment": f"{comment} {i + 1}",
+                "sl": sl, "tp": tp_rest, "magic": magic, "comment": f"{comment} {i + 1}",
                 "type_time": mt5.ORDER_TIME_GTC, "type_filling": mt5.ORDER_FILLING_RETURN})
             if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE:
                 placed.append({"no": i + 1, "ticket": r.order, "price": price, "lot": _norm_lot(lots[i], info), "kind": "limit"})
@@ -101,7 +113,8 @@ async def place(request: Request, body: dict):
                 failed.append({"no": i + 1, "price": price, "error": f"{getattr(r, 'retcode', '?')} {getattr(r, 'comment', '')}"})
             time.sleep(0.05)
         return {"symbol": name, "side": "buy" if buy else "sell", "entry": entry, "fill": fill, "sl": sl,
-                "magic": magic, "placed": placed, "failed": failed, "digits": d}
+                "magic": magic, "placed": placed, "failed": failed, "digits": d,
+                **({"tp_first": round(fill + (-sgn) * tp_first, d)} if tp_first > 0 else {})}
 
     return await asyncio.to_thread(run)
 
