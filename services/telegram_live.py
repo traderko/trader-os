@@ -2181,7 +2181,7 @@ class TelegramLive:
                             {"command": "guide", "description": "지침 목록 · 중요도 · 추가 · 고치기 · 지우기 · 규칙 (/지침)"},
                             {"command": "random", "description": "지침 하나 무작위로 보기 (/무작위)"},
                             {"command": "phrases", "description": "잠금 풀기 확인 문구 보기·추가·수정 (/문구)"},
-                            {"command": "bars", "description": "과거 봉 파일로 받기 (/bars 90 · /bars 90 gold)"},
+                            {"command": "bars", "description": "과거 봉 파일로 받기 (/bars 90 · /bars 90 gold · /bars 400 1분)"},
                             {"command": "sim", "description": "청산 시뮬레이션 (알림 미리보기)"},
                             {"command": "server", "description": "서버 PC 사양 · 상태 (CPU · 램 · 저장공간 · IP) (/서버)"},
                             {"command": "update", "description": "새 버전 확인·업데이트"},
