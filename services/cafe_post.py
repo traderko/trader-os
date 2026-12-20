@@ -127,12 +127,14 @@ async def post(start: date, end: date, aid: int | None = None) -> dict:
     B: list[dict] = [{"t": "text", "s": _title(start, end, labels)}, {"t": "text", "s": SEP}]
     keys = []
     for g in groups:
+        first = True                                        # 날짜 사이 빈 줄 4칸 (그 종목 첫 날짜는 구분선 아래라 그대로)
         for d, by in data.items():
             ss = sorted((s for (a, gg), ts in sorted(by.items()) if gg == g for s in journal.sessions(ts)),
                         key=lambda s: min(t["open"] for t in s))
             if not ss and d.weekday() >= 5:
                 continue                                   # 주말에 거래가 없으면 빼기
-            B.append({"t": "text", "s": _head(d, journal.LABEL.get(g, g))})
+            B.append({"t": "text", "s": ("" if first else "\n" * 3) + _head(d, journal.LABEL.get(g, g))})
+            first = False
             if not ss:
                 B.append({"t": "text", "s": "거래 없음"})
             for s in ss:
