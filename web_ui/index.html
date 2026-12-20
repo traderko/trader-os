@@ -181,6 +181,7 @@
   #m120Plan .w { color: var(--warn); margin-top: 6px; } #m120Plan .sl { margin-top: 8px; font-size: 17px; }
   /* 🧪 백테스트 (분석 탭) - 글자 크게 */
   #aBt { font-size: 16px; }
+  .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
   .btk div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
@@ -4840,6 +4841,7 @@ function btRender() {
   const f = (() => { try { return JSON.parse(lsGet('traderos:btf', '{}')) || {}; } catch { return {}; } })();
   $('aBt').innerHTML = (bt.list.length > 1 ? `<div class="btf"><select id="btKey">${bt.list.map((x) => `<option value="${esc(x.key)}"${x.key === bt.key ? ' selected' : ''}>${esc(x.title)}</option>`).join('')}</select></div>` : '')
     + `<h3>${esc(d.title || bt.key)}</h3><p class="rule">${esc(d.rule || '')}${d.period ? '<br>' + esc(d.period) : ''}</p>`
+    + (bt.key === 'ma120' ? `<div class="btpine"><button class="btn" id="btPine">📋 트뷰 파인코드 복사</button><span class="muted">골드 3분봉 · 나스닥 5분봉 차트에 붙여넣기 → 전략 테스터 (간격 · 개수 · 랏 · 1:2:3 · 이익만/손실만 표시는 설정 ⚙)</span></div>` : '')
     + `<div class="btk" id="btK"></div>`
     + `<div class="btf">`
     + `<select id="btS"><option value="">종목 전부</option>${ss2.map((x) => `<option${f.s === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
@@ -4854,6 +4856,12 @@ function btRender() {
   $('btT').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; const t = b.dataset.t; bt.ex.has(t) ? bt.ex.delete(t) : bt.ex.add(t); btApply(); };
   if ($('btKey')) $('btKey').onchange = () => { bt.key = $('btKey').value; lsSet('traderos:btkey', bt.key); bt.d = null; btLoad(); };
   $('btMore').onclick = btMore;
+  if ($('btPine')) $('btPine').onclick = async () => {   /* web_ui/ma120_bt.pine - 같은 규칙의 트레이딩뷰 전략 */
+    try {
+      const r = await fetch('ma120_bt.pine', { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status);
+      await copyText(await r.text()); toast('파인코드를 복사했어요 - 트뷰 파인 편집기에 붙여넣기 → 차트에 추가');
+    } catch (e) { toast('복사 못 했어요: ' + e.message, true); }
+  };
   $('btL').onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.c != null) return btChart(bt.view[Number(b.dataset.c)]);
