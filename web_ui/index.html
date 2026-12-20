@@ -187,6 +187,7 @@
   .btmof label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .btmof [hidden] { display: none !important; } .bmhint { font-size: 13px; }
   .btmof input { width: 96px; font-size: 16px; } .btmof select { font-size: 15px; }
   .btmor .btk { margin-bottom: 4px; } .btk b { overflow-wrap: anywhere; word-break: break-all; } .btmor .btk { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } #bmRf { width: 130px; } .bmdead { color: var(--down); font-weight: 700; margin: 6px 0 0; font-size: 15px; } .bmfs { font-size: 14px; margin: 6px 0 0; }
+  .btx { margin: 0 0 12px; font-size: 16px; } .btx label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 700; } .btx select { font-size: 16px; max-width: 100%; } .btx .rule { margin: 6px 0 0; font-size: 14px; }
   .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
@@ -4842,11 +4843,18 @@ async function btLoad() {
   } catch (e) { box.innerHTML = `<div class="empty">⚠ ${esc(e.message)}</div>`; }
 }
 function btRender() {
-  const d = bt.d, tr = d.trades || [];
+  const d = bt.d;
+  if (!d.trades0) d.trades0 = d.trades || [];   /* 정리 방식 바꾸기 (d.alt - 같은 진입 · 다른 정리) */
+  const xm0 = lsGet('traderos:btx', ''), xm = d.alt && d.alt[xm0] ? xm0 : '';
+  d.trades = xm ? d.alt[xm].trades : d.trades0;
+  const tr = d.trades || [];
+  const kinds = [...new Set(tr.map((x) => x.k))].sort((a, b) => (a === '익절' ? -1 : b === '익절' ? 1 : a === '손절' ? -1 : b === '손절' ? 1 : 0));
   const ms = [...new Set(tr.map((x) => x.t.slice(0, 7)))].sort(), ss2 = [...new Set(tr.map((x) => x.s))];
   const f = (() => { try { return JSON.parse(lsGet('traderos:btf', '{}')) || {}; } catch { return {}; } })();
   $('aBt').innerHTML = (bt.list.length > 1 ? `<div class="btf"><select id="btKey">${bt.list.map((x) => `<option value="${esc(x.key)}"${x.key === bt.key ? ' selected' : ''}>${esc(x.title)}</option>`).join('')}</select></div>` : '')
     + `<h3>${esc(d.title || bt.key)}</h3><p class="rule">${esc(d.rule || '')}${d.period ? '<br>' + esc(d.period) : ''}</p>`
+    + (d.alt ? `<div class="btx"><label>정리 방식 <select id="btX"><option value="">${esc(d.base_label || '지금 규칙')}</option>${Object.entries(d.alt).map(([k, a]) => `<option value="${esc(k)}"${k === xm ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>`
+      + (xm ? `<p class="rule">${esc(d.alt[xm].rule || '')}</p>` : '') + `</div>` : '')
     + (bt.key === 'ma120' ? `<div class="btpine"><button class="btn" id="btPine">📋 트뷰 파인코드 복사</button><span class="muted">골드 3분봉 · 나스닥 5분봉 차트에 붙여넣기 → 전략 테스터 (간격 · 개수 · 랏 · 1:2:3 · 이익만/손실만 표시는 설정 ⚙)</span></div>` : '')
     + `<div class="btk" id="btK"></div>`
     + `<div class="btmo"><div class="btmoh">💰 증거금으로 계산 <small class="muted">아래 거르기 · 태그 뺀 거래 그대로 · 시간 순 · 수수료 · 스프레드 빠짐</small></div>`
@@ -4861,7 +4869,7 @@ function btRender() {
     + `<div class="btmor" id="bmOut"></div></div>`
     + `<div class="btf">`
     + `<select id="btS"><option value="">종목 전부</option>${ss2.map((x) => `<option${f.s === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
-    + `<select id="btR"><option value="">익절 · 손절 전부</option>${['익절', '손절'].map((x) => `<option${f.r === x ? ' selected' : ''}>${x}</option>`).join('')}<option value="loss"${f.r === 'loss' ? ' selected' : ''}>손실만</option></select>`
+    + `<select id="btR"><option value="">익절 · 손절 전부</option>${kinds.map((x) => `<option${f.r === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}<option value="loss"${f.r === 'loss' ? ' selected' : ''}>손실만</option></select>`
     + `<select id="btM"><option value="">모든 달</option>${ms.map((x) => `<option${f.m === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
     + `<select id="btD"><option value="">매수 · 매도</option>${['매수', '매도'].map((x) => `<option${f.d === x ? ' selected' : ''}>${x}</option>`).join('')}</select>`
     + `<input type="date" id="btDay" value="${esc(f.day || '')}">`
@@ -4870,6 +4878,7 @@ function btRender() {
   bt.ex = new Set(Array.isArray(f.ex) ? f.ex : f.o ? ['미장고점실패', '2시간기본비반대'] : []);
   ['btS', 'btR', 'btM', 'btD', 'btDay'].forEach((k) => $(k).addEventListener('change', () => btApply()));
   $('btT').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; const t = b.dataset.t; bt.ex.has(t) ? bt.ex.delete(t) : bt.ex.add(t); btApply(); };
+  if ($('btX')) $('btX').onchange = () => { lsSet('traderos:btx', $('btX').value); btRender(); };
   if ($('btKey')) $('btKey').onchange = () => { bt.key = $('btKey').value; lsSet('traderos:btkey', bt.key); bt.d = null; btLoad(); };
   $('btMore').onclick = btMore;
   { const o = bmOpt(); $('bmBal').value = o.bal; $('bmMode').value = o.mode; $('bmLg').value = o.lg; $('bmLn').value = o.ln; $('bmStep').value = o.step; $('bmRat').value = o.rat;
