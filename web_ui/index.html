@@ -1276,7 +1276,7 @@
       <button class="btn small ghost" id="cpClose">✕ 닫기</button>
     </div>
     <div class="jrnav cpopts">
-      <label class="cpph"><input type="checkbox" id="cpPhoto"> 📷 사진만 <small class="muted">(설명 · 분석 없이 - 빠름)</small></label>
+      <label class="cpph"><input type="checkbox" id="cpPhoto"> 📷 사진만 <small class="muted">(사진 설명 · AI 분석 없이 - 날짜 · 결과는 남김 · 빠름)</small></label>
       <span class="cpaccs" id="cpAccs" hidden></span>
     </div>
     <div class="cpact">
@@ -7141,7 +7141,6 @@ async function cpMake() {
   ss.set('cpFrom', f); ss.set('cpTo', t);
   const photo = $('cpPhoto').checked, accs = cpAccSel(), multi = accs.length > 1;
   store.set('cpPhoto', photo); cpAccPaint();
-  $('cpAll').hidden = photo; $('cpText').hidden = photo;
   cp.qs = accs.map((n) => { const q2 = new URLSearchParams({ start: f, end: t }); if (n) q2.set('account_number', n); return q2; });
   const q = cp.qs[0];
   cp.q = q; cp.photo = photo; cp.pieces = []; cp.i = 0; cp.notes = {}; cp.ana = null;
@@ -7149,12 +7148,18 @@ async function cpMake() {
   const posts = [];
   try { for (const q2 of cp.qs) posts.push(await api('/journal/post?' + q2)); } catch (e) { if (tok === cp.tok) $('cpMsg').textContent = e.message; return; }
   if (tok !== cp.tok) return;
+  /* 📷 사진만: 사진 밑 설명 · AI 분석만 뺌 (제목 · 날짜 · 일일 결과는 남김) - 겹친 구분선은 하나로 */
+  const isSep = (b) => b && b.t === 'text' && b.s.trim() === '-'.repeat(39);
   posts.forEach((d, ai) => {
-    let cur = null;
-    if (multi && !photo) { cur = { k: 'text', parts: [{ t: 'text', s: `━━ ${cpAccName(accs[ai])} ━━` }] }; cp.pieces.push(cur); }
+    let cur = null, last = null;
+    if (multi) { cur = { k: 'text', parts: [{ t: 'text', s: `━━ ${cpAccName(accs[ai])} ━━` }] }; cp.pieces.push(cur); }
     for (const b of d.blocks) {
-      if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: (multi ? `${ai + 1}_` : '') + b.name, blob: null }); cur = null; }
-      else if (!photo) { if (!cur) { cur = { k: 'text', parts: [] }; cp.pieces.push(cur); } cur.parts.push(b.t === 'text' || b.t === 'note' ? b : Object.assign({}, b, { ac: ai })); }
+      if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: (multi ? `${ai + 1}_` : '') + b.name, blob: null }); cur = null; last = b; continue; }
+      if (photo && (b.t === 'note' || b.t === 'analysis' || (b.t === 'text' && b.s === '<AI 분석>'))) continue;
+      if (photo && isSep(b) && isSep(last)) continue;
+      if (!cur) { cur = { k: 'text', parts: [] }; cp.pieces.push(cur); }
+      cur.parts.push(b.t === 'text' || b.t === 'note' ? b : Object.assign({}, b, { ac: ai }));
+      last = b;
     }
   });
   if (!cp.pieces.length) { $('cpMsg').textContent = '이 기간에 그린 거래(사진)가 없어요'; return; }
@@ -7178,7 +7183,8 @@ async function cpMake() {
     cpPaint();
   }
   if (photo) {
-    $('cpMsg').textContent = `다 됐어요 - 사진 ${imgs.length}장${multi ? ` (계좌 ${accs.length}개)` : ''}. PC: ⬇ 사진 전부 저장 → 카페 사진 버튼에서 한 번에 고르기 · 폰: 📤 공유 · 한 장씩은 '다음 조각 복사'`;
+    cpPaint();
+    $('cpMsg').textContent = `다 됐어요 - 사진 ${imgs.length}장${multi ? ` (계좌 ${accs.length}개)` : ''} · 설명 · 분석 없이. 📝 글자만 복사(날짜 · 결과, 사진 자리 [사진 n]) + ⬇ 사진 전부 저장 / 📤 공유 · 또는 '다음 조각 복사'`;
     return;
   }
   $('cpMsg').textContent = '분석 만드는 중…';
