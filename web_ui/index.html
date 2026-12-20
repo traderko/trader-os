@@ -181,6 +181,12 @@
   #m120Plan .w { color: var(--warn); margin-top: 6px; } #m120Plan .sl { margin-top: 8px; font-size: 17px; }
   /* 🧪 백테스트 (분석 탭) - 글자 크게 */
   #aBt { font-size: 16px; }
+  .btmo { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0 0 12px; }
+  .btmoh { font-size: 17px; font-weight: 700; margin-bottom: 8px; } .btmoh small { font-weight: 400; font-size: 13px; display: block; }
+  .btmof { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 15px; }
+  .btmof label { display: flex; align-items: center; gap: 6px; } .btmof label[hidden] { display: none; }
+  .btmof input { width: 96px; font-size: 16px; } .btmof select { font-size: 15px; }
+  .btmor .btk { margin-bottom: 4px; } .bmdead { color: var(--down); font-weight: 700; margin: 6px 0 0; font-size: 15px; } .bmfs { font-size: 14px; margin: 6px 0 0; }
   .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
@@ -4843,6 +4849,13 @@ function btRender() {
     + `<h3>${esc(d.title || bt.key)}</h3><p class="rule">${esc(d.rule || '')}${d.period ? '<br>' + esc(d.period) : ''}</p>`
     + (bt.key === 'ma120' ? `<div class="btpine"><button class="btn" id="btPine">📋 트뷰 파인코드 복사</button><span class="muted">골드 3분봉 · 나스닥 5분봉 차트에 붙여넣기 → 전략 테스터 (간격 · 개수 · 랏 · 1:2:3 · 이익만/손실만 표시는 설정 ⚙)</span></div>` : '')
     + `<div class="btk" id="btK"></div>`
+    + `<div class="btmo"><div class="btmoh">💰 증거금으로 계산 <small class="muted">아래 거르기 · 태그 뺀 거래 그대로 · 시간 순 · 수수료 · 스프레드 빠짐</small></div>`
+    + `<div class="btmof"><label>시작 증거금 $<input type="number" id="bmBal" min="1" step="100"></label>`
+    + `<label>랏<select id="bmMode"><option value="fix">고정 랏</option><option value="auto">증거금 따라 자동</option></select></label>`
+    + `<label>골드 랏<input type="number" id="bmLg" min="0.01" step="0.01"></label><label>나스닥 랏<input type="number" id="bmLn" min="0.1" step="0.1"></label>`
+    + `<label id="bmStepL">증거금 $<input type="number" id="bmStep" min="100" step="100"> 마다 위 랏 1배씩</label>`
+    + `<label>배분<select id="bmRat"><option value="eq">같은 랏</option><option value="inc">늘려 가기 1:2:3…</option></select></label></div>`
+    + `<div class="btmor" id="bmOut"></div></div>`
     + `<div class="btf">`
     + `<select id="btS"><option value="">종목 전부</option>${ss2.map((x) => `<option${f.s === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`
     + `<select id="btR"><option value="">익절 · 손절 전부</option>${['익절', '손절'].map((x) => `<option${f.r === x ? ' selected' : ''}>${x}</option>`).join('')}<option value="loss"${f.r === 'loss' ? ' selected' : ''}>손실만</option></select>`
@@ -4856,6 +4869,8 @@ function btRender() {
   $('btT').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; const t = b.dataset.t; bt.ex.has(t) ? bt.ex.delete(t) : bt.ex.add(t); btApply(); };
   if ($('btKey')) $('btKey').onchange = () => { bt.key = $('btKey').value; lsSet('traderos:btkey', bt.key); bt.d = null; btLoad(); };
   $('btMore').onclick = btMore;
+  { const o = bmOpt(); $('bmBal').value = o.bal; $('bmMode').value = o.mode; $('bmLg').value = o.lg; $('bmLn').value = o.ln; $('bmStep').value = o.step; $('bmRat').value = o.rat;
+    ['bmBal', 'bmMode', 'bmLg', 'bmLn', 'bmStep', 'bmRat'].forEach((k) => $(k).addEventListener('input', () => bmCalc())); }
   if ($('btPine')) $('btPine').onclick = async () => {   /* web_ui/ma120_bt.pine - 같은 규칙의 트레이딩뷰 전략 */
     try {
       const r = await fetch('ma120_bt.pine', { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status);
@@ -4924,8 +4939,54 @@ function btApply(keepList) {
   $('btK').innerHTML = [['거래', n + '건', ''], ['승률', n ? Math.round(w / n * 100) + '%' : '-', ''], ['손절', st + '번', st ? 'neg' : ''],
     ['합' + (mixed ? ' (종목 섞임)' : ''), sg(sum) + '칸', sum < 0 ? 'neg' : 'pos'], ['앞 · 뒤 절반', sg(a) + ' · ' + sg(sum - a), ''], ['최대 낙폭', dd2.toFixed(0) + '칸', dd2 < 0 ? 'neg' : '']]
     .map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('');
+  bm.v = v; bmCalc();
   if (keepList) return;                       /* 태그를 붙였을 때는 목록을 다시 그리지 않음 (보던 자리 그대로) - 숫자 · 태그 칸만 */
   bt.shown = 0; $('btL').innerHTML = ''; btMore();
+}
+/* 💰 증거금으로 계산 - 시작 증거금 · 랏(고정 / 증거금 따라 자동) · 배분(같은 랏 / 1:2:3) → 최종 증거금
+   진입할 때 증거금(닫힌 거래까지)으로 랏을 정함 · 0 이하가 되면 거기서 끝(깡통) · 골드 1랏 = 1pt 에 $100, 나스닥 1랏 = 1pt 에 $1 */
+const bm = { v: [] };
+const BM_SYM = { '골드': { cs: 100, min: 0.01, g: 10, n: 6, sl: 55 }, '나스닥': { cs: 1, min: 0.1, g: 100, n: 5, sl: 450 } };
+function bmOpt() {
+  let o = {}; try { o = JSON.parse(lsGet('traderos:btm', '{}')) || {}; } catch { o = {}; }
+  return { bal: o.bal || 1000, mode: o.mode || 'fix', lg: o.lg || 0.01, ln: o.ln || 0.1, step: o.step || 1000, rat: o.rat || 'eq' };
+}
+function bmCalc() {
+  if (!$('bmOut')) return;
+  const num = (id, d) => { const x = parseFloat($(id).value); return x > 0 ? x : d; };
+  const o = { bal: num('bmBal', 1000), mode: $('bmMode').value, lg: num('bmLg', 0.01), ln: num('bmLn', 0.1), step: num('bmStep', 1000), rat: $('bmRat').value };
+  lsSet('traderos:btm', JSON.stringify(o));
+  $('bmStepL').hidden = o.mode !== 'auto';
+  const v = bm.v || [], w = (k) => (o.rat === 'inc' ? k + 1 : 1);
+  const base = (x) => (x.s === '나스닥' ? o.ln : o.lg), cs = (x) => (BM_SYM[x.s] || BM_SYM['골드']).cs;
+  const lotOf = (x, bal) => { const b = base(x); return o.mode === 'auto' ? Math.round(b * Math.max(1, Math.floor(bal / o.step)) * 100) / 100 : b; };
+  const ev = [];
+  v.forEach((x, i) => { ev.push([x.t, 0, i]); ev.push([x.xt, 1, i]); });
+  ev.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+  let bal = o.bal, pk = bal, lo = bal, ddp = 0, dead = '', mx = { '골드': 0, '나스닥': 0 }, done = 0;
+  const lots = {};
+  for (const [tm, k, i] of ev) {
+    const x = v[i];
+    if (k === 0) { lots[i] = lotOf(x, bal); mx[x.s] = Math.max(mx[x.s] || 0, lots[i]); continue; }
+    if (lots[i] == null) continue;
+    const sd = x.d === '매수' ? 1 : -1;
+    bal += x.f.reduce((a, f, j) => a + (x.x - f) * sd * w(j), 0) * lots[i] * cs(x);
+    done++; pk = Math.max(pk, bal); lo = Math.min(lo, bal); ddp = Math.min(ddp, pk > 0 ? (bal - pk) / pk : 0);
+    if (bal <= 0) { dead = tm; break; }
+  }
+  const usd = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  const ret = (bal - o.bal) / o.bal * 100;
+  /* 다 체결되고 손절 한 번이면 (시작 랏) */
+  const fs = [...new Set(v.map((x) => x.s))].map((sn) => { const c = BM_SYM[sn]; if (!c) return '';
+    const lot = sn === '나스닥' ? o.ln : o.lg; let L = 0; for (let j = 0; j < c.n; j++) L += (c.sl - c.g * j) * w(j);
+    const loss = L * lot * c.cs; return `${sn} ${lot}랏${o.rat === 'inc' ? ' ×1:2:3' : ''} → 다 체결 손절 ${usd(-loss)} (시작의 ${(loss / o.bal * 100).toFixed(0)}%)`; }).filter(Boolean).join(' · ');
+  $('bmOut').innerHTML = `<div class="btk">`
+    + [['최종 증거금', dead ? '깡통' : usd(bal), dead || bal < o.bal ? 'neg' : 'pos'], ['수익률', dead ? '-100%' : (ret >= 0 ? '+' : '') + ret.toFixed(0) + '%', dead || ret < 0 ? 'neg' : 'pos'],
+      ['가장 낮을 때', usd(Math.max(lo, 0)), lo < o.bal ? 'neg' : ''], ['최대 낙폭', (ddp * 100).toFixed(0) + '%', ddp < 0 ? 'neg' : ''],
+      ['가장 큰 랏', Object.entries(mx).filter(([, a]) => a).map(([sn, a]) => `${sn} ${a}`).join(' · ') || '-', '']]
+      .map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('') + `</div>`
+    + (dead ? `<p class="bmdead">⚠ ${esc(dead)} 에 증거금이 0 아래로 (거래 ${done}개째) - 실제로는 그 전에 강제청산</p>` : '')
+    + (fs ? `<p class="muted bmfs">${esc(fs)}</p>` : '');
 }
 function btMore() {
   const f2 = (x) => Number(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
