@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta
 
 from services import journal
 
-SEP = "-" * 39
+SEP = "-" * 39 + "\n" * 3   # 구분선 뒤 빈 줄 4칸 (조각을 이을 때 붙는 빈 줄 1칸 + 여기 3칸)
 WD = "월화수목금토일"
 ORDER = ["nasdaq", "gold", "oil", "btc"]
 MAX_DAYS = 31
