@@ -188,6 +188,8 @@
   .btmof input { width: 96px; font-size: 16px; } .btmof select { font-size: 15px; }
   .btmor .btk { margin-bottom: 4px; } .btk b { overflow-wrap: anywhere; word-break: break-all; } .btmor .btk { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } #bmRf { width: 130px; } .bmdead { color: var(--down); font-weight: 700; margin: 6px 0 0; font-size: 15px; } .bmfs { font-size: 14px; margin: 6px 0 0; }
   .btx { margin: 0 0 12px; font-size: 16px; } .btx label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 700; } .btx select { font-size: 16px; max-width: 100%; } .btx .rule { margin: 6px 0 0; font-size: 14px; }
+  .cpopts { gap: 10px; flex-wrap: wrap; } .cpph { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 700; } .cpph input { width: 20px; height: 20px; }
+  .cpaccs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 15px; } .cpaccs[hidden] { display: none; }
   .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
@@ -1272,6 +1274,10 @@
       <button class="btn small ghost" id="cpWeek">이번 주</button>
       <button class="btn small" id="cpMake">만들기</button>
       <button class="btn small ghost" id="cpClose">✕ 닫기</button>
+    </div>
+    <div class="jrnav cpopts">
+      <label class="cpph"><input type="checkbox" id="cpPhoto"> 📷 사진만 <small class="muted">(설명 · 분석 없이 - 빠름)</small></label>
+      <span class="cpaccs" id="cpAccs" hidden></span>
     </div>
     <div class="cpact">
       <button class="btn" id="cpNext" title="누를 때마다 다음 조각(글 → 사진 → 글 …)을 복사 - 카페 글쓰기에서 Ctrl+V">📋 다음 조각 복사</button>
@@ -7082,9 +7088,24 @@ function cpShow() {
 }
 function cpHide() { cp.tok++; ss.set('cpOpen', null); $('cp').hidden = true; $('jrBody').hidden = false; }
 function cpText(p) {
-  return p.parts.map((b) => b.t === 'text' ? b.s : b.t === 'note' ? (cp.notes[b.key] ?? '(설명 준비 중…)') : (cp.ana ?? '(분석 준비 중 - 사진을 다 그린 뒤)')).join('\n\n');
+  return p.parts.map((b) => b.t === 'text' ? b.s : b.t === 'note' ? (cp.notes[b.key] ?? '(설명 준비 중…)') : ((cp.ana && cp.ana[b.ac || 0]) ?? '(분석 준비 중 - 사진을 다 그린 뒤)')).join('\n\n');
 }
-function cpReady(p) { return p.k === 'img' ? !!p.blob : p.parts.every((b) => b.t === 'text' || (b.t === 'note' ? cp.notes[b.key] != null : cp.ana != null)); }
+function cpReady(p) { return p.k === 'img' ? !!p.blob : p.parts.every((b) => b.t === 'text' || (b.t === 'note' ? cp.notes[b.key] != null : !!cp.ana && cp.ana[b.ac || 0] != null)); }
+/* 계좌 여러 개 - 고른 계좌마다 글 틀을 받아 이어 붙임 (사진 이름 앞에 계좌 순서 1_ 2_) */
+const cpAccList = () => accounts.filter((a) => !a.archived);
+function cpAccSel() {
+  const all = cpAccList(), st = store.get('cpAccs', null);
+  let s = Array.isArray(st) ? all.filter((a) => st.map(String).includes(String(a.account_number))).map((a) => a.account_number) : [];
+  if (!s.length) s = acc ? [acc.account_number] : all.length ? [all[0].account_number] : [];
+  return s.length ? s : [null];
+}
+function cpAccName(n) { const a = accounts.find((x) => String(x.account_number) === String(n)); return a ? (a.label ? a.label + ' · ' : '') + a.account_number : String(n || ''); }
+function cpAccPaint() {
+  const all = cpAccList(), sel = cpAccSel().map(String);
+  $('cpAccs').hidden = all.length < 2;
+  $('cpAccs').innerHTML = '<b>계좌</b> ' + all.map((a) => { const on = sel.includes(String(a.account_number));
+    return `<button class="btn small${on ? '' : ' ghost'}" data-a="${esc(a.account_number)}">${on ? '✓ ' : ''}${esc(cpAccName(a.account_number))}</button>`; }).join('');
+}
 function cpPaint() {
   cp.pieces.forEach((p, n) => {
     const el = $('cpBody').children[n]; if (!el) return;
@@ -7118,16 +7139,25 @@ async function cpMake() {
   const tok = ++cp.tok, f = $('cpFrom').value, t = $('cpTo').value;
   if (!f || !t) return;
   ss.set('cpFrom', f); ss.set('cpTo', t);
-  const q = new URLSearchParams({ start: f, end: t }); if (acc) q.set('account_number', acc.account_number);
-  cp.q = q; cp.pieces = []; cp.i = 0; cp.notes = {}; cp.ana = null;
+  const photo = $('cpPhoto').checked, accs = cpAccSel(), multi = accs.length > 1;
+  store.set('cpPhoto', photo); cpAccPaint();
+  $('cpAll').hidden = photo; $('cpText').hidden = photo;
+  cp.qs = accs.map((n) => { const q2 = new URLSearchParams({ start: f, end: t }); if (n) q2.set('account_number', n); return q2; });
+  const q = cp.qs[0];
+  cp.q = q; cp.photo = photo; cp.pieces = []; cp.i = 0; cp.notes = {}; cp.ana = null;
   $('cpBody').innerHTML = ''; $('cpMsg').textContent = '글 틀을 만드는 중…'; $('cpNext').textContent = '📋 다음 조각 복사';
-  let d; try { d = await api('/journal/post?' + q); } catch (e) { if (tok === cp.tok) $('cpMsg').textContent = e.message; return; }
+  const posts = [];
+  try { for (const q2 of cp.qs) posts.push(await api('/journal/post?' + q2)); } catch (e) { if (tok === cp.tok) $('cpMsg').textContent = e.message; return; }
   if (tok !== cp.tok) return;
-  let cur = null;
-  for (const b of d.blocks) {
-    if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: b.name, blob: null }); cur = null; }
-    else { if (!cur) { cur = { k: 'text', parts: [] }; cp.pieces.push(cur); } cur.parts.push(b); }
-  }
+  posts.forEach((d, ai) => {
+    let cur = null;
+    if (multi && !photo) { cur = { k: 'text', parts: [{ t: 'text', s: `━━ ${cpAccName(accs[ai])} ━━` }] }; cp.pieces.push(cur); }
+    for (const b of d.blocks) {
+      if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: (multi ? `${ai + 1}_` : '') + b.name, blob: null }); cur = null; }
+      else if (!photo) { if (!cur) { cur = { k: 'text', parts: [] }; cp.pieces.push(cur); } cur.parts.push(b.t === 'text' || b.t === 'note' ? b : Object.assign({}, b, { ac: ai })); }
+    }
+  });
+  if (!cp.pieces.length) { $('cpMsg').textContent = '이 기간에 그린 거래(사진)가 없어요'; return; }
   $('cpBody').innerHTML = cp.pieces.map((p, n) => `<div class="cpp" data-n="${n}"><span class="no">${n + 1}</span>`
     + (p.k === 'img' ? `<img alt=""><p class="hint2">그리는 중…</p>` : '<pre></pre>')
     + `<button class="btn small ghost cpc">📋 ${p.k === 'img' ? '사진' : '글'} 복사</button>`
@@ -7140,19 +7170,30 @@ async function cpMake() {
     $('cpMsg').textContent = `사진 ${++n}/${imgs.length} 준비 중… (처음 그리는 그림은 하나에 10~30초 · 이미 된 조각부터 복사해도 돼요)`;
     const el = $('cpBody').children[cp.pieces.indexOf(p)];
     try {
-      const rn = await cpWait('/journal/note/' + p.key, tok); if (!rn) return;
-      cp.notes[p.key] = (await rn.json()).text;
+      if (!photo) { const rn = await cpWait('/journal/note/' + p.key, tok); if (!rn) return; cp.notes[p.key] = (await rn.json()).text; }
       const ri = await cpWait('/journal/png/' + p.key, tok); if (!ri) return;
       p.blob = await ri.blob();
       el.querySelector('img').src = URL.createObjectURL(p.blob); el.querySelector('.hint2').hidden = true;
     } catch (e) { cp.notes[p.key] = cp.notes[p.key] ?? '(설명 없음)'; el.querySelector('.hint2').textContent = '그림 실패: ' + e.message; }
     cpPaint();
   }
+  if (photo) {
+    $('cpMsg').textContent = `다 됐어요 - 사진 ${imgs.length}장${multi ? ` (계좌 ${accs.length}개)` : ''}. PC: ⬇ 사진 전부 저장 → 카페 사진 버튼에서 한 번에 고르기 · 폰: 📤 공유 · 한 장씩은 '다음 조각 복사'`;
+    return;
+  }
   $('cpMsg').textContent = '분석 만드는 중…';
-  try { cp.ana = (await api('/journal/post/analysis?' + q)).text; } catch (e) { cp.ana = '(분석 실패: ' + e.message + ')'; }
+  await cpAna(tok);
   if (tok !== cp.tok) return;
   cpPaint();
   $('cpMsg').textContent = `다 됐어요 - 조각 ${cp.pieces.length}개 (사진 ${imgs.length}장). '다음 조각 복사' → 카페에서 Ctrl+V 를 반복하세요`;
+}
+async function cpAna(tok) {                    // 계좌마다 <AI 분석>
+  const a = {};
+  for (const [i, q2] of cp.qs.entries()) {
+    try { a[i] = (await api('/journal/post/analysis?' + q2)).text; } catch (e) { a[i] = '(분석 실패: ' + e.message + ')'; }
+    if (tok !== cp.tok) return;
+  }
+  cp.ana = a;
 }
 // 카페 글의 사진 다시 그리기 - 저장된 그림을 지우고 새로 그림 (사진 밑 설명 · 분석도 새 그림 기준으로 다시)
 async function cpRedraw(keys) {
@@ -7179,13 +7220,12 @@ async function cpRedraw(keys) {
         const ri = await cpWait('/journal/png/' + p.key, tok, true); if (!ri) return;
         p.blob = await ri.blob();
         el.querySelector('img').src = URL.createObjectURL(p.blob); el.querySelector('.hint2').hidden = true;
-        const rn = await cpWait('/journal/note/' + p.key, tok); if (!rn) return;
-        cp.notes[p.key] = (await rn.json()).text;
+        if (!cp.photo) { const rn = await cpWait('/journal/note/' + p.key, tok); if (!rn) return; cp.notes[p.key] = (await rn.json()).text; }
       } catch (e) { cp.notes[p.key] = cp.notes[p.key] ?? '(설명 없음)'; el.querySelector('.hint2').hidden = false; el.querySelector('.hint2').textContent = '그림 실패: ' + e.message; }
       cpPaint();
     }
     $('cpMsg').textContent = '분석 다시 만드는 중…';
-    try { cp.ana = (await api('/journal/post/analysis?' + q)).text; } catch (e) { cp.ana = '(분석 실패: ' + e.message + ')'; }
+    if (!cp.photo) await cpAna(tok);
     if (tok !== cp.tok) return;
     cpPaint();
     $('cpMsg').textContent = `다시 그렸어요 - 조각 ${cp.pieces.length}개 (사진 ${cp.pieces.filter((x) => x.k === 'img').length}장). '다음 조각 복사' → 카페에서 Ctrl+V 를 반복하세요`;
@@ -7240,6 +7280,15 @@ $('rkN').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b
 $('rkBody').onclick = (e) => { const it = e.target.closest('.rkit'); if (it) jvOpen(it.dataset.key, it.dataset.title); };
 $('cpClose').onclick = cpHide;
 $('cpMake').onclick = cpMake;
+$('cpPhoto').checked = !!store.get('cpPhoto', false);
+$('cpPhoto').onchange = cpMake;
+$('cpAccs').onclick = (e) => {
+  const b = e.target.closest('button[data-a]'); if (!b) return;
+  const n = b.dataset.a; let s = cpAccSel().filter(Boolean).map(String);
+  s = s.includes(n) ? s.filter((x) => x !== n) : s.concat([n]);
+  if (!s.length) return toast('계좌를 하나는 골라 주세요');
+  store.set('cpAccs', s); cpMake();
+};
 $('cpWeek').onclick = () => { cpWeekOf(jrToday); cpMake(); };
 $('cpPrevW').onclick = () => { cpWeekOf($('cpFrom').value || jrToday, true); cpMake(); };
 $('cpNext').onclick = () => cp.i < cp.pieces.length ? cpCopy(cp.i) : toast('끝까지 복사했어요');
