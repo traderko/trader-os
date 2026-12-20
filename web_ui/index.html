@@ -186,13 +186,13 @@
   .btmof { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; font-size: 15px; }
   .btmof label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .btmof [hidden] { display: none !important; } .bmhint { font-size: 13px; }
   .btmof input { width: 96px; font-size: 16px; } .btmof select { font-size: 15px; }
-  .btmor .btk { margin-bottom: 4px; } .bmdead { color: var(--down); font-weight: 700; margin: 6px 0 0; font-size: 15px; } .bmfs { font-size: 14px; margin: 6px 0 0; }
+  .btmor .btk { margin-bottom: 4px; } .btk b { overflow-wrap: anywhere; word-break: break-all; } .btmor .btk { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } #bmRf { width: 130px; } .bmdead { color: var(--down); font-weight: 700; margin: 6px 0 0; font-size: 15px; } .bmfs { font-size: 14px; margin: 6px 0 0; }
   .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
   .btk div { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
   .btk b { display: block; font-size: 24px; line-height: 1.15; } .btk span { color: var(--muted); font-size: 13px; }
-  .btk .neg b { color: var(--down); } .btk .pos b { color: var(--up); }
+  .btk .neg b { color: var(--down); } .btk .up b { color: var(--up); }   /* .pos 는 포지션 목록 줄 스타일과 겹쳐서 up */
   .btf { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .btf select, .btf input { font-size: 16px; min-height: 40px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
   .btf label { display: flex; align-items: center; gap: 6px; } .btf input[type=checkbox] { width: 20px; height: 20px; min-height: 0; }
@@ -4941,7 +4941,7 @@ function btApply(keepList) {
   const h = Math.floor(n / 2), a = v.slice(0, h).reduce((t, x) => t + x.u, 0), sg = (x) => (x >= 0 ? '+' : '') + x.toFixed(0);
   const mixed = new Set(v.map((x) => x.s)).size > 1;
   $('btK').innerHTML = [['거래', n + '건', ''], ['승률', n ? Math.round(w / n * 100) + '%' : '-', ''], ['손절', st + '번', st ? 'neg' : ''],
-    ['합' + (mixed ? ' (종목 섞임)' : ''), sg(sum) + '칸', sum < 0 ? 'neg' : 'pos'], ['앞 · 뒤 절반', sg(a) + ' · ' + sg(sum - a), ''], ['최대 낙폭', dd2.toFixed(0) + '칸', dd2 < 0 ? 'neg' : '']]
+    ['합' + (mixed ? ' (종목 섞임)' : ''), sg(sum) + '칸', sum < 0 ? 'neg' : 'up'], ['앞 · 뒤 절반', sg(a) + ' · ' + sg(sum - a), ''], ['최대 낙폭', dd2.toFixed(0) + '칸', dd2 < 0 ? 'neg' : '']]
     .map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('');
   bm.v = v; bmCalc();
   if (keepList) return;                       /* 태그를 붙였을 때는 목록을 다시 그리지 않음 (보던 자리 그대로) - 숫자 · 태그 칸만 */
@@ -5002,7 +5002,7 @@ function bmCalc() {
     const lot = sn === '나스닥' ? o.ln : o.lg; let L = 0; for (let j = 0; j < c.n; j++) L += (c.sl - c.g * j) * w(j);
     const loss = L * lot * c.cs; return `${sn} ${lot}랏${o.rat === 'inc' ? ' ×1:2:3' : ''} → 다 체결 손절 ${usd(-loss)} (시작의 ${(loss / o.bal * 100).toFixed(0)}%)`; }).filter(Boolean).join(' · ');
   $('bmOut').innerHTML = `<div class="btk">`
-    + [['최종 증거금', dead ? '깡통' : usd(bal), dead || bal < o.bal ? 'neg' : 'pos'], ['수익률', dead ? '-100%' : (ret >= 0 ? '+' : '') + ret.toFixed(0) + '%', dead || ret < 0 ? 'neg' : 'pos'],
+    + [['최종 증거금', dead ? '깡통' : usd(bal), dead || bal < o.bal ? 'neg' : 'up'], ['수익률', dead ? '-100%' : (ret >= 0 ? '+' : '') + ret.toFixed(0) + '%', dead || ret < 0 ? 'neg' : 'up'],
       ['가장 낮을 때', usd(Math.max(lo, 0)), lo < o.bal ? 'neg' : ''], ['최대 낙폭', (ddp * 100).toFixed(0) + '%', ddp < 0 ? 'neg' : ''],
       ['가장 큰 랏', Object.entries(mx).filter(([, a]) => a).map(([sn, a]) => `${sn} ${a}`).join(' · ') || '-', '']]
       .map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('') + `</div>`
