@@ -7104,7 +7104,7 @@ function cpAccPaint() {
   const all = cpAccList(), sel = cpAccSel().map(String);
   $('cpAccs').hidden = all.length < 2;
   $('cpAccs').innerHTML = '<b>계좌</b> ' + all.map((a) => { const on = sel.includes(String(a.account_number));
-    return `<button class="btn small${on ? '' : ' ghost'}" data-a="${esc(a.account_number)}">${on ? '✓ ' : ''}${esc(cpAccName(a.account_number))}</button>`; }).join('');
+    return `<button class="btn small${on ? '' : ' ghost'}" data-a="${esc(a.account_number)}">${on ? '✓ ' : ''}${esc(cpAccName(a.account_number))}</button>`; }).join('') + (sel.length > 1 ? ' <small class="muted">한 글로 시간 순 · 계좌 표시 없음</small>' : '');
 }
 function cpPaint() {
   cp.pieces.forEach((p, n) => {
@@ -7141,7 +7141,9 @@ async function cpMake() {
   ss.set('cpFrom', f); ss.set('cpTo', t);
   const photo = $('cpPhoto').checked, accs = cpAccSel(), multi = accs.length > 1;
   store.set('cpPhoto', photo); cpAccPaint();
-  cp.qs = accs.map((n) => { const q2 = new URLSearchParams({ start: f, end: t }); if (n) q2.set('account_number', n); return q2; });
+  const q1 = new URLSearchParams({ start: f, end: t });   /* 여러 계좌 = 서버가 한 글로 합침 (날짜 · 시간 순, 계좌 표시 없음) */
+  if (multi) q1.set('accounts', accs.join(',')); else if (accs[0]) q1.set('account_number', accs[0]);
+  cp.qs = [q1];
   const q = cp.qs[0];
   cp.q = q; cp.photo = photo; cp.pieces = []; cp.i = 0; cp.notes = {}; cp.ana = null;
   $('cpBody').innerHTML = ''; $('cpMsg').textContent = '글 틀을 만드는 중…'; $('cpNext').textContent = '📋 다음 조각 복사';
@@ -7152,9 +7154,8 @@ async function cpMake() {
   const isSep = (b) => b && b.t === 'text' && b.s.trim() === '-'.repeat(39);
   posts.forEach((d, ai) => {
     let cur = null, last = null;
-    if (multi) { cur = { k: 'text', parts: [{ t: 'text', s: `━━ ${cpAccName(accs[ai])} ━━` }] }; cp.pieces.push(cur); }
     for (const b of d.blocks) {
-      if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: (multi ? `${ai + 1}_` : '') + b.name, blob: null }); cur = null; last = b; continue; }
+      if (b.t === 'img') { cp.pieces.push({ k: 'img', key: b.key, name: b.name, blob: null }); cur = null; last = b; continue; }
       if (photo && (b.t === 'note' || b.t === 'analysis' || (b.t === 'text' && b.s === '<AI 분석>'))) continue;
       if (photo && isSep(b) && isSep(last)) continue;
       if (!cur) { cur = { k: 'text', parts: [] }; cp.pieces.push(cur); }

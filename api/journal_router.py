@@ -6,7 +6,7 @@
 #                                                   redraw=1: 저장된 그림을 지우고 다시 그림 (웹 '다시 그리기')
 #                                                   웹이 몇 초 뒤 다시 물어봄 (nginx 60초 제한에 안 걸리게)
 #   GET /journal/chart/{key}?tf=5m                  조작 가능한 차트(웹 Lightweight Charts)용 봉 · 거래 · 가격선 (1m · 5m · 1h)
-#   GET /journal/post?start=2026-12-07&end=2026-12-11   카페 글 틀 (services/cafe_post.py) - 제목 · 날짜별 사진 자리 · 일일 결과(승패 · R)
+#   GET /journal/post?start=2026-12-07&end=2026-12-11[&accounts=1,2]   카페 글 틀 (accounts = 여러 계좌를 한 글로, 시간 순) (services/cafe_post.py) - 제목 · 날짜별 사진 자리 · 일일 결과(승패 · R)
 #   GET /journal/note/{key}                         사진 밑 설명 - 아직이면 그리기 시작하고 {"pending": true} (202)
 #   GET /journal/post/analysis?start=…&end=…        <AI 분석> - 묶음 규칙 점검을 모아서 (그림을 다 그린 뒤)
 #   GET /journal/rank?days=30&account_number=…&n=10&money=0   🏆 잘한 · 잘못한 묶음 (R 순 · money=1 이면 금액 순)
@@ -72,22 +72,32 @@ def _range(start: str, end: str) -> tuple[date, date]:
         raise HTTPException(400, "날짜는 2026-12-07 처럼")
 
 
-@router.get("/post")
-async def post(start: str, end: str, account_number: int | None = None, db: AsyncSession = Depends(get_db)):
-    a, b = _range(start, end)
+async def _aids(db, account_number, accounts):
+    """account_number 하나 또는 accounts=1234,5678 (여러 계좌를 한 글로 - 시간 순)"""
+    if accounts:
+        nums = [int(x) for x in accounts.split(",") if x.strip().isdigit()]
+        if nums:
+            return [(await get_account_or_default(db, n)).id for n in nums]
     acc = await get_account_or_default(db, account_number) if account_number else None
+    return acc.id if acc else None
+
+
+@router.get("/post")
+async def post(start: str, end: str, account_number: int | None = None, accounts: str | None = None, db: AsyncSession = Depends(get_db)):
+    a, b = _range(start, end)
+    aid = await _aids(db, account_number, accounts)
     try:
-        return await cafe_post.post(a, b, acc.id if acc else None)
+        return await cafe_post.post(a, b, aid)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
 @router.get("/post/analysis")
-async def post_analysis(start: str, end: str, account_number: int | None = None, db: AsyncSession = Depends(get_db)):
+async def post_analysis(start: str, end: str, account_number: int | None = None, accounts: str | None = None, db: AsyncSession = Depends(get_db)):
     a, b = _range(start, end)
-    acc = await get_account_or_default(db, account_number) if account_number else None
+    aid = await _aids(db, account_number, accounts)
     try:
-        return await cafe_post.analysis(a, b, acc.id if acc else None)
+        return await cafe_post.analysis(a, b, aid)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

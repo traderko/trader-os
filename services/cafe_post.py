@@ -59,12 +59,16 @@ def _money(v: float) -> str:
     return f"{v:+,.2f}$"
 
 
-async def _collect(start: date, end: date, aid: int | None) -> dict:
-    """날마다 {(계좌, 종목): 거래들}"""
+async def _collect(start: date, end: date, aid) -> dict:
+    """날마다 {(계좌, 종목): 거래들} - aid: 계좌 id 하나 · 여러 개(list, 웹 카페 글 '계좌' 여러 개 → 한 글에 시간 순) · None(전부)"""
+    aids = list(aid) if isinstance(aid, (list, tuple)) else [aid]
     out = {}
     for d in _days(start, end):
         f, t = journal.day_range(d)
-        out[d] = await journal._trades(f, t, aid)
+        by: dict = {}
+        for a in aids:
+            by.update(await journal._trades(f, t, a))
+        out[d] = by
     return out
 
 
@@ -116,7 +120,7 @@ def _daily_r(data: dict, groups: list[str]) -> str:
     return "\n".join(lines)
 
 
-async def post(start: date, end: date, aid: int | None = None) -> dict:
+async def post(start: date, end: date, aid=None) -> dict:
     """글 틀 - blocks: text {s} · img {key, name} · note {key} · analysis"""
     _check(start, end)
     data = await _collect(start, end, aid)
@@ -192,7 +196,7 @@ def note(key: str) -> dict:
     return {"text": note_text(info)} if info else {"pending": True}
 
 
-async def analysis(start: date, end: date, aid: int | None = None) -> dict:
+async def analysis(start: date, end: date, aid=None) -> dict:
     """<AI 분석> - 묶음 요약을 모아 규칙 기준으로"""
     p = await post(start, end, aid)
     infos = [(k, _load(k)) for k in p["keys"]]
