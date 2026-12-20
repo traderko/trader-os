@@ -7254,17 +7254,36 @@ $('cpText').onclick = async () => {
   let k = 0; const txt = cp.pieces.map((p) => p.k === 'img' ? `[사진 ${++k}]` : cpText(p)).join('\n\n');
   try { await navigator.clipboard.writeText(txt); toast('글자만 복사했어요 (사진 자리는 [사진 n])'); } catch (err) { toast('복사가 안 돼요 (' + err.message + ')', true); }
 };
+/* 카페 본문 붙여넣기 한도 5MB - 사진을 JPEG 로 줄여서 넣음 (크면 단계별로 더 줄임) */
+async function cpJpeg(blob, w, q) {
+  const bmp = await createImageBitmap(blob);
+  const sc = Math.min(1, w / bmp.width), c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * sc); c.height = Math.round(bmp.height * sc);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', q);
+}
+const CP_MAX = 4.6 * 1024 * 1024;              /* 카페 한도 5MB 보다 조금 작게 */
 $('cpAll').onclick = async () => {
   if (!cp.pieces.length || !cp.pieces.every(cpReady)) return toast('아직 준비 중인 조각이 있어요');
-  let html = '', txt = [];
-  for (const p of cp.pieces) {
-    if (p.k === 'img') { html += `<p><img src="${await cpBlobUrl(p.blob)}"></p>`; txt.push('[사진]'); continue; }
-    const t = cpText(p); txt.push(t);
-    html += t.split('\n').map((l) => `<p>${l ? esc(l) : '<br>'}</p>`).join('');
+  const txt = [];
+  for (const p of cp.pieces) txt.push(p.k === 'img' ? '[사진]' : cpText(p));
+  const steps = [[1600, 0.9], [1280, 0.85], [1080, 0.78], [900, 0.7], [760, 0.6], [640, 0.5]];
+  let html = '', size = 0, lv = 0;
+  toast('사진 줄이는 중…');
+  for (; lv < steps.length; lv++) {
+    html = '';
+    for (const p of cp.pieces) {
+      if (p.k === 'img') { html += `<p><img src="${await cpJpeg(p.blob, steps[lv][0], steps[lv][1])}"></p>`; continue; }
+      html += cpText(p).split('\n').map((l) => `<p>${l ? esc(l) : '<br>'}</p>`).join('');
+    }
+    size = new Blob([html]).size;
+    if (size <= CP_MAX) break;
   }
+  const mb = (size / 1048576).toFixed(1);
+  if (size > CP_MAX) return toast(`사진을 가장 작게 줄여도 ${mb}MB 라 카페 한도(5MB)를 넘어요 - '다음 조각 복사'로 나눠 붙여 주세요`, true);
   try {
     await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([txt.join('\n\n')], { type: 'text/plain' }) })]);
-    toast('전체를 복사했어요 - 카페에서 Ctrl+V (사진이 안 들어가면 \'다음 조각 복사\'로)');
+    toast(`전체를 복사했어요 (${mb}MB${lv ? ` · 사진 ${steps[lv][0]}px 로 줄임` : ''}) - 카페에서 Ctrl+V`);
   } catch (err) { toast('복사가 안 돼요 (' + err.message + ')', true); }
 };
 // 폰: 공유 시트로 사진 여러 장을 한 번에 (안드로이드 클립보드는 글 + 사진을 같이 못 넘김)
