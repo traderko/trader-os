@@ -193,6 +193,13 @@
   .dcp { margin-top: 10px; display: grid; gap: 8px; } .dcp[hidden] { display: none; } .dcph { font-size: 13px; }
   .dcpr { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .dcpt { flex: 1 1 220px; font-size: 15px; line-height: 1.5; } .dcpt small { color: var(--muted); margin-right: 4px; } .dcpb { display: flex; gap: 6px; }
+  .cc h3 { margin: 0 0 10px; font-size: 20px; } .ccf { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 16px; }
+  .ccf label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .ccf [hidden], .cc [hidden] { display: none !important; }
+  .ccf input { width: 110px; font-size: 16px; } .ccf select { font-size: 16px; } .ccpre { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+  .cc .btk { margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); } .cc .btk b { word-break: normal; font-size: 22px; } .ccc { width: 100%; display: block; margin: 8px 0 12px; }
+  .cct { width: 100%; border-collapse: collapse; font-size: 15px; } .cct th, .cct td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  .cct th:first-child, .cct td:first-child { text-align: left; } .cct .neg { color: var(--down); } .cct .up { color: var(--up); }
+  #ccT { overflow-x: auto; max-height: 70vh; overflow-y: auto; }
   .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
@@ -1233,8 +1240,9 @@
 </section>
 <!-- 거래 분석: MAE·MFE (얼마나 흔들렸고 얼마나 갔나) · 증거금 사용률별 위험 (services/analysis.py) -->
 <section class="tab" id="tab-ana">
-  <div class="seg" id="aMode"><button data-m="me">📊 내 거래 분석</button><button data-m="bt">🧪 백테스트</button></div>
+  <div class="seg" id="aMode"><button data-m="me">📊 내 거래 분석</button><button data-m="bt">🧪 백테스트</button><button data-m="cc">💹 복리</button></div>
   <div id="aBt" hidden></div>
+  <div id="aCc" hidden></div>
   <div id="aMe">
   <div class="seg" id="aPeriod">
     <button data-d="7">1주</button><button data-d="30">1개월</button><button data-d="90">3개월</button><button data-d="180">6개월</button>
@@ -4863,13 +4871,115 @@ $('aPeriod').onclick = (e) => { const b = e.target.closest('button[data-d]'); if
 $('aTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (!b) return; aTf = b.dataset.tf; lsSet('traderos:atf', aTf); loadAna(); };
 $('aRe').onclick = () => { aRefresh = true; loadAna(); };
 // ── 🧪 백테스트 (api/backtest_router.py · data/backtest/*.json) - 거래 목록 · 거르기 · [📈 차트] = 실시간 차트 그 날짜로
-let aMode = lsGet('traderos:amode', 'me') === 'bt' ? 'bt' : 'me';
+let aMode = ['bt', 'cc'].includes(lsGet('traderos:amode', 'me')) ? lsGet('traderos:amode', 'me') : 'me';
 let bt = { list: null, key: null, d: null, view: [], shown: 0 };
 function aModeShow() {
   document.querySelectorAll('#aMode button').forEach((b) => b.classList.toggle('on', b.dataset.m === aMode));
-  $('aMe').hidden = aMode !== 'me'; $('aBt').hidden = aMode !== 'bt';
+  $('aMe').hidden = aMode !== 'me'; $('aBt').hidden = aMode !== 'bt'; $('aCc').hidden = aMode !== 'cc';
 }
 $('aMode').onclick = (e) => { const b = e.target.closest('button[data-m]'); if (!b || b.dataset.m === aMode) return; aMode = b.dataset.m; lsSet('traderos:amode', aMode); loadAna(); };
+/* 💹 복리 계산기 - 텔레그램 /복리 와 같은 계산 (services/compound.py)
+   주기마다 수익률(고정 · 변동성 반영이면 평균 · 표준편차로 랜덤) → 손절 기준에서 손실 자름(⛔) → 이익의 n% 인출(💸) → 추가 입금 */
+const CC_PER = { d: ['일', '일째', 252, [20, 60, 126, 252, 504]], m: ['월', '개월', 12, [6, 12, 24, 36, 60]], y: ['년', '년', 10, [5, 10, 20, 30]] };
+function ccOpt() { let o = {}; try { o = JSON.parse(lsGet('traderos:cc', '{}')) || {}; } catch { o = {}; }
+  return Object.assign({ per: 'd', p: 1000, dep: 0, r: 2, mode: 'fix', vol: 1.2, stop: 10, wd: 0, wdp: 50, n: 252 }, o); }
+function ccShow() {
+  const box = $('aCc');
+  if (!box.dataset.ok) {
+    box.dataset.ok = '1';
+    box.innerHTML = `<section class="panel cc"><h3>💹 복리 계산기</h3>
+      <div class="ccf">
+        <label>주기<select id="ccPer"><option value="d">일</option><option value="m">월</option><option value="y">년</option></select></label>
+        <label>원금 $<input type="number" id="ccP" min="0" step="100"></label>
+        <label><span id="ccPerL">주기</span>마다 추가 입금 $<input type="number" id="ccDep" min="0" step="10"></label>
+        <label>수익률 %<input type="number" id="ccR" step="0.1"></label>
+        <label>방식<select id="ccMode"><option value="fix">고정 수익률</option><option value="vol">변동성 반영</option></select></label>
+        <label class="ccv">변동성 (표준편차) %<input type="number" id="ccVol" min="0" step="0.1"></label>
+        <label class="ccv">손절 기준 %<input type="number" id="ccStop" min="0" step="1"></label>
+        <label>수익 인출<select id="ccWd"><option value="0">사용 안 함</option><option value="1">사용</option></select></label>
+        <label class="ccw">이익의 인출 비율 %<input type="number" id="ccWdp" min="0" max="100" step="5"></label>
+        <label>기간<input type="number" id="ccN" min="1" max="10000" step="1"><span id="ccNu"></span></label>
+      </div>
+      <div class="ccpre" id="ccPre"></div>
+      <button class="btn" id="ccGo">🎲 다시 시뮬레이션</button>
+      <div class="btk" id="ccK"></div>
+      <canvas id="ccC" class="ccc"></canvas>
+      <div id="ccT"></div></section>`;
+    const o = ccOpt();
+    $('ccPer').value = o.per; $('ccP').value = o.p; $('ccDep').value = o.dep; $('ccR').value = o.r; $('ccMode').value = o.mode; $('ccVol').value = o.vol;
+    $('ccStop').value = o.stop; $('ccWd').value = o.wd; $('ccWdp').value = o.wdp; $('ccN').value = o.n;
+    box.querySelectorAll('input, select').forEach((e) => e.addEventListener('input', () => ccRun()));
+    $('ccPer').addEventListener('change', () => { $('ccN').value = CC_PER[$('ccPer').value][2]; ccRun(); });
+    $('ccPre').onclick = (e) => { const b = e.target.closest('button[data-n]'); if (b) { $('ccN').value = b.dataset.n; ccRun(); } };
+    $('ccGo').onclick = () => ccRun();
+    window.addEventListener('resize', () => { if (aMode === 'cc' && cc.res) ccDraw(); });
+  }
+  ccRun();
+}
+const cc = { res: null };
+function ccRun() {
+  const v = (id) => parseFloat($(id).value) || 0;
+  const o = { per: $('ccPer').value, p: v('ccP'), dep: v('ccDep'), r: v('ccR'), mode: $('ccMode').value, vol: v('ccVol'), stop: v('ccStop'), wd: $('ccWd').value, wdp: v('ccWdp'),
+    n: Math.max(1, Math.min(10000, Math.round(v('ccN')) || 1)) };
+  lsSet('traderos:cc', JSON.stringify(o));
+  const P = CC_PER[o.per];
+  const U = o.per === 'm' ? '개월' : P[0];
+  $('ccPerL').textContent = P[0]; $('ccNu').textContent = U;
+  document.querySelectorAll('#aCc .ccv').forEach((e) => { e.hidden = o.mode !== 'vol'; });
+  document.querySelectorAll('#aCc .ccw').forEach((e) => { e.hidden = o.wd !== '1'; });
+  $('ccGo').hidden = o.mode !== 'vol';
+  $('ccPre').innerHTML = P[3].map((n) => `<button class="btn small${n === o.n ? '' : ' ghost'}" data-n="${n}">${n}${U}</button>`).join('');
+  const gauss = () => { let u = 0, w = 0; while (!u) u = Math.random(); while (!w) w = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * w); };
+  let bal = o.p, paid = o.p, ws = 0, stops = 0, pk = bal, mdd = 0;
+  const rows = [], vol = o.mode === 'vol' ? o.vol / 100 : 0, wd = o.wd === '1' ? o.wdp / 100 : 0;
+  for (let i = 1; i <= o.n; i++) {
+    let r = vol > 0 ? o.r / 100 + vol * gauss() : o.r / 100, st = false;
+    if (vol > 0 && o.stop > 0 && r < -o.stop / 100) { r = -o.stop / 100; st = true; stops++; }
+    const g = bal * r; bal += g;
+    const w = wd > 0 && g > 0 ? g * wd : 0; bal -= w; ws += w;
+    bal += o.dep; paid += o.dep;
+    if (bal < 0) bal = 0;
+    pk = Math.max(pk, bal); if (pk > 0) mdd = Math.min(mdd, (bal - pk) / pk);
+    rows.push({ i, g: g - w, cum: bal + ws - paid, bal, st, w, paid });
+    if (bal <= 0) break;
+  }
+  cc.res = { o, P, U, rows, bal, paid, ws, stops, mdd };
+  const m = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
+  const sg = (x) => (x >= 0 ? '+' : '') + m(x);
+  const pnl = bal + ws - paid;
+  const cards = [['총 납입원금', m(paid), ''], ['총 손익', sg(pnl), pnl < 0 ? 'neg' : 'up'], ['최종 자산', m(bal), bal < paid ? 'neg' : 'up']];
+  if (vol > 0) cards.push(['손절 발생', stops + '번', stops ? 'neg' : '']);
+  cards.push(['최대 낙폭 (MDD)', (mdd * 100).toFixed(1) + '%', mdd < 0 ? 'neg' : '']);
+  if (wd > 0) cards.push(['총 인출', m(ws), ''], ['증거금 + 인출', m(bal + ws), 'up']);
+  $('ccK').innerHTML = cards.map(([l, val, c]) => `<div class="${c}"><b>${esc(val)}</b><span>${esc(l)}</span></div>`).join('');
+  const show = rows.length > 1000 ? rows.filter((r) => r.i % Math.ceil(rows.length / 1000) === 0 || r.i === rows.length) : rows;
+  $('ccT').innerHTML = `<table class="cct"><thead><tr><th>${P[0]}</th><th>구간 수익</th><th>누적 손익</th><th>계좌 자산</th></tr></thead><tbody>`
+    + show.map((r) => `<tr><td>${r.i}${r.st ? ' ⛔' : ''}${r.w ? ' 💸' : ''}</td><td class="${r.g < 0 ? 'neg' : 'up'}">${sg(r.g)}</td><td class="${r.cum < 0 ? 'neg' : 'up'}">${sg(r.cum)}</td><td>${m(r.bal)}</td></tr>`).join('')
+    + `</tbody></table>` + (show.length < rows.length ? `<p class="muted">${rows.length}${P[0]} 중 ${show.length}줄만 (고르게)</p>` : '')
+    + `<p class="muted">⛔ 손절 · 💸 수익 인출 · 누적 손익 = 계좌 + 인출 - 납입원금${vol > 0 ? ' · 변동성 반영은 랜덤 - 🎲 로 다시' : ''}</p>`;
+  ccDraw();
+}
+function ccDraw() {
+  const c = $('ccC'), R = cc.res; if (!c || !R) return;
+  const W = c.clientWidth || 600, H = Math.round(Math.min(380, Math.max(240, W * 0.5))), dpr = window.devicePixelRatio || 1;
+  c.width = W * dpr; c.height = H * dpr; c.style.height = H + 'px';
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+  const cs = getComputedStyle(document.body), fg = cs.getPropertyValue('--muted') || '#999', grid = cs.getPropertyValue('--line') || '#333';
+  const xs = [0, ...R.rows.map((r) => r.i)], bal = [R.o.p, ...R.rows.map((r) => r.bal)], paid = [R.o.p, ...R.rows.map((r) => r.paid)];
+  const hi0 = Math.max(...bal, ...paid), lo0 = Math.min(...bal, ...paid), pad = (hi0 - lo0) * 0.06 || hi0 * 0.05 || 1;
+  const hi = hi0 + pad, lo = Math.max(0, lo0 - pad), n = xs[xs.length - 1] || 1;
+  const L = 78, Rt = 12, T = 34, B = 34, x = (i) => L + (W - L - Rt) * i / n, y = (v) => T + (H - T - B) * (1 - (v - lo) / ((hi - lo) || 1));
+  g.font = '15px sans-serif'; g.fillStyle = fg; g.strokeStyle = grid; g.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) { const v = lo + (hi - lo) * k / 4, yy = y(v);
+    g.beginPath(); g.moveTo(L, yy); g.lineTo(W - Rt, yy); g.stroke();
+    g.textAlign = 'right'; g.textBaseline = 'middle'; g.fillText('$' + (Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : v.toFixed(0)), L - 6, yy); }
+  g.textAlign = 'center'; g.textBaseline = 'top';
+  for (let k = 0; k <= 4; k++) { const i = Math.round(n * k / 4); g.textAlign = k === 4 ? 'right' : k === 0 ? 'left' : 'center'; g.fillText(i + R.U, x(i), H - B + 8); }
+  const line = (arr, col, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); arr.forEach((v, k) => (k ? g.lineTo(x(xs[k]), y(v)) : g.moveTo(x(xs[k]), y(v)))); g.stroke(); };
+  line(paid, '#9E9E9E', 2); line(bal, '#00C853', 2.5);
+  g.font = 'bold 14px sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top';
+  g.fillStyle = '#00C853'; g.fillText('━ 계좌 자산', L, 6); g.fillStyle = '#9E9E9E'; g.fillText('━ 납입원금', L + 110, 6);
+}
 async function btLoad() {
   const box = $('aBt');
   try {
@@ -5099,6 +5209,7 @@ async function loadAna() {
   if (!acc) return;
   aModeShow();
   if (aMode === 'bt') return btLoad();
+  if (aMode === 'cc') return ccShow();
   aSegs();
   const path = aPath(), want = path;
   const refresh = aRefresh; aRefresh = false;
