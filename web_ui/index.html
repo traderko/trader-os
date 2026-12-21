@@ -190,6 +190,9 @@
   .btx { margin: 0 0 12px; font-size: 16px; } .btx label { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 700; } .btx select { font-size: 16px; max-width: 100%; } .btx .rule { margin: 6px 0 0; font-size: 14px; }
   .cpopts { gap: 10px; flex-wrap: wrap; } .cpph { display: flex; align-items: center; gap: 6px; font-size: 16px; font-weight: 700; } .cpph input { width: 20px; height: 20px; }
   .cpaccs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 15px; } .cpaccs[hidden] { display: none; }
+  .dcp { margin-top: 10px; display: grid; gap: 8px; } .dcp[hidden] { display: none; } .dcph { font-size: 13px; }
+  .dcpr { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .dcpt { flex: 1 1 220px; font-size: 15px; line-height: 1.5; } .dcpt small { color: var(--muted); margin-right: 4px; } .dcpb { display: flex; gap: 6px; }
   .btpine { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; } .btpine .muted { font-size: 14px; line-height: 1.4; }
   #aBt h3 { font-size: 22px; margin: 4px 0 6px; } #aBt .rule { color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
   .btk { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 8px 0 12px; }
@@ -3710,6 +3713,10 @@ function renderDetail() {
       ${chartUrl(t) ? `<a class="btn small" style="margin-top:10px;display:inline-block;text-decoration:none" href="${esc(chartUrl(t))}" target="_blank" rel="noopener">진입·청산 차트 보기 ↗</a>` : ''}
     </section>
     <section class="panel">
+      <button class="btn small" data-cpopen="1">📋 다른 거래에서 근거 복사</button>
+      <div id="dCp" class="dcp" hidden></div>
+    </section>
+    <section class="panel">
       <div class="field" style="margin-top:0"><label>진입 타임프레임</label>
         <div class="picks" id="dTf">${Object.entries(TF).map(([k, v]) => `<button data-tf="${k}" class="${Number(k) === curTf ? 'on' : ''}">${v}</button>`).join('')}</div></div>
       ${TAG_TYPES.map(([type, label]) => `<div class="field"><label>${label} 태그</label><div class="picks">${tagRow(type)}</div></div>`).join('')}
@@ -3759,6 +3766,8 @@ $('dBody').addEventListener('click', async (e) => {
     catch (err) { toast('태그 추가 실패: ' + err.message, true); }
     return;
   }
+  if (b.dataset.cpopen) return dCpOpen();
+  if (b.dataset.cp) return dCpApply(b.dataset.cp, b.dataset.k);
   if (b.dataset.view) { $('viewerImg').src = b.dataset.view; $('viewer').hidden = false; return; }
   if (b.dataset.delnew != null) { const [f] = newFiles.splice(Number(b.dataset.delnew), 1); URL.revokeObjectURL(f.url); renderImgs(); return; }
   if (b.dataset.delimg) {
@@ -3770,6 +3779,35 @@ $('dBody').addEventListener('click', async (e) => {
 });
 $('viewer').onclick = () => { $('viewer').hidden = true; $('viewerImg').src = ''; };
 
+/* 📋 다른 거래에서 근거 복사 - 근거가 적힌 최근 거래 → [진입] [청산] [둘 다] 를 누르면 화면에 채움 (저장은 [저장]) · services/reason_copy.py */
+let dCpList = [];
+async function dCpOpen() {
+  const box = $('dCp');
+  if (!box.hidden) { box.hidden = true; return; }
+  box.hidden = false; box.innerHTML = '<div class="muted">불러오는 중…</div>';
+  try { dCpList = await api('/trade-notes/sources?limit=15&exclude=' + cur.id); }
+  catch (e) { box.innerHTML = `<div class="muted">⚠ ${esc(e.message)}</div>`; return; }
+  if (!dCpList.length) { box.innerHTML = '<div class="muted">근거가 적힌 다른 거래가 아직 없어요</div>'; return; }
+  const tl = (x, ty) => x.tags[ty].map((g) => g.name).join(', ');
+  box.innerHTML = '<div class="muted dcph">고른 종류의 태그는 그 거래 것으로 바뀌고, 글은 그 거래에 있으면 덮어써요 · [저장]을 눌러야 저장</div>' + dCpList.map((x) => {
+    const o = dt(x.open_time);
+    const ent = [tl(x, 'entry'), x.entry_reason].filter(Boolean).join(' · '), ex = [tl(x, 'exit'), tl(x, 'loss') && '🔻' + tl(x, 'loss'), x.exit_reason, x.loss_reason].filter(Boolean).join(' · ');
+    return `<div class="dcpr"><div class="dcpt"><b>${o ? dayKey(o).slice(5) + ' ' + hmOf(o) : ''} ${esc(x.symbol || '')} ${esc(x.position || '')}</b>`
+      + `<div><small>진입</small> ${esc(ent || '-')}</div><div><small>청산</small> ${esc(ex || '-')}</div></div>`
+      + `<div class="dcpb"><button class="btn small" data-cp="${x.id}" data-k="o"${ent ? '' : ' disabled'}>진입</button><button class="btn small" data-cp="${x.id}" data-k="c"${ex ? '' : ' disabled'}>청산</button><button class="btn small" data-cp="${x.id}" data-k="">둘 다</button></div></div>`;
+  }).join('');
+}
+function dCpApply(id, k) {
+  const x = dCpList.find((y) => String(y.id) === String(id)); if (!x) return;
+  const types = k === 'o' ? ['entry'] : k === 'c' ? ['exit', 'loss'] : ['entry', 'exit', 'loss'];
+  const typeOf = (tid) => ((allTags || []).find((g) => g.id === tid) || {}).type;
+  for (const tid of [...curTags]) if (types.includes(typeOf(tid))) curTags.delete(tid);
+  types.forEach((ty) => x.tags[ty].forEach((g) => curTags.add(g.id)));
+  const fields = { nEntry: ['entry', 'entry_reason'], nExit: ['exit', 'exit_reason'], nLoss: ['loss', 'loss_reason'] };
+  keepNotes(renderDetail);
+  Object.entries(fields).forEach(([el, [ty, f]]) => { if (types.includes(ty) && x[f] && $(el)) $(el).value = x[f]; });
+  toast(`${k === 'o' ? '진입' : k === 'c' ? '청산' : '진입 · 청산'} 근거를 채웠어요 - [저장]을 눌러야 저장돼요`);
+}
 // 다시 그릴 때 입력 중이던 메모가 지워지지 않게
 function keepNotes(fn) {
   const v = ['nEntry', 'nExit', 'nLoss', 'nMemo'].map((id) => $(id) ? $(id).value : '');

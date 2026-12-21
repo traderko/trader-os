@@ -5,6 +5,7 @@
 #   진입 알림  [🏷 진입 근거]  → 진입 태그 목록 (누를 때마다 켜기·끄기, 바로 저장)
 #   청산 알림  [🏷 청산 근거]  → 청산 태그 + 손실 태그(🔻)
 #   [➕ 새 근거] 채팅으로 이름을 보내면 태그를 만들고 바로 선택 · [✏️ 메모] 근거 글(진입/청산 근거 칸) · [✅ 완료]
+#   [📋 다른 거래의 근거 복사] 근거가 적힌 최근 거래를 골라 그 근거(태그 + 메모)를 그대로 (services/reason_copy.py)
 #   [⚙️ 관리] 근거 이름 바꾸기 · 지우기 (붙은 거래 수를 보여 주고, 다른 근거로 옮기고 지울 수도 있음)
 # 여러 건이 한 알림으로 묶였으면 그 거래들에 같이 저장.
 #
@@ -15,12 +16,14 @@
 #   remind_loop() (관리 화면 텔레그램 탭 '근거 알림', 기본 꺼짐)
 
 import html
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select
 
 KIND = {"o": ("진입", ["entry"], "entry_reason"), "c": ("청산", ["exit", "loss"], "exit_reason")}
 TYPE_KR = {"entry": "진입", "exit": "청산", "loss": "손실"}
 MAX_DATA = 64
+KST = ZoneInfo("Asia/Seoul")
 
 
 def _encode(ids: list[int]) -> str:
@@ -156,6 +159,7 @@ async def _screen(db, kind: str, ids: list[int], tok: str) -> tuple[str, dict]:
                {"text": "✏️ 메모", "callback_data": f"tg:{kind}:{tok}:memo"},
                {"text": "⚙️ 관리", "callback_data": f"tg:{kind}:{tok}:m"},
                {"text": "✅ 완료", "callback_data": f"tg:{kind}:{tok}:done"}])
+    kb.append([{"text": f"📋 다른 거래의 {label} 근거 복사", "callback_data": f"tg:{kind}:{tok}:cp"}])
     if any(g.type.value == "loss" for g in tags):
         lines.append("🔻 = 손실 근거")
     return "\n".join(lines), {"inline_keyboard": kb}
@@ -272,6 +276,36 @@ async def button_pressed(live, client, token, chat_id: str, data: str, message_i
             await db.commit()
         await _show(live, client, token, chat_id, kind, ids, tok, message_id)
         return msg
+    if act == "cp":                            # 📋 다른 거래에서 복사 - 근거가 적힌 최근 거래 고르기 (services/reason_copy.py)
+        from services import reason_copy
+        async with AsyncSessionLocal() as db:
+            mids, _ = await _members(db, kind, ids)
+            src = await reason_copy.sources(db, kind, mids, 8)
+        back = {"text": "◀ 돌아가기", "callback_data": f"tg:{kind}:{tok}:back"}
+        if not src:
+            await _edit_or_send(live, client, token, chat_id, message_id, f"📋 {label} 근거가 적힌 다른 거래가 아직 없습니다.", {"inline_keyboard": [[back]]})
+            return ""
+        from datetime import datetime
+        lines, kb = [f"📋 <b>어느 거래의 {label} 근거를 복사할까요?</b>", "지금 고른 근거는 그 거래 것으로 바뀌고, 메모는 그 거래에 메모가 있으면 덮어씁니다.\n"], []
+        for i, x in enumerate(src, 1):
+            t = datetime.fromisoformat(x["open_time"]) if x["open_time"] else None
+            when = t.astimezone(KST).strftime("%m/%d %H:%M") if t else ""
+            names = [g["name"] for ty in types for g in x["tags"][ty]]
+            memo = " · ".join(x[f] for f in ([field] + (["loss_reason"] if kind == "c" else [])) if x[f])
+            lines.append(f"{i}. {when} {html.escape(x['symbol'] or '')} {x['position'] or ''} - "
+                         + html.escape(", ".join(names) or "(태그 없음)") + (f"\n   메모: {html.escape(memo[:80])}" if memo else ""))
+            kb.append([{"text": f"{i}. {when} {x['symbol'] or ''} {x['position'] or ''} · {', '.join(names) or '메모만'}"[:60],
+                        "callback_data": f"tg:{kind}:{tok}:cp.{x['id']}"}])
+        kb.append([back])
+        await _edit_or_send(live, client, token, chat_id, message_id, "\n".join(lines), {"inline_keyboard": kb})
+        return ""
+    if act.startswith("cp."):
+        from services import reason_copy
+        async with AsyncSessionLocal() as db:
+            mids, _ = await _members(db, kind, ids)
+            r = await reason_copy.copy(db, kind, int(act[3:]), mids)
+        await _show(live, client, token, chat_id, kind, ids, tok, message_id)
+        return (f"📋 복사했어요: {', '.join(r['tags']) or '태그 없음'}" + (" + 메모" if r["texts"] else ""))[:190]
     if act == "back":                          # 관리 → 고르기 화면 (같은 메시지)
         await _show(live, client, token, chat_id, kind, ids, tok, message_id)
         return ""
