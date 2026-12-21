@@ -10,7 +10,7 @@
 #   🧈 XAUUSD+  BUY 0.40 @4,466.27  +383.80
 #      SL시 -200.20 (3/3) · TP시 +245.00 (1/3)
 #   전체 SL·TP시 (종목·방향이 2개 이상일 때)
-#      SL 모두 닿으면 -350.00 (-3.4%) → 잔고 9,650.00
+#      SL 모두 닿으면 -350.00 (-3.4%) → 잔고 9,650.00   (종목 줄 SL · TP 에도 → 잔고)
 #
 # 같이 하는 일 (봇에게 온 메시지를 2초마다 확인 - getUpdates, 서버가 밖으로만 요청하므로 공유기·Tailscale 설정 불필요):
 #   - [🔄 새로고침] 버튼 → 바로 갱신
@@ -295,7 +295,8 @@ def _positions_block(positions: list[dict], show: dict | None = None, bal: float
                     if cur:
                         pts += f" · 지금 {(lv - cur) * sg:+,.{nd}f}pt"
                     cnt = f" ({len(w)}/{len(side)})" if len(w) != len(side) else ""
-                    out.append(f"   {side_label + ' ' if both else ''}{name} {'' if same else '평균 '}{_f(lv)} ({pts}) → {_s(total)}{_pct(total, bal)}{cnt}")
+                    after = f" → 잔고 {_f(bal + total)}" if bal > 0 else ""     # 닿으면 예상 잔고 (다른 포지션은 그대로라고 보고)
+                    out.append(f"   {side_label + ' ' if both else ''}{name} {'' if same else '평균 '}{_f(lv)} ({pts}) → {_s(total)}{_pct(total, bal)}{after}{cnt}")
     return out
 
 
