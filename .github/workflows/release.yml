@@ -12,7 +12,30 @@ permissions:
   contents: write
 
 jobs:
+  # 🦀 서버용 Rust 모듈 (rust/native → native/traderos_rs.pyd, Windows) - 실패해도 릴리스는 그대로 (서버는 Python 으로 계산)
+  native:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build traderos_rs
+        shell: bash
+        run: |
+          cargo build --release --manifest-path rust/native/Cargo.toml
+          mkdir -p out
+          cp rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: out/traderos_rs.pyd
+
   release:
+    needs: native
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +68,13 @@ jobs:
           cp rust/compound/target/wasm32-unknown-unknown/release/compound.wasm stage/TraderOS/web_ui/compound.wasm
           ls -l stage/TraderOS/web_ui/compound.wasm
 
+      - name: Get Rust server module
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: native
+          path: stage/TraderOS/native
+
       - name: Make zip
         run: |
           ZIP="TraderOS-${GITHUB_REF_NAME}.zip"
@@ -53,6 +83,7 @@ jobs:
           printf '{"version": "%s", "repo": "%s"}\n' "${GITHUB_REF_NAME#v}" "${GITHUB_REPOSITORY}" > stage/TraderOS/release.json
           (cd stage && zip -q "../$ZIP" TraderOS/release.json)
           if [ -f stage/TraderOS/web_ui/compound.wasm ]; then (cd stage && zip -q "../$ZIP" TraderOS/web_ui/compound.wasm); fi
+          if [ -f stage/TraderOS/native/traderos_rs.pyd ]; then (cd stage && zip -q "../$ZIP" TraderOS/native/traderos_rs.pyd); fi
           unzip -l "$ZIP" | tail -3
 
       - name: Publish release

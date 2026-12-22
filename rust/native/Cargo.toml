@@ -1,0 +1,20 @@
+# 🦀 서버(FastAPI)에서 import 해 쓰는 Rust 계산 모듈 - traderos_rs
+# 빌드: GitHub Actions 릴리스 때 Windows 에서 (.github/workflows/release.yml) → native/traderos_rs.pyd
+#   cargo build --release  (Windows: target/release/traderos_rs.dll 을 traderos_rs.pyd 로)
+# abi3 = Python 3.8 이상이면 버전 상관없이 같은 파일로 됨
+# 불러오는 곳: services/native.py (못 불러오거나 결과가 Python 과 다르면 Python 계산으로)
+[package]
+name = "traderos_rs"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "traderos_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.23.5", features = ["extension-module", "abi3-py38", "generate-import-lib"] }
+
+[profile.release]
+opt-level = 3
+lto = true

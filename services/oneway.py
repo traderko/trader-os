@@ -120,6 +120,24 @@ def _save() -> None:
 
 # ── 다리 계산 ──
 def legs(candles: list[dict], th: float) -> dict:
+    """지금 살아 있는 상승·하락 다리 - 🦀 Rust(traderos_rs.legs)가 있으면 Rust 로, 없으면 Python (_legs_py, 같은 계산)"""
+    from services import native
+    m = native.rs()
+    if m is not None and native.checked("oneway.legs", _legs_py, m.legs, _LEGS_SAMPLES):
+        return m.legs(candles, th)
+    return _legs_py(candles, th)
+
+
+# Rust · Python 결과 맞춰 보기용 (꺾임 · 새 다리 · 같은 봉 안 되돌림이 다 들어가게)
+_LEGS_SAMPLES = [
+    ([{"h": h, "l": l, "t": t} for h, l, t in [(101.0, 100.0, 0), (105.0, 102.0, 120), (110.0, 107.0, 240), (109.0, 108.0, 360)]], 3.0),
+    ([{"h": h, "l": l, "t": t} for h, l, t in [(101.0, 100.0, 0), (110.0, 104.0, 120), (106.0, 105.0, 240), (103.0, 99.0, 360)]], 3.0),
+    ([{"h": 4000.0 + (i * 7) % 13, "l": 3990.0 + (i * 5) % 11, "t": i * 120} for i in range(300)], 6.5),
+    ([], 3.0),
+]
+
+
+def _legs_py(candles: list[dict], th: float) -> dict:
     """2분봉(시간순) → 지금 살아 있는 상승·하락 다리.
     th: 되돌림 허용 (가격). 다리 끝에서 th 넘게 되돌리면 그 자리에서 새 다리 시작.
     반환 {"up": {...}, "down": {...}} - start(시작가) · end(끝 가격) · len · pull(지금까지 되돌림) · t0 · t1"""
@@ -839,6 +857,9 @@ async def status_text() -> str:
         if done:
             L.append("   <i>오늘 지난 장</i>")
             L += ["   " + x for x in done.splitlines()]
+    from services import native                         # 다리 계산을 무엇으로 하는지 (🦀 Rust 모듈 · services/native.py)
+    used = (native.STATUS.get("uses") or {}).get("oneway.legs")
+    L += ["", f"<i>다리 계산: {'🦀 Rust (traderos_rs ' + str(native.STATUS.get('version')) + ')' if used == 'Rust' else (used or 'Python')}</i>"]
     L += ["", "<i>위 버튼: 시간봉별 알림 켜기/끄기\n지난 날: /원웨이 11/5 (또는 어제 · /원웨이 11/5 gold)\n바꾸기: /원웨이 1h 단계 3 4 · /원웨이 1h 원웨이 3 · /원웨이 5m 되돌림 2 · /원웨이 종목 gold nasdaq</i>"]
     return _tg_cut("\n".join(L))
 
