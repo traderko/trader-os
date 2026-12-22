@@ -2077,12 +2077,12 @@ async function loadPositions() {
   if (!acc || viewOnly()) return;
   const want = `${acc.account_number}|${symKey}`;
   try {
-    const list = await api(`/accounts/${encodeURIComponent(acc.account_number)}/positions?symbol=${encodeURIComponent(ticker())}`);
+    const list = await rsApi(`/accounts/${encodeURIComponent(acc.account_number)}/positions?symbol=${encodeURIComponent(ticker())}`);   /* 🦀 Rust 서버가 워커에게 물음 (안 되면 Python) */
     if (want !== `${acc.account_number}|${symKey}`) return;   // 그 사이 계좌·종목을 바꿨으면 버림
     positions = list.map((p) => ({ ...p, sl: p.sl || null, tp: p.tp || null }));
     for (const t of [...selected]) if (!positions.some((p) => p.ticket === t)) selected.delete(t);
     const names = [...new Set(positions.map((p) => p.symbol))].join(', ');
-    $('updated').textContent = `${names || tickerLabel()} · ${new Date().toTimeString().slice(0, 8)} 갱신`;
+    $('updated').textContent = `${names || tickerLabel()} · ${new Date().toTimeString().slice(0, 8)} 갱신${RS_SRC['/accounts/' + acc.account_number + '/positions'] === 'rust' ? ' · 🦀' : ''}`;
   } catch (e) {
     if (want !== `${acc.account_number}|${symKey}`) return;
     positions = [];
@@ -3512,9 +3512,20 @@ function chartUrl(t) {
 
 /* 🦀 읽기 API 는 Rust 서버(/rs/…)에서 먼저 받고, 안 되면 원래 Python 주소로 - RS_SRC[주소] = 'rust' | 'python' (services/rust_server.py) */
 const RS_SRC = {};
+let RS_OFF_UNTIL = 0;                              /* Rust 서버가 꺼져 있으면 1분 동안은 바로 Python 으로 (자주 부르는 포지션 때문에) */
 async function rsApi(path) {
-  try { const d = await api('/rs' + path); RS_SRC[path] = 'rust'; return d; }
-  catch (e) { RS_SRC[path] = 'python'; return api(path); }
+  const key = path.split('?')[0];
+  if (Date.now() >= RS_OFF_UNTIL) {
+    try { const d = await api('/rs' + path); RS_SRC[key] = 'rust'; return d; }
+    catch (e) {
+      /* Rust 서버까지는 갔는데 워커 · 계좌 문제로 난 오류(503 워커 · 404)는 Python 도 똑같으니 그대로 */
+      const m = String(e.message || '');
+      if (!/Rust 서버가 꺼져|^Not Found$|^HTTP 404$/.test(m)) { RS_SRC[key] = 'rust'; throw e; }   /* 꺼짐 · 그 주소가 아직 없음 → Python 으로 */
+      RS_OFF_UNTIL = Date.now() + 60000;
+    }
+  }
+  RS_SRC[key] = 'python';
+  return api(path);
 }
 async function loadTags() { allTags = await rsApi('/trade-tags'); }
 
