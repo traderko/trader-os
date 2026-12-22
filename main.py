@@ -584,7 +584,8 @@ async def _time_slow_api(request, call_next):
                         keep = fh.read()
                     with open(path, "wb") as fh:
                         fh.write(keep)
-                q = request.url.query
+                import re as _re                                    # 비밀값(token · key · secret …)은 가림
+                q = _re.sub(r"(?i)((?:token|key|secret|password|pw|sig)[^=&]*=)[^&]*", r"\1***", request.url.query)
                 with open(path, "a", encoding="utf-8") as fh:
                     fh.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{ms:.0f}\t{request.method}\t{request.url.path}"
                              f"{'?' + q[:120] if q else ''}\t{status}\n")

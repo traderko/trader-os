@@ -21,6 +21,7 @@
 #   제목 "입금 1원" · 내용 "보낸사람 → 입출금통장(0930)"   ← 입금 더하기 (출금은 빼기)
 #   알림에 '잔액' 이 안 찍혀서 더하기·빼기만 함 → 오차가 쌓이면 관리 화면 / 텔레그램 /잔고 은행 카카오뱅크 금액 으로 다시 맞춤
 #   acct=0930 을 붙이면 내용에 (0930) 이 있는 알림만 셈 (계좌가 여러 개일 때)
+import asyncio
 import hmac
 import re
 import time
@@ -124,4 +125,18 @@ async def tv_webhook(request: Request, token: str = ""):
     if not secret or not hmac.compare_digest(token.encode(), secret.encode()):
         raise HTTPException(403, "token 이 맞지 않습니다")
     raw = (await request.body()).decode("utf-8", "replace")[:4000]
-    return await zones.tv_hook(raw)
+    # 바로 "받았어요" 하고 차트 그리기 · 텔레그램 · 포지션 확인은 뒤에서 - 트뷰는 웹훅 답을 몇 초 넘게 안 기다림 (늦으면 실패 · 다시 보냄)
+    t = asyncio.create_task(_tv_bg(zones, raw))
+    _TV_TASKS.add(t)
+    t.add_done_callback(_TV_TASKS.discard)
+    return {"ok": True, "queued": True}
+
+
+_TV_TASKS: set = set()
+
+
+async def _tv_bg(zones, raw: str) -> None:
+    try:
+        await zones.tv_hook(raw)
+    except Exception as e:
+        print(f"[hook/tv] 처리 실패: {e}")
