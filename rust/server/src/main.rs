@@ -4,6 +4,10 @@
 //!   GET /rs/health          {"ok", "name", "version", "uptime_s", "pid"} - 살아 있나
 //!   GET /rs/backtest        [{"key", "title", "n"}] - data/backtest/*.json 목록 (api/backtest_router.py 와 같음)
 //!   GET /rs/backtest/{key}  그 파일 그대로
+//!   GET /rs/trade-tags      근거 태그 목록 [{"id", "name", "type", "created_at"}] (api/trade_tag.py 와 같음) - DB 읽기
+//!   GET /rs/trade-tags/usage  근거마다 붙은 거래 수 {"근거 id": 건수}
+//!
+//! DB (data/traderos.db) 는 읽기 전용으로만 엶 - 쓰기는 아직 Python 이 함 (WAL 이라 읽기와 쓰기가 서로 안 막음)
 //!
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
@@ -72,6 +76,79 @@ async fn backtest_list(State(s): State<Shared>) -> Response {
     Json(Value::Array(out)).into_response()
 }
 
+// ── DB 읽기 (2단계) ──
+
+/// 읽기 전용으로 DB 를 열어 f 를 돌림 (따로 스레드에서 - 서버가 안 멈추게)
+async fn with_db<T: Send + 'static>(s: &Shared, f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static) -> Result<T, Response> {
+    let path = s.data.join("traderos.db");
+    let r = tokio::task::spawn_blocking(move || {
+        let c = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        c.busy_timeout(std::time::Duration::from_secs(3))?;
+        f(&c)
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB 읽기 실패: {e}"))),
+        Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB 읽기 실패")),
+    }
+}
+
+/// SQLite 에 UTC 로 저장된 시각 "2026-10-22 04:12:04.368494" → Python isoformat 과 같은 "2026-10-22T04:12:04.368494+00:00"
+/// (db/types.py TZDateTime - 마이크로초가 0 이면 소수점 없이)
+fn iso_utc(v: Option<String>) -> Value {
+    match v {
+        None => Value::Null,
+        Some(t) => {
+            let mut t = t.replace(' ', "T");
+            if let Some(dot) = t.find('.') {
+                if t[dot + 1..].chars().all(|c| c == '0') {
+                    t.truncate(dot);
+                }
+            }
+            Value::String(format!("{t}+00:00"))
+        }
+    }
+}
+
+async fn trade_tags(State(s): State<Shared>) -> Response {
+    let r = with_db(&s, |c| {
+        let mut st = c.prepare("SELECT id, name, type, created_at FROM trade_tags")?;
+        let rows = st.query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "name": r.get::<_, Option<String>>(1)?,
+                "type": r.get::<_, String>(2)?,
+                "created_at": iso_utc(r.get::<_, Option<String>>(3)?),
+            }))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<Value>>>()
+    })
+    .await;
+    match r {
+        Ok(v) => Json(Value::Array(v)).into_response(),
+        Err(e) => e,
+    }
+}
+
+async fn trade_tags_usage(State(s): State<Shared>) -> Response {
+    let r = with_db(&s, |c| {
+        let mut st = c.prepare("SELECT tag_id, COUNT(DISTINCT trade_id) FROM trade_tag_map GROUP BY tag_id")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut m = serde_json::Map::new();
+        for x in rows {
+            let (k, n) = x?;
+            m.insert(k.to_string(), json!(n));
+        }
+        Ok(Value::Object(m))
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e,
+    }
+}
+
 async fn backtest_one(State(s): State<Shared>, Path(key): Path<String>) -> Response {
     if !valid_key(&key) {
         return err(StatusCode::BAD_REQUEST, "이름이 잘못됐어요");
@@ -87,6 +164,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/health", get(health))
         .route("/rs/backtest", get(backtest_list))
         .route("/rs/backtest/{key}", get(backtest_one))
+        .route("/rs/trade-tags", get(trade_tags))
+        .route("/rs/trade-tags/usage", get(trade_tags_usage))
         .with_state(state)
 }
 
@@ -115,6 +194,14 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iso() {
+        assert_eq!(iso_utc(Some("2026-10-22 04:12:04.368494".into())), json!("2026-10-22T04:12:04.368494+00:00"));
+        assert_eq!(iso_utc(Some("2026-10-22 04:12:04.000000".into())), json!("2026-10-22T04:12:04+00:00"));
+        assert_eq!(iso_utc(Some("2026-10-22 04:12:04".into())), json!("2026-10-22T04:12:04+00:00"));
+        assert_eq!(iso_utc(None), Value::Null);
+    }
 
     #[test]
     fn keys() {

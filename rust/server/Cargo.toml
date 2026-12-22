@@ -1,5 +1,6 @@
 # 🦀 TraderOS Rust 서버 (axum) - Python 서버(FastAPI)가 같이 켜고 끄는 작은 서버 · 127.0.0.1:8200
-#   지금 맡은 것: /rs/health · /rs/backtest · /rs/backtest/{key}  (웹 → FastAPI /rs/… → 여기)
+#   지금 맡은 것: /rs/health · /rs/backtest · /rs/backtest/{key} · /rs/trade-tags · /rs/trade-tags/usage  (웹 → FastAPI /rs/… → 여기)
+#   DB: data/traderos.db 를 읽기 전용으로 (rusqlite, SQLite 를 같이 넣어 빌드 - 쓰기는 아직 Python 만)
 #   빌드: GitHub Actions 릴리스 때 Windows 에서 → native/traderos_server.exe
 #   실행: traderos_server.exe --port 8200 --data <서버 data 폴더>
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
@@ -12,6 +13,7 @@ edition = "2021"
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal"] }
 serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 [profile.release]
 opt-level = 3

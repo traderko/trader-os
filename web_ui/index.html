@@ -3510,7 +3510,13 @@ function chartUrl(t) {
   return location.origin + '/trading/?' + q;
 }
 
-async function loadTags() { allTags = await api('/trade-tags'); }
+/* 🦀 읽기 API 는 Rust 서버(/rs/…)에서 먼저 받고, 안 되면 원래 Python 주소로 - RS_SRC[주소] = 'rust' | 'python' (services/rust_server.py) */
+const RS_SRC = {};
+async function rsApi(path) {
+  try { const d = await api('/rs' + path); RS_SRC[path] = 'rust'; return d; }
+  catch (e) { RS_SRC[path] = 'python'; return api(path); }
+}
+async function loadTags() { allTags = await rsApi('/trade-tags'); }
 
 // ── 근거 태그 관리 (거래내역 탭 [🏷 근거]) - 텔레그램 체결 알림의 근거 버튼과 같은 목록 ──
 let tagEditId = null;          // 이름 바꾸는 중인 근거
@@ -3539,11 +3545,11 @@ function renderTagMgr() {
         : `<span class="chip ${type}"><span class="nm" data-ren="${g.id}" title="눌러서 이름 바꾸기">${esc(g.name)}</span>${tagUsage[g.id] ? `<small class="cnt" title="이 근거가 붙은 거래 수">${tagUsage[g.id]}</small>` : ''}<button data-ren="${g.id}" title="이름 바꾸기">✎</button><button data-deltag="${g.id}" title="지우기">✕</button></span>`).join('') || '<span class="muted" style="font-size:12.5px">없음</span>'}</div>${delBox}
       <div class="tgadd"><input data-addin="${type}" placeholder="${label} 근거 이름 (예: ${type === 'entry' ? '시가박스 상단 돌파' : type === 'exit' ? '목표가 도달' : '손절 지연'})" maxlength="40" autocomplete="off">
         <button class="btn small" data-addtag="${type}">추가</button></div></div>`;
-  }).join('');
+  }).join('') + `<p class="muted btsrc">${RS_SRC['/trade-tags'] === 'rust' ? '🦀 Rust 서버가 DB에서 읽음' : 'Python 서버가 DB에서 읽음'}</p>`;
 }
 $('tTags').onclick = async () => {
   tagEditId = null; tagDelId = null; $('tagModal').hidden = false; $('tagMgr').innerHTML = '<div class="empty">불러오는 중…</div>';
-  try { const [, u] = await Promise.all([loadTags(), api('/trade-tags/usage').catch(() => ({}))]); tagUsage = Object.fromEntries(Object.entries(u).map(([k, v]) => [Number(k), v])); renderTagMgr(); } catch (e) { $('tagMgr').innerHTML = `<div class="gerr">${esc(e.message)}</div>`; }
+  try { const [, u] = await Promise.all([loadTags(), rsApi('/trade-tags/usage').catch(() => ({}))]); tagUsage = Object.fromEntries(Object.entries(u).map(([k, v]) => [Number(k), v])); renderTagMgr(); } catch (e) { $('tagMgr').innerHTML = `<div class="gerr">${esc(e.message)}</div>`; }
 };
 async function addTag(type) {
   const inp = document.querySelector(`[data-addin="${type}"]`), name = inp.value.trim();
