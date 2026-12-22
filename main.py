@@ -562,6 +562,36 @@ async def _time_trade_reports(request, call_next):
         note_request(t0, _t.time(), status)
 
 
+@app.middleware("http")
+async def _time_slow_api(request, call_next):
+    """느린 요청 기록 - 0.3초 넘게 걸린 API 를 logs/slow_api.log 에 (시각 · 걸린 시간 · 방법 · 경로 · 상태)
+    어디가 느린지 재서 Rust · numpy 로 바꿀 곳을 고르려고 (2MB 넘으면 앞을 버림)"""
+    import time as _t
+    t0 = _t.perf_counter()
+    status = 500
+    try:
+        resp = await call_next(request)
+        status = resp.status_code
+        return resp
+    finally:
+        ms = (_t.perf_counter() - t0) * 1000
+        if ms >= 300:
+            try:
+                path = os.path.join(LOG_DIR, "slow_api.log")
+                if os.path.exists(path) and os.path.getsize(path) > 2_000_000:
+                    with open(path, "rb") as fh:
+                        fh.seek(-1_000_000, 2)
+                        keep = fh.read()
+                    with open(path, "wb") as fh:
+                        fh.write(keep)
+                q = request.url.query
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{ms:.0f}\t{request.method}\t{request.url.path}"
+                             f"{'?' + q[:120] if q else ''}\t{status}\n")
+            except Exception:
+                pass
+
+
 _loop_beat = {"t": 0.0, "tid": None}
 
 
