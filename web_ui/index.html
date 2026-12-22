@@ -196,6 +196,7 @@
   .cc h3 { margin: 0 0 10px; font-size: 20px; } .ccf { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 16px; }
   .ccf label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .ccf [hidden], .cc [hidden] { display: none !important; }
   .ccf input { width: 110px; font-size: 16px; } .ccf select { font-size: 16px; } .ccpre { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+  .cceng { font-size: 13px; margin: -6px 0 6px; text-align: right; }
   .cc .btk { margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); } .cc .btk b { word-break: normal; font-size: 22px; } .ccc { width: 100%; display: block; margin: 8px 0 12px; }
   .cct { width: 100%; border-collapse: collapse; font-size: 15px; } .cct th, .cct td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
   .cct th:first-child, .cct td:first-child { text-align: left; } .cct .neg { color: var(--down); } .cct .up { color: var(--up); }
@@ -4883,7 +4884,21 @@ $('aMode').onclick = (e) => { const b = e.target.closest('button[data-m]'); if (
 const CC_PER = { d: ['일', '일째', 252, [20, 60, 126, 252, 504]], m: ['월', '개월', 12, [6, 12, 24, 36, 60]], y: ['년', '년', 10, [5, 10, 20, 30]] };
 function ccOpt() { let o = {}; try { o = JSON.parse(lsGet('traderos:cc', '{}')) || {}; } catch { o = {}; }
   return Object.assign({ per: 'd', p: 1000, dep: 0, r: 2, mode: 'fix', vol: 1.2, stop: 10, wd: 0, wdp: 50, n: 252 }, o); }
-function ccShow() {
+/* 계산은 Rust → 웹어셈블리 (rust/compound · 릴리스 때 web_ui/compound.wasm 으로 빌드) - 못 불러오면 아래 JS 로 */
+let ccWasm = null, ccWasmP = null;
+function ccWasmLoad() {
+  if (!ccWasmP) ccWasmP = (async () => {
+    try {
+      const r = await fetch('compound.wasm', { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status);
+      const { instance } = await WebAssembly.instantiate(await r.arrayBuffer(), {});
+      if (typeof instance.exports.simulate === 'function') ccWasm = instance.exports;
+    } catch (e) { ccWasm = null; }
+    return ccWasm;
+  })();
+  return ccWasmP;
+}
+async function ccShow() {
+  await ccWasmLoad();
   const box = $('aCc');
   if (!box.dataset.ok) {
     box.dataset.ok = '1';
@@ -4902,7 +4917,7 @@ function ccShow() {
       </div>
       <div class="ccpre" id="ccPre"></div>
       <button class="btn" id="ccGo">🎲 다시 시뮬레이션</button>
-      <div class="btk" id="ccK"></div>
+      <div class="btk" id="ccK"></div><div class="muted cceng" id="ccEng"></div>
       <canvas id="ccC" class="ccc"></canvas>
       <div id="ccT"></div></section>`;
     const o = ccOpt();
@@ -4932,7 +4947,14 @@ function ccRun() {
   const gauss = () => { let u = 0, w = 0; while (!u) u = Math.random(); while (!w) w = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * w); };
   let bal = o.p, paid = o.p, ws = 0, stops = 0, pk = bal, mdd = 0;
   const rows = [], vol = o.mode === 'vol' ? o.vol / 100 : 0, wd = o.wd === '1' ? o.wdp / 100 : 0;
-  for (let i = 1; i <= o.n; i++) {
+  const t0 = performance.now();
+  if (ccWasm) {                                   /* 🦀 Rust */
+    const k = ccWasm.simulate(o.p, o.dep, o.r, vol * 100, o.stop, wd * 100, o.n, Math.floor(Math.random() * 4294967295) >>> 0);
+    const v = new Float64Array(ccWasm.memory.buffer, ccWasm.out_ptr(), 5 + k * 7);
+    [bal, paid, ws, stops, mdd] = [v[0], v[1], v[2], v[3], v[4]];
+    for (let j = 5; j < 5 + k * 7; j += 7) rows.push({ i: v[j], g: v[j + 1], cum: v[j + 2], bal: v[j + 3], st: v[j + 4] === 1, w: v[j + 5], paid: v[j + 6] });
+  }
+  else for (let i = 1; i <= o.n; i++) {
     let r = vol > 0 ? o.r / 100 + vol * gauss() : o.r / 100, st = false;
     if (vol > 0 && o.stop > 0 && r < -o.stop / 100) { r = -o.stop / 100; st = true; stops++; }
     const g = bal * r; bal += g;
@@ -4944,6 +4966,7 @@ function ccRun() {
     if (bal <= 0) break;
   }
   cc.res = { o, P, U, rows, bal, paid, ws, stops, mdd };
+  $('ccEng').textContent = (ccWasm ? '🦀 Rust (웹어셈블리)' : 'JS') + `로 계산 · ${(performance.now() - t0).toFixed(2)}ms`;
   const m = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
   const sg = (x) => (x >= 0 ? '+' : '') + m(x);
   const pnl = bal + ws - paid;

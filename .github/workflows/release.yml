@@ -34,6 +34,17 @@ jobs:
           } > notes.md
           cat notes.md
 
+      # 🦀 Rust → 웹어셈블리: 웹 💹 복리 계산기 계산 (rust/compound → web_ui/compound.wasm)
+      # 실패해도 릴리스는 그대로 (웹은 wasm 이 없으면 JS 로 계산)
+      - name: Build Rust wasm
+        continue-on-error: true
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --target wasm32-unknown-unknown --manifest-path rust/compound/Cargo.toml
+          mkdir -p stage/TraderOS/web_ui
+          cp rust/compound/target/wasm32-unknown-unknown/release/compound.wasm stage/TraderOS/web_ui/compound.wasm
+          ls -l stage/TraderOS/web_ui/compound.wasm
+
       - name: Make zip
         run: |
           ZIP="TraderOS-${GITHUB_REF_NAME}.zip"
@@ -41,6 +52,7 @@ jobs:
           mkdir -p stage/TraderOS
           printf '{"version": "%s", "repo": "%s"}\n' "${GITHUB_REF_NAME#v}" "${GITHUB_REPOSITORY}" > stage/TraderOS/release.json
           (cd stage && zip -q "../$ZIP" TraderOS/release.json)
+          if [ -f stage/TraderOS/web_ui/compound.wasm ]; then (cd stage && zip -q "../$ZIP" TraderOS/web_ui/compound.wasm); fi
           unzip -l "$ZIP" | tail -3
 
       - name: Publish release

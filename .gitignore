@@ -22,3 +22,6 @@ publish.msg
 # ship_watch.bat trigger file (Claude drops it, the watcher deletes it)
 ship.now
 public.now
+# Rust 빌드 결과 (릴리스 때 GitHub Actions 가 web_ui/compound.wasm 으로 만듦)
+rust/*/target/
+web_ui/compound.wasm

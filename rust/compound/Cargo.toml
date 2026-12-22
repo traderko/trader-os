@@ -1,0 +1,16 @@
+# 💹 복리 계산기 계산 (웹 분석 탭 - 웹어셈블리로 브라우저에서 돔)
+# 빌드: GitHub Actions 릴리스 때 (.github/workflows/release.yml) → web_ui/compound.wasm
+#   cargo build --release --target wasm32-unknown-unknown
+# 의존성 없음 - wasm-bindgen 없이 숫자만 주고받음 (결과는 f64 배열을 JS 가 메모리에서 읽음)
+[package]
+name = "compound"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
