@@ -22,7 +22,7 @@ TraderOS 를 처음 쓰는 분을 위한 설명서입니다. 기능마다 **무�
 | 보기 | [웹 화면 둘러보기](web.md) · [실시간 현황](live.md) · [⚡ 실시간 차트 · 차트 주문](chart.md) · [알림 중요도](alerts.md) · [거래 분석 탭](analysis.md) · [🧭 아침 시나리오](scenario.md) · [매매일지 자동 차트](journal.md) · [📈 체결 차트](trade-chart.md) · [손절 원인 자동 분석](loss-cause.md) · [📘 나의 노트](notes.md) · [근거 태그 · 근거별 성과](reasons.md) · [원화 표시](krw.md) |
 | 시장 · 주문 | [KTR · 장 시작 브리핑](ktr.md) · [구간매매](grid.md) · [돌파캔들(BOB) 알림](bob.md) · [매물대](zones.md) |
 | 돈 | [💹 복리 계산기](compound.md) · [출금 알림](withdraw.md) · [출금 지갑 잔고](wallet.md) · [🤝 기부 기록](donation.md) |
-| 서버 | [💾 매일 자동 백업](backup.md) |
+| 서버 | [💾 매일 자동 백업](backup.md) · [🦀 Rust 로 조금씩 옮기기](rust.md) |
 | 생활 | [아침 날씨 · 컨디션 체크](weather.md) |
 | 전체 | [텔레그램 명령 전체 목록](commands.md) (자동으로 만들어짐) |
 

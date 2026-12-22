@@ -196,6 +196,7 @@
   .cc h3 { margin: 0 0 10px; font-size: 20px; } .ccf { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 16px; }
   .ccf label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .ccf [hidden], .cc [hidden] { display: none !important; }
   .ccf input { width: 110px; font-size: 16px; } .ccf select { font-size: 16px; } .ccpre { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+  .btsrc { font-size: 13px; text-align: right; margin: -4px 0 8px; }
   .cceng { font-size: 13px; margin: -6px 0 6px; text-align: right; }
   .cc .btk { margin: 12px 0; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); } .cc .btk b { word-break: normal; font-size: 22px; } .ccc { width: 100%; display: block; margin: 8px 0 12px; }
   .cct { width: 100%; border-collapse: collapse; font-size: 15px; } .cct th, .cct td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
@@ -5003,13 +5004,18 @@ function ccDraw() {
   g.font = 'bold 14px sans-serif'; g.textAlign = 'left'; g.textBaseline = 'top';
   g.fillStyle = '#00C853'; g.fillText('━ 계좌 자산', L, 6); g.fillStyle = '#9E9E9E'; g.fillText('━ 납입원금', L + 110, 6);
 }
+/* 🦀 백테스트 결과는 Rust 서버(/rs/…, services/rust_server.py)에서 먼저 받고, 안 되면 원래 Python 주소로 */
+async function btGet(path) {
+  try { const d = await api('/rs' + path); bt.src = 'rust'; return d; }
+  catch (e) { bt.src = 'python'; return api(path); }
+}
 async function btLoad() {
   const box = $('aBt');
   try {
-    if (!bt.list) { box.innerHTML = '<div class="empty">불러오는 중…</div>'; bt.list = await api('/backtest'); }
+    if (!bt.list) { box.innerHTML = '<div class="empty">불러오는 중…</div>'; bt.list = await btGet('/backtest'); }
     if (!bt.list.length) { box.innerHTML = '<div class="empty">아직 백테스트 결과가 없어요.<br><small class="muted">Claude 가 계산한 결과를 서버 data/backtest 에 넣으면 여기 보여요.</small></div>'; return; }
     const key = bt.key && bt.list.some((x) => x.key === bt.key) ? bt.key : (lsGet('traderos:btkey', '') || bt.list[0].key);
-    if (!bt.d || bt.key !== key) { bt.key = bt.list.some((x) => x.key === key) ? key : bt.list[0].key; bt.d = await api('/backtest/' + encodeURIComponent(bt.key)); bt.my = null; }
+    if (!bt.d || bt.key !== key) { bt.key = bt.list.some((x) => x.key === key) ? key : bt.list[0].key; bt.d = await btGet('/backtest/' + encodeURIComponent(bt.key)); bt.my = null; }
     if (!bt.my) { try { bt.my = await api('/backtest/' + encodeURIComponent(bt.key) + '/tags'); } catch { bt.my = { tags: {}, names: [] }; } }
     btRender();
     if (bt.restore) {                          /* 실시간 차트에서 뒤로가기로 돌아옴 → 보던 만큼 펼치고 그 자리로 */
@@ -5030,6 +5036,7 @@ function btRender() {
   const f = (() => { try { return JSON.parse(lsGet('traderos:btf', '{}')) || {}; } catch { return {}; } })();
   $('aBt').innerHTML = (bt.list.length > 1 ? `<div class="btf"><select id="btKey">${bt.list.map((x) => `<option value="${esc(x.key)}"${x.key === bt.key ? ' selected' : ''}>${esc(x.title)}</option>`).join('')}</select></div>` : '')
     + `<h3>${esc(d.title || bt.key)}</h3><p class="rule">${esc(d.rule || '')}${d.period ? '<br>' + esc(d.period) : ''}</p>`
+    + `<p class="muted btsrc">${bt.src === 'rust' ? '🦀 Rust 서버에서 받음' : 'Python 서버에서 받음'}</p>`
     + (d.alt ? `<div class="btx"><label>정리 방식 <select id="btX"><option value="">${esc(d.base_label || '지금 규칙')}</option>${Object.entries(d.alt).map(([k, a]) => `<option value="${esc(k)}"${k === xm ? ' selected' : ''}>${esc(a.label)}</option>`).join('')}</select></label>`
       + (xm ? `<p class="rule">${esc(d.alt[xm].rule || '')}</p>` : '') + `</div>` : '')
     + (bt.key === 'ma120' ? `<div class="btpine"><button class="btn" id="btPine">📋 트뷰 파인코드 복사</button><span class="muted">골드 3분봉 · 나스닥 5분봉 차트에 붙여넣기 → 전략 테스터 (간격 · 개수 · 랏 · 1:2:3 · 이익만/손실만 표시는 설정 ⚙)</span></div>` : '')

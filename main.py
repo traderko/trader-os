@@ -475,6 +475,13 @@ async def lifespan(app: FastAPI):
     # 12-5) 3분 · 5분 120이평 터치 알림 (services/ma_touch.py - 지킬님 3분 장기이평 매매)
     from services import ma_touch
     ma_touch_task = asyncio.create_task(ma_touch.loop())
+    # 12-6) 🦀 Rust 서버 (native/traderos_server.exe · 127.0.0.1:8200 · 웹 /rs/… - services/rust_server.py)
+    from services import rust_server
+    try:
+        await asyncio.to_thread(rust_server.start)
+    except Exception as e:
+        print(f"[rust] 시작 실패: {e}")
+    rust_task = asyncio.create_task(rust_server.watch())
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
@@ -518,6 +525,11 @@ async def lifespan(app: FastAPI):
     weather_task.cancel()
     scenario_task.cancel()
     ma_touch_task.cancel()
+    rust_task.cancel()
+    try:
+        rust_server.stop()
+    except Exception:
+        pass
     zones_task.cancel()
     backup_task.cancel()
     fx_task.cancel()
@@ -684,6 +696,8 @@ from api import notes_router as _notes_router  # 📘 나의 노트 (웹 '📘 �
 app.include_router(_notes_router.router)
 from api import backtest_router as _backtest_router  # 🧪 백테스트 결과 (웹 '🔬 분석' 탭 · data/backtest)
 app.include_router(_backtest_router.router)
+from api import rs_router as _rs_router  # 🦀 /rs/… → Rust 서버 (services/rust_server.py)
+app.include_router(_rs_router.router)
 
 
 # 개인용 기능 (파일이 있을 때만 - 공개판에는 없음)

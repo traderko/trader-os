@@ -1427,8 +1427,13 @@ class TelegramLive:
             await self._send(client, token, chat_id, html.escape(s["error"]))
             return
         auto = "켜짐 - 새 버전이 나오면 2분 안에 알아서 업데이트" if s.get("auto", False) else "꺼짐 - 알림의 [업데이트] 버튼으로"
+        try:
+            from services import rust_server                # 🦀 Rust 서버 · 계산 모듈 상태
+            rs_line = "\n" + html.escape(await rust_server.status_line())
+        except Exception:
+            rs_line = ""
         if not s["available"]:
-            await self._send(client, token, chat_id, f"✅ 최신 버전입니다 ({html.escape(str(s['current']))})\n자동 업데이트: {auto}",
+            await self._send(client, token, chat_id, f"✅ 최신 버전입니다 ({html.escape(str(s['current']))})\n자동 업데이트: {auto}{rs_line}",
                              reply_markup={"inline_keyboard": [[updater.auto_button()]]})
             return
         title, body, buttons = updater.offer_message(s["current"], s["latest"])

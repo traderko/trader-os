@@ -1,0 +1,22 @@
+# 🦀 Rust 로 조금씩 옮기기
+
+Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨받습니다. 망가져도 바로 Python 으로 돌아가게 만듭니다.
+
+| 무엇 | 어디 | 하는 일 | 없거나 실패하면 |
+|---|---|---|---|
+| 웹 복리 계산 | `rust/compound` → `web_ui/compound.wasm` | 💹 복리 계산 (브라우저에서) | JS 로 계산 |
+| 계산 모듈 `traderos_rs` | `rust/native` → `native/traderos_rs.pyd` | 원웨이 다리 찾기 (처음에 Python 결과와 비교) | Python 으로 계산 |
+| Rust 서버 `traderos_server` | `rust/server` → `native/traderos_server.exe` | 127.0.0.1:8200 · 웹 `/rs/…` (FastAPI 가 넘겨줌) · 지금은 백테스트 결과 | 웹이 Python 주소로 다시 부름 |
+
+- 빌드: 릴리스 때 GitHub Actions (`.github/workflows/release.yml`) - 실패해도 릴리스는 그대로
+- 상태: 텔레그램 `/update` (최신 버전일 때 아래에 Rust 서버 · 계산 모듈) · `/원웨이` 맨 아래 · 웹 백테스트 '🦀 Rust 서버에서 받음' · 복리 '🦀 Rust (웹어셈블리)로 계산'
+- Rust 서버 기록: `logs/rust_server.log` · 서버가 켜질 때 같이 켜지고, 죽으면 1분 안에 다시 켜지고, 서버가 꺼질 때 같이 꺼짐
+
+## 다음 단계 (천천히)
+
+1. ✅ 작은 Rust 서버 · 백테스트 결과
+2. DB 읽기 - 거래내역 · 통계 같은 읽기 화면 하나 (sqlx 로 SQLite 직접)
+3. MT5 워커에게 묻는 읽기 API (포지션 조회 등)
+4. 덜 위험한 쓰기 (근거 태그 저장 등)
+5. 알림 · 텔레그램 루프
+6. 마지막 - 주문 · 잠금 · 손절 (충분히 검증한 뒤)

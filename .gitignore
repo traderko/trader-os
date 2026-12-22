@@ -26,3 +26,4 @@ public.now
 rust/*/target/
 web_ui/compound.wasm
 native/*.pyd
+native/*.exe

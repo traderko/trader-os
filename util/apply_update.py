@@ -51,6 +51,9 @@ def main() -> int:
         return 1
 
     print(f"[update] {flag.get('version')} 로 업데이트합니다...")
+    if os.name == "nt":                                     # 🦀 Rust 서버가 남아 있으면 exe 를 못 바꿈 - 먼저 끔 (services/rust_server.py)
+        import subprocess
+        subprocess.run(["taskkill", "/F", "/IM", "traderos_server.exe"], capture_output=True)
     new_files = _files(src)
 
     # 지난 버전에만 있던 파일 지우기
