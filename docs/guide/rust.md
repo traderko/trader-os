@@ -6,7 +6,7 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 |---|---|---|---|
 | 웹 복리 계산 | `rust/compound` → `web_ui/compound.wasm` | 💹 복리 계산 (브라우저에서) | JS 로 계산 |
 | 계산 모듈 `traderos_rs` | `rust/native` → `native/traderos_rs.pyd` | 원웨이 다리 찾기 (처음에 Python 결과와 비교) | Python 으로 계산 |
-| Rust 서버 `traderos_server` | `rust/server` → `native/traderos_server.exe` | 127.0.0.1:8200 · 웹 `/rs/…` (FastAPI 가 넘겨줌) · 백테스트 결과 · 근거 태그 목록 · 근거별 거래 수 (DB 읽기 전용) · 포지션 탭의 지금 포지션 (MT5 워커에게 물음) | 웹이 Python 주소로 다시 부름 |
+| Rust 서버 `traderos_server` | `rust/server` → `native/traderos_server.exe` | 127.0.0.1:8200 · 웹 `/rs/…` (FastAPI 가 넘겨줌) · 백테스트 결과 · 근거 태그 목록 · 근거별 거래 수 (DB 읽기 전용) · 포지션 탭의 지금 포지션 (MT5 워커에게 물음) · 근거 이름 바꾸기 (DB 쓰기) | 웹이 Python 주소로 다시 부름 |
 
 - 빌드: 릴리스 때 GitHub Actions (`.github/workflows/release.yml`) - 실패해도 릴리스는 그대로
 - 상태: 텔레그램 `/update` (최신 버전일 때 아래에 Rust 서버 · 계산 모듈) · `/원웨이` 맨 아래 · 웹 백테스트 '🦀 Rust 서버에서 받음' · 복리 '🦀 Rust (웹어셈블리)로 계산'
@@ -17,6 +17,6 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 1. ✅ 작은 Rust 서버 · 백테스트 결과
 2. ✅ DB 읽기 - 근거 태그 목록 · 근거별 거래 수 (rusqlite 로 SQLite 를 읽기 전용으로) · 웹 근거 관리 아래 '🦀 Rust 서버가 DB에서 읽음'
 3. ✅ MT5 워커에게 묻기 - 포지션 탭의 지금 포지션 (계좌번호 → DB 에서 계좌 id → 워커 127.0.0.1:9000+id) · 갱신 시각 옆 🦀 · Rust 가 꺼져 있으면 1분 동안 바로 Python
-4. 덜 위험한 쓰기 (근거 태그 저장 등)
+4. ✅ 첫 쓰기 - 웹 근거 관리의 근거 이름 바꾸기 (트랜잭션 하나 · Python 과 같은 규칙 · '이름을 바꿨어요 (🦀 Rust 서버가 저장)')
 5. 알림 · 텔레그램 루프
 6. 마지막 - 주문 · 잠금 · 손절 (충분히 검증한 뒤)

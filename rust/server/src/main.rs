@@ -8,7 +8,9 @@
 //!   GET /rs/trade-tags/usage  근거마다 붙은 거래 수 {"근거 id": 건수}
 //!   GET /rs/accounts/{계좌번호}/positions?symbol=…  지금 포지션 - MT5 워커에게 물어서 (api/account_router.py 와 같음, 3단계)
 //!
-//! DB (data/traderos.db) 는 읽기 전용으로만 엶 - 쓰기는 아직 Python 이 함 (WAL 이라 읽기와 쓰기가 서로 안 막음)
+//!   PUT /rs/trade-tags/{id} {"name", "type"}  근거 이름 바꾸기 → 바뀐 근거 (api/trade_tag.py update_tag 와 같음, 4단계 - 처음 쓰기)
+//!
+//! DB (data/traderos.db): 읽기는 읽기 전용으로 엶 · 쓰기는 근거 이름 바꾸기만 (트랜잭션 하나로, Python 과 같이 써도 WAL · 기다리기 5초)
 //!
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
@@ -96,6 +98,32 @@ async fn with_db<T: Send + 'static>(s: &Shared, f: impl FnOnce(&rusqlite::Connec
     }
 }
 
+/// 쓰기용으로 DB 를 열어 f 를 트랜잭션 하나 안에서 돌림 - f 가 Err 면 아무것도 안 바뀜
+/// f 의 Ok(Err(응답)) = 규칙 위반 (이름 비었음 · 겹침 · 없음) → 되돌리고 그 응답
+async fn with_db_write<T: Send + 'static>(
+    s: &Shared,
+    f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<Result<T, (StatusCode, String)>> + Send + 'static,
+) -> Result<T, Response> {
+    let path = s.data.join("traderos.db");
+    let r = tokio::task::spawn_blocking(move || -> rusqlite::Result<Result<T, (StatusCode, String)>> {
+        let mut c = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        if out.is_ok() {
+            tx.commit()?;
+        }                                          // 규칙 위반이면 tx 를 그냥 버려서 되돌림
+        Ok(out)
+    })
+    .await;
+    match r {
+        Ok(Ok(Ok(v))) => Ok(v),
+        Ok(Ok(Err((code, msg)))) => Err(err(code, &msg)),
+        Ok(Err(e)) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB 쓰기 실패: {e}"))),
+        Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "DB 쓰기 실패")),
+    }
+}
+
 /// SQLite 에 UTC 로 저장된 시각 "2026-10-22 04:12:04.368494" → Python isoformat 과 같은 "2026-10-22T04:12:04.368494+00:00"
 /// (db/types.py TZDateTime - 마이크로초가 0 이면 소수점 없이)
 fn iso_utc(v: Option<String>) -> Value {
@@ -106,6 +134,10 @@ fn iso_utc(v: Option<String>) -> Value {
             if let Some(dot) = t.find('.') {
                 if t[dot + 1..].chars().all(|c| c == '0') {
                     t.truncate(dot);
+                } else {
+                    while t.len() - dot - 1 < 6 {
+                        t.push('0');                   // Python 처럼 소수점 아래 6자리 (".5" → ".500000")
+                    }
                 }
             }
             Value::String(format!("{t}+00:00"))
@@ -129,6 +161,49 @@ async fn trade_tags(State(s): State<Shared>) -> Response {
     .await;
     match r {
         Ok(v) => Json(Value::Array(v)).into_response(),
+        Err(e) => e,
+    }
+}
+
+/// 근거 이름 바꾸기 - Python api/trade_tag.py update_tag 와 같은 규칙
+///   없는 근거 404 · 이름이 비면 400 · 같은 종류에 같은 이름이 있으면 400 · type 은 entry/exit/loss 만 (아니면 422)
+async fn trade_tag_rename(State(s): State<Shared>, Path(id): Path<i64>, body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON 이 아니에요");
+    };
+    let name = v.get("name").and_then(|x| x.as_str()).map(|x| x.trim().to_string());
+    let ty = v.get("type").and_then(|x| x.as_str()).map(|x| x.to_string());
+    let (Some(name), Some(ty)) = (name, ty) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "name · type 이 필요해요");
+    };
+    if !["entry", "exit", "loss"].contains(&ty.as_str()) {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "type 은 entry · exit · loss 중 하나");
+    }
+    let r = with_db_write(&s, move |tx| {
+        let found: Option<Option<String>> = tx
+            .query_row("SELECT created_at FROM trade_tags WHERE id = ?1", [id], |r| r.get::<_, Option<String>>(0))
+            .map(Some)
+            .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })?;
+        let Some(created) = found else {
+            return Ok(Err((StatusCode::NOT_FOUND, "근거를 찾지 못했습니다.".to_string())));
+        };
+        if name.is_empty() {
+            return Ok(Err((StatusCode::BAD_REQUEST, "근거 이름을 넣으세요.".to_string())));
+        }
+        let dup: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM trade_tags WHERE name = ?1 AND type = ?2 AND id != ?3",
+            rusqlite::params![name, ty, id],
+            |r| r.get(0),
+        )?;
+        if dup > 0 {
+            return Ok(Err((StatusCode::BAD_REQUEST, format!("'{name}' 근거가 이미 있습니다."))));
+        }
+        tx.execute("UPDATE trade_tags SET name = ?1, type = ?2 WHERE id = ?3", rusqlite::params![name, ty, id])?;
+        Ok(Ok(json!({ "id": id, "name": name, "type": ty, "created_at": iso_utc(created) })))
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
         Err(e) => e,
     }
 }
@@ -262,6 +337,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/backtest/{key}", get(backtest_one))
         .route("/rs/trade-tags", get(trade_tags))
         .route("/rs/trade-tags/usage", get(trade_tags_usage))
+        .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename))
         .route("/rs/accounts/{number}/positions", get(positions))
         .with_state(state)
 }
@@ -299,6 +375,7 @@ mod tests {
         assert_eq!(iso_utc(Some("2026-10-22 04:12:04.000000".into())), json!("2026-10-22T04:12:04+00:00"));
         assert_eq!(iso_utc(Some("2026-10-22 04:12:04".into())), json!("2026-10-22T04:12:04+00:00"));
         assert_eq!(iso_utc(None), Value::Null);
+        assert_eq!(iso_utc(Some("2026-11-01 01:02:03.5".into())), json!("2026-11-01T01:02:03.500000+00:00"));
     }
 
     #[test]

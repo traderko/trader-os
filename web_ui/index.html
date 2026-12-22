@@ -3513,10 +3513,10 @@ function chartUrl(t) {
 /* 🦀 읽기 API 는 Rust 서버(/rs/…)에서 먼저 받고, 안 되면 원래 Python 주소로 - RS_SRC[주소] = 'rust' | 'python' (services/rust_server.py) */
 const RS_SRC = {};
 let RS_OFF_UNTIL = 0;                              /* Rust 서버가 꺼져 있으면 1분 동안은 바로 Python 으로 (자주 부르는 포지션 때문에) */
-async function rsApi(path) {
-  const key = path.split('?')[0];
+async function rsApi(path, opt = {}) {
+  const key = (opt.method && opt.method !== 'GET' ? opt.method + ' ' : '') + path.split('?')[0];
   if (Date.now() >= RS_OFF_UNTIL) {
-    try { const d = await api('/rs' + path); RS_SRC[key] = 'rust'; return d; }
+    try { const d = await api('/rs' + path, opt); RS_SRC[key] = 'rust'; return d; }
     catch (e) {
       /* Rust 서버까지는 갔는데 워커 · 계좌 문제로 난 오류(503 워커 · 404)는 Python 도 똑같으니 그대로 */
       const m = String(e.message || '');
@@ -3525,7 +3525,7 @@ async function rsApi(path) {
     }
   }
   RS_SRC[key] = 'python';
-  return api(path);
+  return api(path, opt);   /* 쓰기도 Rust 가 꺼져 있을 때만 여기로 (Rust 가 이미 쓴 게 아니라서 두 번 쓰이지 않음) */
 }
 async function loadTags() { allTags = await rsApi('/trade-tags'); }
 
@@ -3538,7 +3538,8 @@ async function renameTag(id) {
   if (!name) return inp.focus();
   if (name === g.name) { tagEditId = null; return renderTagMgr(); }
   if (allTags.some((x) => x.name === name && x.type === g.type && x.id !== id)) return toast('같은 이름의 근거가 이미 있습니다.', true);
-  try { const r = await api('/trade-tags/' + id, { method: 'PUT', body: JSON.stringify({ name, type: g.type }) }); g.name = r.name; tagEditId = null; renderTagMgr();
+  try { const r = await rsApi('/trade-tags/' + id, { method: 'PUT', body: JSON.stringify({ name, type: g.type }) }); g.name = r.name; tagEditId = null; renderTagMgr();
+    toast(`이름을 바꿨어요${RS_SRC['PUT /trade-tags/' + id] === 'rust' ? ' (🦀 Rust 서버가 저장)' : ''}`);
     toast('이름을 바꿨습니다. 이미 이 근거가 붙은 거래에도 새 이름으로 보입니다.'); if (tab === 'trades') loadTrades(); }
   catch (e) { toast(e.message, true); }
 }
