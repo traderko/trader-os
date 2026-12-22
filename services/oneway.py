@@ -523,12 +523,14 @@ async def check_once(now: datetime | None = None) -> None:
                 k = leg["len"] / x["ktr"]
                 if info:
                     info["max"] = max(info.get("max", 0), k)
+                    info.update(start=leg["start"], end=leg["end"], t0=leg["t0"], t1=leg.get("t1", leg["t0"]), ktr=x["ktr"])   # 멈춤 알림 차트용
                 if not t["on"]:
                     continue
                 sent = info.get("lv", 0) if info else 0
                 hit = [lv for lv in t["levels"] if k >= lv and lv > sent]
                 if hit:
-                    rec["legs"][lkey] = dict(info or {}, lv=max(hit), max=k, d=d, tf=tf, main=t["main"])
+                    rec["legs"][lkey] = dict(info or {}, lv=max(hit), max=k, d=d, tf=tf, main=t["main"],
+                                             start=leg["start"], end=leg["end"], t0=leg["t0"], t1=leg.get("t1", leg["t0"]), ktr=x["ktr"])
                     hits[d].append((tf, k, t, leg, x["ktr"]))
                     changed = True
         for d, hs in hits.items():
@@ -569,8 +571,16 @@ async def check_once(now: datetime | None = None) -> None:
                     ended[d] = info
         for d, info in ended.items():
             t = c["tfs"].get(info.get("tf"), _MIN)
+            png = None
+            if c.get("chart", True) and info.get("start") is not None and info.get("ktr"):     # 멈춤도 차트 (다리 · 멈춤선 · 지금 가격)
+                lg = {"start": info["start"], "end": info["end"], "t0": info["t0"], "t1": info.get("t1", info["t0"])}
+                try:
+                    png = await _chart(m, info.get("tf", "10m"), d, lg, info["ktr"], t["retrace"], "멈춤", now)
+                except Exception as e:
+                    print(f"[oneway] 멈춤 차트 실패: {e}")
             _notify(f"⏸ {_label(group)} 원웨이 {'상승' if d == 'up' else '하락'} 멈춤",
-                    f"{m['session']} · {TF_KR.get(info.get('tf'), '')} 최대 {info.get('max', 0):.1f} KTR 간 뒤 {t['retrace']:g} KTR 넘게 되돌림")
+                    f"{m['session']} · {TF_KR.get(info.get('tf'), '')} 최대 {info.get('max', 0):.1f} KTR 간 뒤 {t['retrace']:g} KTR 넘게 되돌림",
+                    photo=png)
     if changed:
         _save()
 
