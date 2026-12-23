@@ -689,7 +689,8 @@ const SHADOW: [&str; 0] = [];
 
 /// 그림자에서 0 차이로 넘어온 주소 (v0.18.248) - Rust 가 먼저 답하고, Python 이 30초에 한 번 뒤에서 같은 답을 내 맞춰 봄
 ///   다르면(다시 물어도 다르면) 그 주소만 Python 으로 돌아감 + 텔레그램 알림 (services/rust_server.py watch_check)
-const WATCH: [&str; 11] = [
+const WATCH: [&str; 12] = [
+    "GET /accounts/{account_number}/withdraw-rule",
     "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
     "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
     "GET /accounts/balance", "GET /accounts/balances",
@@ -765,6 +766,16 @@ fn year_month(q: &std::collections::HashMap<String, String>) -> Option<(i64, i64
 }
 
 /// 💰 GET /rs/accounts/balance?account_number&year&month - 그 달이 끝나기 직전 잔고 (워커 /balance-at)
+/// 💸 출금 규칙 (api/account_router.get_withdraw_rule - 계산은 src/withdraw.rs rule) · 못 하면 409 → Python
+async fn withdraw_rule_route(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
+    let Ok(n) = n.trim().parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
+    match withdraw::rule(&s.data, &s.http, id).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
 async fn account_balance(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
     let (Some(n), Some((y, m))) = (q.get("account_number").and_then(|v| v.trim().parse::<i64>().ok()), year_month(&q)) else {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "account_number · year · month");
@@ -1106,6 +1117,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/guide/{name}", get(guide_page))
         .route("/rs/donations", get(donations))
         .route("/rs/accounts/balance", get(account_balance))
+        .route("/rs/accounts/{number}/withdraw-rule", get(withdraw_rule_route))
         .route("/rs/accounts/balances", get(account_balances))
         .route("/rs/accounts/{number}/grid/list", get(grid_list))
         .route("/rs/rates", get(rates))
