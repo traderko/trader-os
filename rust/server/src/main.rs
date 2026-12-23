@@ -23,6 +23,7 @@
 
 mod lock;
 mod misc;
+mod report;
 mod trades;
 mod writes;
 mod retrace;
@@ -587,11 +588,52 @@ async fn trade_group(State(s): State<Shared>, Path(gid): Path<String>) -> Respon
 
 /// 🌒 그림자 - Python 이 답하고, 같은 요청을 Rust 도 받아 두 답이 같은지만 맞춰 봄 (main.py _RustFirst · 다르면 logs/rust_shadow_routes.log)
 ///   며칠 동안 다름 0 이면 ROUTES 로 옮김
-const SHADOW: [&str; 9] = [
+const SHADOW: [&str; 11] = [
     "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
     "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
     "GET /accounts/balance", "GET /accounts/balances",
+    "GET /accounts/{account_number}/monthly-report", "GET /accounts/{account_number}/annual-report",
 ];
+
+/// 📅 리포트 - 워커 4번 물어 계산 · 워커가 없으면(503) 409 → Python 이 (보관본 · 거래 기록)
+async fn report_common(s: &Shared, n: &str, start: String, end: String, key: String, head: Value) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::UNPROCESSABLE_ENTITY, "계좌번호") };
+    let id = match account_id(s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let starting = match worker_get(s, id, "/balance-at", &[("before_time", start.as_str())]).await {
+        Ok(v) => v,
+        Err(e) if e.status() == StatusCode::SERVICE_UNAVAILABLE => return err(StatusCode::CONFLICT, "워커 없음 - Python 이 보관본으로 답함"),
+        Err(e) => return e,
+    };
+    let ending = match worker_get(s, id, "/balance-at", &[("before_time", end.as_str())]).await { Ok(v) => v, Err(e) => return e };
+    let range = [("start_time", start.as_str()), ("end_time", end.as_str())];
+    let balances = match worker_get(s, id, "/balances", &range).await { Ok(v) => v, Err(e) => return e };
+    let pnl = match worker_get(s, id, "/pnl-commission", &range).await { Ok(v) => v, Err(e) => return e };
+    match report::build(&starting, &ending, &balances, &pnl) {
+        Ok(data) => {
+            report::save_cache(&s.data, id, &key, &data);
+            let mut out = head;
+            for (k, v) in data.as_object().unwrap() {
+                out[k] = v.clone();
+            }
+            out["source"] = json!("mt5");
+            Json(out).into_response()
+        }
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
+}
+
+/// 📅 GET /rs/accounts/{n}/monthly-report?year&month
+async fn monthly_report(State(s): State<Shared>, Path(n): Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Some((y, m)) = year_month(&q) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "year · month") };
+    let (ny, nm) = next_month(y, m);
+    report_common(&s, &n, kst_month_iso(y, m), kst_month_iso(ny, nm), format!("{y}-{m:02}"), json!({"year": y, "month": m})).await
+}
+
+/// 📅 GET /rs/accounts/{n}/annual-report?year
+async fn annual_report(State(s): State<Shared>, Path(n): Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Some((y, _)) = year_month(&q) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "year") };
+    report_common(&s, &n, kst_month_iso(y, 1), kst_month_iso(y + 1, 1), format!("{y}"), json!({"year": y})).await
+}
 
 /// 기본 계좌 id (is_default 하나) - /rates 에 계좌가 없을 때
 async fn default_account_id(s: &Shared) -> Result<i64, Response> {
@@ -951,6 +993,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/balances", get(account_balances))
         .route("/rs/accounts/{number}/grid/list", get(grid_list))
         .route("/rs/rates", get(rates))
+        .route("/rs/accounts/{number}/monthly-report", get(monthly_report))
+        .route("/rs/accounts/{number}/annual-report", get(annual_report))
         .route("/rs/trades/balance-before", get(trades_balance))
         .route("/rs/trades/annual", get(trades_annual))
         .route("/rs/live/prefs", get(live_prefs).put(live_prefs_put))
