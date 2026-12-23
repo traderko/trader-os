@@ -27,6 +27,10 @@ fn load(paths: &[&str]) -> Option<FontArc> {
     None
 }
 
+pub fn font_ok() -> bool {
+    fonts().is_some()
+}
+
 fn fonts() -> Option<&'static (FontArc, FontArc)> {
     static F: OnceLock<Option<(FontArc, FontArc)>> = OnceLock::new();
     F.get_or_init(|| {
@@ -178,7 +182,7 @@ fn nice_ticks(lo: f64, hi: f64) -> (Vec<f64>, usize) {
     let mut v = vec![];
     let mut t = (lo / step).ceil() * step;
     while t <= hi + step * 1e-9 {
-        v.push(t);
+        v.push(if t.abs() < step * 1e-9 { 0.0 } else { t });
         t += step;
     }
     let dec = if step >= 1.0 { 0 } else { (-step.log10()).ceil() as usize + if (step / mag - 2.5).abs() < 1e-9 { 1 } else { 0 } };
@@ -345,5 +349,211 @@ pub fn oneway_png(c: &Value) -> Option<Vec<u8>> {
     let kt = if up { (end - start) / ktr } else { (start - end) / ktr };
     let title = format!("{} {} {} · {}봉 · {:.1} KTR", label.trim(), if up { "상승" } else { "하락" }, c["grade"].as_str().unwrap_or(""), tf_kr(tf), kt);
     cv.text(bold, 20.0, left, top - 9.0, &title, hex("#E6E8EE", 1.0), H::L, V::Bottom);
+    cv.pm.encode_png().ok()
+}
+
+
+fn kst_mdhm(t: i64) -> String {
+    let s = t + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
+    let r = s.rem_euclid(86400);
+    format!("{m:02}/{d:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
+}
+
+fn strip_emoji(s: &str) -> String {
+    s.chars().filter(|ch| {
+        let o = *ch as u32;
+        !((0x2600..0x2800).contains(&o) || o >= 0x1F000 || o == 0xFE0F)
+    }).collect::<String>().trim().to_string()
+}
+
+/// 쌍봉 가격 글자 (double_pattern._f)
+fn f_dp(v: f64) -> String {
+    if v.abs() >= 1000.0 { crate::live::fc(v, 1, false) } else { crate::live::fc(v, 2, false) }
+}
+
+/// 🔺 더블탑 · 더블바텀 차트 (services/double_pattern.chart_png 와 같은 재료) - 실패하면 None
+pub fn double_png(label: &str, tf: &str, ev: &Value, cs: &Value) -> Option<Vec<u8>> {
+    let (reg, bold) = fonts()?;
+    struct B {
+        t: i64,
+        o: f64,
+        h: f64,
+        l: f64,
+        c: f64,
+    }
+    let all: Vec<B> = cs.as_array()?.iter().map(|b| Some(B { t: b["t"].as_i64()?, o: b["o"].as_f64()?, h: b["h"].as_f64()?, l: b["l"].as_f64()?, c: b["c"].as_f64()? })).collect::<Option<_>>()?;
+    let g = |k: &str| ev[k].as_f64();
+    let (t1, t2, tn) = (ev["t1"].as_i64(), ev["t2"].as_i64(), ev["tn"].as_i64());
+    let (p1, p2, neck, atr) = (g("p1")?, g("p2")?, g("neck")?, g("atr")?);
+    let top = ev["kind"].as_str()? == "top";
+    let stage_neck = ev["stage"].as_str()? == "neck";
+    let target = if stage_neck { g("target")? } else { 0.0 };
+    let i1 = t1.and_then(|t| all.iter().position(|b| b.t == t)).unwrap_or(all.len().saturating_sub(60));
+    let w: Vec<&B> = all[i1.saturating_sub(15)..].iter().collect();
+    if w.is_empty() {
+        return None;
+    }
+    let idx = |t: Option<i64>| t.and_then(|t| w.iter().position(|b| b.t == t));
+    let n = w.len() - 1;
+    let lo = w.iter().map(|b| b.l).fold(f64::INFINITY, f64::min).min(if stage_neck { target } else { neck });
+    let hi = w.iter().map(|b| b.h).fold(f64::NEG_INFINITY, f64::max).max(if stage_neck { target } else { neck });
+    let pad = (hi - lo) * 0.08 + atr * 0.5;
+    let (y0, y1) = (lo - pad, hi + pad);
+    let (wpx, hpx) = (1100u32, 682u32);
+    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)? };
+    cv.pm.fill(hex("#131722", 1.0));
+    let (left, right, top_, bottom) = (30.0f32, wpx as f32 - 80.0, 50.0f32, hpx as f32 - 47.0);
+    let xs = |x: f64| -> f32 { left + ((x + 1.0) / (n as f64 + 3.0)) as f32 * (right - left) };
+    let ys = |y: f64| -> f32 { bottom - ((y - y0) / (y1 - y0)) as f32 * (bottom - top_) };
+    let gridc = hex("#2A2E39", 1.0);
+    let (yt, dec) = nice_ticks(y0, y1);
+    for t in &yt {
+        let y = ys(*t);
+        cv.line(left, y, right, y, gridc, 0.6, None);
+        cv.text(reg, 13.0, right + 10.0, y, &format!("{:.*}", dec, t), hex("#B2B5BE", 1.0), H::L, V::Center);
+    }
+    let step = (w.len() / 6).max(1);
+    let mut j = 0;
+    while j < w.len() {
+        let x = xs(j as f64);
+        cv.line(x, top_, x, bottom, gridc, 0.6, None);
+        let lbl = kst_mdhm(w[j].t);
+        let tw = Canvas::measure(reg, 12.0, &lbl);
+        cv.text(reg, 12.0, x + tw / 2.0, bottom + 8.0, &lbl, hex("#B2B5BE", 1.0), H::R, V::Top);
+        j += step;
+    }
+    let bw = (xs(0.35) - xs(-0.35)).max(1.0);
+    for (k, b) in w.iter().enumerate() {
+        let c = hex(if b.c >= b.o { "#26A69A" } else { "#F23645" }, 1.0);
+        let x = xs(k as f64);
+        cv.line(x, ys(b.l), x, ys(b.h), c, 1.2, None);
+        let lo = b.o.min(b.c);
+        let hh = (b.c - b.o).abs().max(atr * 0.02);
+        cv.rect(x - bw / 2.0, ys(lo + hh), x + bw / 2.0, ys(lo), c);
+    }
+    let (k1, k2, kn) = (idx(t1), idx(t2), idx(tn));
+    let off = atr * if top { 0.35 } else { -0.35 };
+    let orange = hex("#FFB74D", 1.0);
+    if let (Some(a), Some(b)) = (k1, k2) {
+        cv.line(xs(a as f64), ys(p1), xs(b as f64), ys(p2), orange, 1.5, Some((1.0, 1.65)));
+    }
+    cv.line(left, ys(neck), right, ys(neck), hex("#42A5F5", 1.0), 2.0, None);
+    if stage_neck {
+        cv.line(left, ys(target), right, ys(target), hex("#AB47BC", 1.0), 1.6, Some((3.7, 1.6)));
+    }
+    let inv = if top { p1.max(p2) } else { p1.min(p2) };
+    cv.line(left, ys(inv), right, ys(inv), hex("#9E9E9E", 1.0), 1.0, Some((3.7, 1.6)));
+    cv.line(xs(n as f64), top_, xs(n as f64), bottom, hex("#FFFFFF", 0.25), 0.8, None);
+    // 고점 표시 (▼ · ▲) + 글자
+    let r = 10.0f32;
+    for (k, p, nm) in [(k1, p1, "1차"), (k2, p2, "2차")] {
+        let Some(k) = k else { continue };
+        let (x, y) = (xs(k as f64), ys(p + off));
+        if top {
+            cv.poly(&[(x - r, y - r * 0.8), (x + r, y - r * 0.8), (x, y + r * 0.9)], orange);
+        } else {
+            cv.poly(&[(x - r, y + r * 0.8), (x + r, y + r * 0.8), (x, y - r * 0.9)], orange);
+        }
+        let s = format!("{nm} {}", f_dp(p));
+        let tw = Canvas::measure(bold, 15.0, &s);
+        cv.text(bold, 15.0, x + tw / 2.0, ys(p + off * 2.2), &s, orange, H::R, if top { V::Bottom } else { V::Top });
+    }
+    if let Some(k) = kn {
+        let (x, y) = (xs(k as f64), ys(neck));
+        let mut pb = PathBuilder::new();
+        pb.push_circle(x, y, 6.0);
+        if let Some(path) = pb.finish() {
+            cv.pm.fill_path(&path, &paint(hex("#42A5F5", 1.0)), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    let gap = atr * if top { -0.2 } else { 0.2 };
+    cv.text(bold, 15.0, xs(0.5), ys(neck + gap), &format!(" 넥라인 {}", f_dp(neck)), hex("#42A5F5", 1.0), H::L, if top { V::Top } else { V::Bottom });
+    if stage_neck {
+        cv.text(reg, 14.0, xs(0.5), ys(target + gap), &format!(" 높이만큼 목표 {}", f_dp(target)), hex("#CE93D8", 1.0), H::L, if top { V::Top } else { V::Bottom });
+    }
+    cv.text(reg, 12.0, xs(n as f64 + 0.4), ys(inv), &format!("무효 {} ", f_dp(inv)), hex("#BDBDBD", 1.0), H::R, if top { V::Bottom } else { V::Top });
+    for (a, b, c2, d) in [(left, top_, right, top_), (left, bottom, right, bottom), (left, top_, left, bottom), (right, top_, right, bottom)] {
+        cv.line(a, b, c2, d, gridc, 0.8, None);
+    }
+    let name = if top { "더블탑" } else { "더블바텀" };
+    let st = if !stage_neck { "꺾임 (확정 전)".to_string() } else { format!("넥라인 {} 마감 · 확정", if top { "아래" } else { "위" }) };
+    let tfk = match tf { "5m" => "5분", "10m" => "10분", "1h" => "1시간", "2h" => "2시간", o => o };
+    cv.text(bold, 18.0, left, top_ - 9.0, &format!("{} {tfk}봉 {name} · {st}", strip_emoji(label)), hex("#E6E8EE", 1.0), H::L, V::Bottom);
+    cv.pm.encode_png().ok()
+}
+
+
+/// 💹 복리 계좌 성장 (services/compound.png) - {xs, bal, paid, per}
+pub fn compound_png(v: &Value) -> Option<Vec<u8>> {
+    let (reg, _) = fonts()?;
+    let xsv: Vec<f64> = v["xs"].as_array()?.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
+    let bal: Vec<f64> = v["bal"].as_array()?.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
+    let paid: Vec<f64> = v["paid"].as_array()?.iter().map(|x| x.as_f64()).collect::<Option<_>>()?;
+    if xsv.len() < 2 || bal.len() != xsv.len() || paid.len() != xsv.len() {
+        return None;
+    }
+    let per = v["per"].as_str().unwrap_or("일");
+    let (x0, x1) = (xsv[0], *xsv.last()?);
+    let lo = bal.iter().chain(paid.iter()).cloned().fold(f64::INFINITY, f64::min);
+    let hi = bal.iter().chain(paid.iter()).cloned().fold(f64::NEG_INFINITY, f64::max);
+    let padx = (x1 - x0) * 0.05;
+    let pady = (hi - lo).max(1.0) * 0.05;
+    let (ax0, ax1, ay0, ay1) = (x0 - padx, x1 + padx, lo - pady, hi + pady);
+    let (wpx, hpx) = (990u32, 550u32);
+    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)? };
+    cv.pm.fill(hex("#141414", 1.0));
+    let (yt, _) = nice_ticks(ay0, ay1);
+    let lab = |t: f64| format!("${}", crate::live::fc(t, 0, false));
+    let lw = yt.iter().map(|t| Canvas::measure(reg, 12.0, &lab(*t))).fold(0.0f32, f32::max);
+    let (left, right, top, bottom) = (lw + 24.0, wpx as f32 - 20.0, 46.0f32, hpx as f32 - 70.0);
+    let xs = |x: f64| -> f32 { left + ((x - ax0) / (ax1 - ax0)) as f32 * (right - left) };
+    let ys = |y: f64| -> f32 { bottom - ((y - ay0) / (ay1 - ay0)) as f32 * (bottom - top) };
+    let gridc = hex("#2A2A2A", 1.0);
+    for t in &yt {
+        let y = ys(*t);
+        cv.line(left, y, right, y, gridc, 0.8, None);
+        cv.text(reg, 12.0, left - 8.0, y, &lab(*t), hex("#DDDDDD", 1.0), H::R, V::Center);
+    }
+    let (xt, xd) = nice_ticks(ax0, ax1);
+    for t in &xt {
+        let x = xs(*t);
+        cv.line(x, top, x, bottom, gridc, 0.8, None);
+        let l = format!("{:.*}", xd, t);
+        let tw = Canvas::measure(reg, 12.0, &l);
+        cv.text(reg, 12.0, x + tw / 2.0, bottom + 6.0, &l, hex("#DDDDDD", 1.0), H::R, V::Top);
+    }
+    let mut series = |ys_: &[f64], col: &str, w: f32| {
+        let mut pb = PathBuilder::new();
+        pb.move_to(xs(xsv[0]), ys(ys_[0]));
+        for (x, y) in xsv.iter().zip(ys_.iter()).skip(1) {
+            pb.line_to(xs(*x), ys(*y));
+        }
+        if let Some(path) = pb.finish() {
+            let st = Stroke { width: pt(w), line_cap: LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+            cv.pm.stroke_path(&path, &paint(hex(col, 1.0)), &st, Transform::identity(), None);
+        }
+    };
+    series(&paid, "#9E9E9E", 2.0);
+    series(&bal, "#00E676", 2.5);
+    for (a, b, c2, d) in [(left, top, right, top), (left, bottom, right, bottom), (left, top, left, bottom), (right, top, right, bottom)] {
+        cv.line(a, b, c2, d, hex("#444444", 1.0), 0.8, None);
+    }
+    // 범례 (왼쪽 위)
+    let (lx, ly) = (left + 12.0, top + 12.0);
+    let bw = Canvas::measure(reg, 12.0, "계좌 자산").max(Canvas::measure(reg, 12.0, "납입원금")) + 70.0;
+    cv.rect(lx, ly, lx + bw, ly + 64.0, hex("#1E1E1E", 0.9));
+    for (a, b, c2, d) in [(lx, ly, lx + bw, ly), (lx, ly + 64.0, lx + bw, ly + 64.0), (lx, ly, lx, ly + 64.0), (lx + bw, ly, lx + bw, ly + 64.0)] {
+        cv.line(a, b, c2, d, hex("#444444", 1.0), 0.8, None);
+    }
+    for (i, (nm, col, w)) in [("납입원금", "#9E9E9E", 2.0f32), ("계좌 자산", "#00E676", 2.5)].iter().enumerate() {
+        let y = ly + 18.0 + i as f32 * 28.0;
+        cv.line(lx + 10.0, y, lx + 46.0, y, hex(col, 1.0), *w, None);
+        cv.text(reg, 12.0, lx + 56.0, y, nm, hex("#EEEEEE", 1.0), H::L, V::Center);
+    }
+    let tw = Canvas::measure(reg, 16.0, "계좌 성장");
+    cv.text(reg, 16.0, (left + right) / 2.0 + tw / 2.0, top - 10.0, "계좌 성장", hex("#EEEEEE", 1.0), H::R, V::Bottom);
+    let pw = Canvas::measure(reg, 12.0, per);
+    cv.text(reg, 12.0, (left + right) / 2.0 + pw / 2.0, hpx as f32 - 12.0, per, hex("#DDDDDD", 1.0), H::R, V::Bottom);
     cv.pm.encode_png().ok()
 }

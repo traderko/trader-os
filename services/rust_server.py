@@ -439,7 +439,7 @@ async def status() -> dict:
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
         return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [],
-                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "trades_shadow": j.get("trades_shadow"), "notify_sent": j.get("notify_sent"), "starts": _starts}
+                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "trades_shadow": j.get("trades_shadow"), "notify_sent": j.get("notify_sent"), "chart_font": j.get("chart_font"), "starts": _starts}
     except Exception as e:
         return {"on": False, "why": f"응답 없음 ({type(e).__name__})", "starts": _starts}
 
@@ -465,6 +465,9 @@ async def status_line() -> str:
             line += "\n🦀 💸 출금 알림 (장 바뀌기 전 · 출금 확인 · 큰 수익) 은 Rust 가"
         if "wallets" in (s.get("jobs") or []):
             line += "\n🦀 📥 지갑 입금 알림 (바이낸스 · 개인 지갑) 은 Rust 가 (/잔고 · 은행은 Python)"
+        if s.get("chart_font") is not None:
+            line += ("\n🦀 🖼 차트 그림 (원웨이 · 쌍봉 · 복리) 은 Rust 가 - 맑은 고딕" if s.get("chart_font")
+                     else "\n🖼 차트 그림: Rust 가 글꼴(맑은 고딕)을 못 찾아 Python 이 그림")
         if "urgent" in (s.get("jobs") or []):
             line += f"\n🦀 🔔 알림 보내기 (돌파 · 출금 · 지갑 · 되돌림) · 🔁 긴급 다시 알림은 Rust 가 - 보낸 알림 {s.get('notify_sent') or 0}개"
         if "equity" in (s.get("jobs") or []):
@@ -510,3 +513,17 @@ async def status_line() -> str:
     m = native.rs()
     line += f"\n🦀 Rust 계산 모듈 {'v' + str(native.STATUS.get('version')) if m else '없음'}"
     return line
+
+
+def chart(kind: str, data: dict) -> bytes | None:
+    """🖼 Rust 가 차트 그림 (rust/server/src/chart.rs) - 못 그리면 None → 부른 쪽이 matplotlib 으로 (동기 · 스레드에서)"""
+    if not available():
+        return None
+    try:
+        import httpx
+        r = httpx.post(f"{BASE}/rs/chart/{kind}", json=data, timeout=20)
+        if r.status_code == 200 and r.content[:4] == b"\x89PNG":
+            return r.content
+    except Exception:
+        pass
+    return None

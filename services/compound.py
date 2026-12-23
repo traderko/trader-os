@@ -135,6 +135,16 @@ def text(res: dict) -> str:
 
 
 def png(res: dict) -> bytes:
+    try:                                          # 🦀 Rust 가 먼저 그림 (rust/server/src/chart.rs) - 못 그리면 아래 matplotlib
+        from services import rust_server
+        p0 = res["p"]
+        xs0 = [0] + [r["i"] for r in res["rows"]]
+        got = rust_server.chart("compound", {"xs": xs0, "bal": [p0["principal"]] + [r["bal"] for r in res["rows"]],
+                                             "paid": [p0["principal"] + p0.get("deposit", 0) * i for i in xs0], "per": p0.get("per", "일")})
+        if got:
+            return got
+    except Exception:
+        pass
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

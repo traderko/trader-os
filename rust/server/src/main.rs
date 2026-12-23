@@ -86,6 +86,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         "lock_fallbacks": front::FALLBACKS.load(std::sync::atomic::Ordering::SeqCst),
         "notify_sent": notify::SENT.load(std::sync::atomic::Ordering::SeqCst),
+        "chart_font": chart::font_ok(),
         "trades_shadow": {"same": tshadow::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": tshadow::DIFF.load(std::sync::atomic::Ordering::SeqCst), "skip": tshadow::SKIP.load(std::sync::atomic::Ordering::SeqCst), "recorded": tshadow::RECORDED.load(std::sync::atomic::Ordering::SeqCst)},
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES.iter().chain(WATCH.iter()).collect::<Vec<_>>(),
@@ -411,6 +412,23 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Err(r) => r,
+    }
+}
+
+/// 🖼 차트 그림 (src/chart.rs) - Python 모듈이 재료를 주면 PNG · 못 그리면 409 (Python 이 matplotlib 으로)
+async fn chart_route(State(s): State<Shared>, Path(kind): Path<String>, Json(v): Json<Value>) -> Response {
+    if s.data.join("rust_chart.off").exists() {
+        return err(StatusCode::CONFLICT, "꺼짐");
+    }
+    let r = tokio::task::spawn_blocking(move || match kind.as_str() {
+        "oneway" => chart::oneway_png(&v),
+        "double" => chart::double_png(v["label"].as_str().unwrap_or(""), v["tf"].as_str().unwrap_or(""), &v["ev"], &v["cs"]),
+        "compound" => chart::compound_png(&v),
+        _ => None,
+    }).await.ok().flatten();
+    match r {
+        Some(b) => ([(axum::http::header::CONTENT_TYPE, "image/png")], b).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
     }
 }
 
@@ -1439,6 +1457,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
         .route("/rs/settings/update", axum::routing::post(settings_update))
+        .route("/rs/chart/{kind}", axum::routing::post(chart_route))
         .route("/rs/settings/defaults", get(|| async { Json(settings::defaults().clone()) }))
         .route("/rs/trades", get(trades_list))
         .route("/rs/trades/{trade_id}", get(trade_one))

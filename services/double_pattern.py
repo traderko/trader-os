@@ -166,7 +166,15 @@ def text(label: str, tf: str, ev: dict, price: float | None = None, group: str |
 
 # ══ 차트 사진 ═══════════════════════════════════════════════════════
 def chart_png(label: str, tf: str, ev: dict, cs: list[dict]) -> bytes | None:
-    """1차 고점 조금 앞 ~ 방금 마감한 봉 캔들 + 두 고점 · 넥라인 · (확정이면) 목표 · 무효 선 - 글자 크게"""
+    """1차 고점 조금 앞 ~ 방금 마감한 봉 캔들 + 두 고점 · 넥라인 · (확정이면) 목표 · 무효 선 - 글자 크게
+    🦀 Rust 가 먼저 그림 (rust/server/src/chart.rs) - 못 그리면 아래 matplotlib"""
+    try:
+        from services import rust_server
+        png = rust_server.chart("double", {"label": label, "tf": tf, "ev": ev, "cs": [{k: b.get(k) for k in ("t", "o", "h", "l", "c")} for b in cs]})
+        if png:
+            return png
+    except Exception:
+        pass
     try:
         import io
         import matplotlib
