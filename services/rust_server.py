@@ -83,7 +83,7 @@ async def watch() -> None:
             print(f"[rust] 확인 실패: {e}")
 
 
-_jobs: dict = {"at": 0.0, "jobs": [], "routes": []}
+_jobs: dict = {"at": 0.0, "jobs": [], "routes": [], "shadow": []}
 
 
 async def _refresh() -> None:
@@ -96,10 +96,11 @@ async def _refresh() -> None:
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
         _jobs["jobs"] = list(j.get("jobs") or [])
-        _jobs["routes"] = [(x.split(" ", 1)[0], [p for p in x.split(" ", 1)[1].strip("/").split("/")])
-                           for x in (j.get("routes") or []) if isinstance(x, str) and " /" in x]
+        pat = lambda xs: [(x.split(" ", 1)[0], x.split(" ", 1)[1].strip("/").split("/")) for x in (xs or []) if isinstance(x, str) and " /" in x]
+        _jobs["routes"] = pat(j.get("routes"))
+        _jobs["shadow"] = pat(j.get("shadow"))
     except Exception:
-        _jobs["jobs"], _jobs["routes"] = [], []
+        _jobs["jobs"], _jobs["routes"], _jobs["shadow"] = [], [], []
 
 
 def _match(pat: list[str], segs: list[str]) -> bool:
@@ -113,6 +114,95 @@ async def route_for(method: str, path: str) -> bool:
     await _refresh()
     segs = path.strip("/").split("/")
     return any(m == method and _match(p, segs) for m, p in _jobs["routes"])
+
+
+async def shadow_for(method: str, path: str) -> str | None:
+    """🌒 그림자 주소면 그 주소 모양 ("GET /trades/{trade_id}") - Python 이 답하고 Rust 답과 맞춰 봄"""
+    if not available():
+        return None
+    await _refresh()
+    segs = path.strip("/").split("/")
+    for m, p in _jobs["shadow"]:
+        if m == method and _match(p, segs):
+            return f"{m} /" + "/".join(p)
+    return None
+
+
+# 🌒 그림자 비교 - 주소마다 {same, diff, skip, fail} · 다르면 logs/rust_shadow_routes.log
+SHADOW: dict[str, dict] = {}
+_shadow_last: dict[str, float] = {}
+_shadow_tasks: set = set()
+SHADOW_EVERY = 3.0          # 주소마다 3초에 한 번만 맞춰 봄 (부담 줄이기)
+
+
+def shadow_check(route: str, path: str, qs: str, py_body: bytes) -> None:
+    t = time.time()
+    if t - _shadow_last.get(route, 0) < SHADOW_EVERY:
+        return
+    _shadow_last[route] = t
+    task = asyncio.create_task(_shadow_compare(route, path, qs, py_body))
+    _shadow_tasks.add(task)
+    task.add_done_callback(_shadow_tasks.discard)
+
+
+async def _shadow_compare(route: str, path: str, qs: str, py_body: bytes) -> None:
+    import json
+    st = SHADOW.setdefault(route, {"same": 0, "diff": 0, "skip": 0, "fail": 0})
+    try:
+        py = json.loads(py_body)
+    except ValueError:
+        return
+    try:
+        from services.worker_client import shared_client
+        r = await shared_client().get(f"{BASE}/rs{path}" + (f"?{qs}" if qs else ""), timeout=8)
+    except Exception as e:
+        st["fail"] += 1
+        return
+    if r.status_code == 409:
+        st["skip"] += 1                     # Rust 가 '이건 Python 이' 라고 한 경우
+        return
+    if r.status_code != 200:
+        st["fail"] += 1
+        _shadow_log(route, f"Rust {r.status_code}: {r.text[:300]}", st["fail"])
+        return
+    try:
+        rs = r.json()
+    except ValueError:
+        st["fail"] += 1
+        return
+    if rs == py:
+        st["same"] += 1
+        return
+    st["diff"] += 1
+    _shadow_log(route, f"다름 {path}?{qs}\n  Python={json.dumps(py, ensure_ascii=False)[:1500]}\n  Rust  ={json.dumps(rs, ensure_ascii=False)[:1500]}", st["diff"])
+
+
+def _shadow_log(route: str, msg: str, n: int) -> None:
+    if n > 5 and n % 100:
+        return
+    try:
+        from datetime import datetime, timedelta, timezone
+        p = os.path.join(_ROOT, "logs", "rust_shadow_routes.log")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now(timezone(timedelta(hours=9))):%Y-%m-%d %H:%M:%S}] {route} {msg}\n")
+    except OSError:
+        pass
+
+
+def shadow_line() -> str | None:
+    if not SHADOW:
+        return None
+    tot = {k: sum(v[k] for v in SHADOW.values()) for k in ("same", "diff", "skip", "fail")}
+    line = f"🌒 그림자 비교 (주소 {len(_jobs['shadow'])}개): 같음 {tot['same']} · 다름 {tot['diff']}"
+    if tot["skip"]:
+        line += f" · Python 몫 {tot['skip']}"
+    if tot["fail"]:
+        line += f" · Rust 실패 {tot['fail']}"
+    bad = [r for r, v in SHADOW.items() if v["diff"] or v["fail"]]
+    if bad:
+        line += "\n   다른 곳: " + ", ".join(bad[:6]) + " (logs/rust_shadow_routes.log)"
+    return line
 
 
 # 🦀 Rust 먼저 · Python 보조 - 몇 번 Rust 가 답했고 몇 번 Python 이 대신 답했나 (/update)
@@ -153,6 +243,9 @@ async def status_line() -> str:
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
+    sh = shadow_line()
+    if sh:
+        line += "\n" + sh
     if FIRST["rust"] or FIRST["python"]:
         line += f"\n🦀 Rust 먼저 (웹 주소 {len(_jobs['routes'])}개): Rust 가 {FIRST['rust']}번 답함 · Python 이 {FIRST['python']}번 대신 답함"
     try:

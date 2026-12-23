@@ -61,6 +61,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "jobs": if retrace::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(["retrace"]) } else { json!([]) },
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES,
+        "shadow": SHADOW,
     }))
 }
 
@@ -582,6 +583,182 @@ async fn trade_group(State(s): State<Shared>, Path(gid): Path<String>) -> Respon
     }
 }
 
+/// 🌒 그림자 - Python 이 답하고, 같은 요청을 Rust 도 받아 두 답이 같은지만 맞춰 봄 (main.py _RustFirst · 다르면 logs/rust_shadow_routes.log)
+///   며칠 동안 다름 0 이면 ROUTES 로 옮김
+const SHADOW: [&str; 7] = [
+    "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
+    "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
+];
+
+/// 📒 GET /rs/trades/{trade_id}
+async fn trade_one(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    let Ok(id) = id.parse::<i64>() else { return err(StatusCode::UNPROCESSABLE_ENTITY, "거래 번호가 숫자가 아니에요") };
+    match with_db(&s, move |c| trades::one(c, id)).await {
+        Ok(Some(v)) => Json(v).into_response(),
+        Ok(None) => err(StatusCode::NOT_FOUND, &format!("trade not found: {id}")),
+        Err(r) => r,
+    }
+}
+
+/// 👤 GET /rs/accounts/default - {account_number, broker_id, is_default} (AccountOut)
+async fn account_default(State(s): State<Shared>) -> Response {
+    let r = with_db(&s, |c| {
+        let mut st = c.prepare("SELECT account_number, broker_id, is_default FROM accounts WHERE is_default = 1")?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .await;
+    match r {
+        Ok(rows) if rows.len() == 1 => match &rows[0] {
+            (Some(n), Some(b), Some(d)) => Json(json!({"account_number": n, "broker_id": b, "is_default": *d != 0})).into_response(),
+            _ => err(StatusCode::CONFLICT, "값이 비어 있음 - Python 이 답함"),
+        },
+        Ok(_) => err(StatusCode::CONFLICT, "기본 계좌가 없거나 여러 개 - Python 이 답함"),
+        Err(r) => r,
+    }
+}
+
+/// 📊 GET /rs/backtest/{key}/tags - {tags, names} (api/backtest_router.py _tags_load)
+async fn backtest_tags(State(s): State<Shared>, Path(key): Path<String>) -> Response {
+    if !valid_key(&key) {
+        return err(StatusCode::BAD_REQUEST, "이름이 잘못됐어요");
+    }
+    let p = s.data.join("backtest").join(format!("{key}.tags.json"));
+    let empty = json!({"tags": {}, "names": []});
+    let Ok(b) = std::fs::read(&p) else { return Json(empty).into_response() };
+    let Ok(Value::Object(d)) = serde_json::from_slice::<Value>(&b) else { return err(StatusCode::CONFLICT, "파일이 애매함 - Python 이 답함") };
+    let or = |k: &str, dflt: Value| match d.get(k) {
+        Some(v) if !matches!(v, Value::Null | Value::Bool(false)) && v != &json!({}) && v != &json!([]) && v != &json!("") && v != &json!(0) => v.clone(),
+        _ => dflt,
+    };
+    Json(json!({"tags": or("tags", json!({})), "names": or("names", json!([]))})).into_response()
+}
+
+/// 🔑 GET /rs/trade-lock/phrases?type=checkin|consec_loss - 켜진 확인 문구 (session 은 Python 이 - 지금 구간을 봐야 함)
+async fn lock_phrases(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let t = q.get("type").cloned().unwrap_or_else(|| "checkin".into());
+    let types: Vec<&str> = match t.as_str() {
+        "checkin" => vec!["checkin"],
+        "consec_loss" => vec!["consec_loss", "checkin"],
+        _ => return err(StatusCode::CONFLICT, "이 종류는 Python 이 답함"),
+    };
+    let tt = t.clone();
+    let r = with_db(&s, move |c| {
+        let mut st = c.prepare(&format!("SELECT id, phrase, is_active, phrase_type FROM trade_lock_phrases WHERE is_active = 1 AND phrase_type IN ({}) ORDER BY id", vec!["?"; types.len()].join(",")))?;
+        let rows = st.query_map(rusqlite::params_from_iter(types.iter()), |r| Ok(json!({
+            "id": r.get::<_, i64>(0)?, "phrase": r.get::<_, String>(1)?, "is_active": r.get::<_, i64>(2)? != 0, "phrase_type": r.get::<_, String>(3)?,
+        })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+    .await;
+    match r {
+        Ok(rows) => {
+            let own: Vec<Value> = if tt == "consec_loss" { rows.iter().filter(|p| p["phrase_type"] == "consec_loss").cloned().collect() } else { vec![] };
+            Json(Value::Array(if own.is_empty() { rows } else { own })).into_response()
+        }
+        Err(r) => r,
+    }
+}
+
+fn guide_name_ok(n: &str) -> bool {
+    (1..=40).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+fn guide_read(n: &str) -> Option<String> {
+    if !guide_name_ok(n) {
+        return None;
+    }
+    let b = std::fs::read(std::path::Path::new("docs").join("guide").join(format!("{n}.md"))).ok()?;
+    String::from_utf8(b).ok().map(|t| t.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+fn guide_title(text: &str, n: &str) -> String {
+    text.lines().find(|l| l.starts_with("# ")).map(|l| l[2..].trim().to_string()).unwrap_or_else(|| n.to_string())
+}
+
+const GITHUB_GUIDE: &str = "https://github.com/traderko/trader-os/blob/main/docs/guide/";
+
+/// 📖 GET /rs/guide - 목차 (api/guide_router.py pages)
+async fn guide_list() -> Response {
+    let Ok(rd) = std::fs::read_dir(std::path::Path::new("docs").join("guide")) else { return Json(json!({"pages": [], "github": GITHUB_GUIDE})).into_response() };
+    let mut files: Vec<String> = rd.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|f| f.ends_with(".md")).map(|f| f[..f.len() - 3].to_string()).collect();
+    files.sort();
+    let idx = guide_read("README").unwrap_or_default();
+    let mut order: Vec<String> = Vec::new();
+    let mut rest = idx.as_str();
+    while let Some(i) = rest.find("](") {
+        rest = &rest[i + 2..];
+        let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+        if !name.is_empty() && rest[name.len()..].starts_with(".md") && files.contains(&name) && !order.contains(&name) {
+            order.push(name);
+        }
+    }
+    for f in &files {
+        if !order.contains(f) && f != "README" {
+            order.push(f.clone());
+        }
+    }
+    let mut out = Vec::new();
+    if files.iter().any(|f| f == "README") {
+        out.push(json!({"name": "README", "title": "가이드 처음 화면"}));
+    }
+    for n in order {
+        let t = guide_title(&guide_read(&n).unwrap_or_default(), &n);
+        out.push(json!({"name": n, "title": t}));
+    }
+    Json(json!({"pages": out, "github": GITHUB_GUIDE})).into_response()
+}
+
+/// 📖 GET /rs/guide/{name}
+async fn guide_page(Path(name): Path<String>) -> Response {
+    match guide_read(&name) {
+        Some(t) => Json(json!({"name": name, "title": guide_title(&t, &name), "markdown": t, "github": format!("{GITHUB_GUIDE}{name}.md")})).into_response(),
+        None => err(StatusCode::NOT_FOUND, "문서가 없습니다"),
+    }
+}
+
+/// Python round(x, 2) - 10진 글자로 반올림 (짝수 반올림은 아주 드문 경우라 그림자로 확인)
+fn round2(x: f64) -> f64 {
+    format!("{x:.2}").parse().unwrap_or(x)
+}
+
+/// 💝 GET /rs/donations - {rows (최근 순), now, total {month, year, all}, count} (services/donation.py)
+async fn donations(State(s): State<Shared>) -> Response {
+    let rows: Vec<Value> = match std::fs::read(s.data.join("donations.json")) {
+        Err(_) => vec![],
+        Ok(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(Value::Array(a)) => a,
+            Ok(_) => vec![],
+            Err(_) => return err(StatusCode::CONFLICT, "파일이 애매함 - Python 이 답함"),
+        },
+    };
+    // 모든 줄이 {at: 글자, cur: 글자, amount: 숫자} 일 때만 (아니면 Python 이 - 오류 모양까지 같게)
+    for r in &rows {
+        if !(r.get("at").map(|v| v.is_string()).unwrap_or(false) && r.get("cur").map(|v| v.is_string()).unwrap_or(false) && r.get("amount").map(|v| v.is_number()).unwrap_or(false)) {
+            return err(StatusCode::CONFLICT, "모양이 애매한 기록 - Python 이 답함");
+        }
+    }
+    let mut sorted = rows.clone();
+    sorted.sort_by(|a, b| b["at"].as_str().unwrap_or("").cmp(a["at"].as_str().unwrap_or("")));   // 안정 정렬 · 최근 순 (Python sorted reverse=True 와 같음)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + 9 * 3600;
+    let (y, m, d) = lock::civil_from_days(now.div_euclid(86_400));
+    let r = now.rem_euclid(86_400);
+    let now_s = format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}", r / 3600, r % 3600 / 60);
+    let sums = |prefix: &str| {
+        let mut out = serde_json::Map::new();
+        for r in &sorted {
+            if r["at"].as_str().unwrap().starts_with(prefix) {
+                let c = r["cur"].as_str().unwrap().to_string();
+                let prev = out.get(&c).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                out.insert(c, json!(round2(prev + r["amount"].as_f64().unwrap_or(0.0))));
+            }
+        }
+        Value::Object(out)
+    };
+    let total = json!({"month": sums(&format!("{y:04}-{m:02}")), "year": sums(&format!("{y:04}")), "all": sums("")});
+    Json(json!({"rows": sorted, "now": now_s, "total": total, "count": rows.len()})).into_response()
+}
+
 /// FastAPI bool 과 같게 (true/1/yes/on/t/y · false/0/no/off/f/n)
 fn fa_bool(v: Option<&String>) -> Option<bool> {
     match v?.trim().to_lowercase().as_str() {
@@ -673,6 +850,13 @@ fn app(state: Shared) -> Router {
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
         .route("/rs/trades", get(trades_list))
+        .route("/rs/trades/{trade_id}", get(trade_one))
+        .route("/rs/accounts/default", get(account_default))
+        .route("/rs/backtest/{key}/tags", get(backtest_tags))
+        .route("/rs/trade-lock/phrases", get(lock_phrases))
+        .route("/rs/guide", get(guide_list))
+        .route("/rs/guide/{name}", get(guide_page))
+        .route("/rs/donations", get(donations))
         .route("/rs/trades/balance-before", get(trades_balance))
         .route("/rs/trades/annual", get(trades_annual))
         .route("/rs/live/prefs", get(live_prefs).put(live_prefs_put))

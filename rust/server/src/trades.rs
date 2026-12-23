@@ -65,6 +65,21 @@ pub fn annual(c: &Connection, year: i64, all: bool, number: i64) -> rusqlite::Re
 }
 
 fn query(c: &Connection, start: &str, end: &str, aid: Option<i64>) -> rusqlite::Result<Value> {
+    let w = format!("open_time >= ?1 AND open_time < ?2 {}", if aid.is_some() { "AND account_id = ?3" } else { "" });
+    let mut args = vec![rusqlite::types::Value::Text(start.into()), rusqlite::types::Value::Text(end.into())];
+    if let Some(a) = aid {
+        args.push(rusqlite::types::Value::Integer(a));
+    }
+    query_where(c, &w, args)
+}
+
+/// 📒 GET /trades/{id} - 거래 하나 (없으면 None → 404)
+pub fn one(c: &Connection, id: i64) -> rusqlite::Result<Option<Value>> {
+    let v = query_where(c, "id = ?1", vec![rusqlite::types::Value::Integer(id)])?;
+    Ok(v.as_array().and_then(|a| a.first().cloned()))
+}
+
+fn query_where(c: &Connection, where_sql: &str, args: Vec<rusqlite::types::Value>) -> rusqlite::Result<Value> {
     let mut accs: HashMap<i64, Value> = HashMap::new();
     {
         let mut st = c.prepare(ACC_SQL)?;
@@ -75,8 +90,7 @@ fn query(c: &Connection, start: &str, end: &str, aid: Option<i64>) -> rusqlite::
     }
     let mut st = c.prepare(&format!(
         "SELECT id, ticket, symbol, position, magic, group_id, sl, tp, close_reason, balance_before, loss_aversion, volume, price_open, price_close, profit, commission, open_time, close_time, account_id
-         FROM trades WHERE open_time >= ?1 AND open_time < ?2 {} ORDER BY open_time, id",
-        if aid.is_some() { "AND account_id = ?3" } else { "" }
+         FROM trades WHERE {where_sql} ORDER BY open_time, id"
     ))?;
     let f = |r: &rusqlite::Row, i: usize| -> rusqlite::Result<Value> {
         Ok(match r.get_ref(i)? {
@@ -87,13 +101,7 @@ fn query(c: &Connection, start: &str, end: &str, aid: Option<i64>) -> rusqlite::
         })
     };
     let mut out: Vec<Value> = st
-        .query_map(rusqlite::params_from_iter(
-            [Value::from(start), Value::from(end)].into_iter().chain(aid.map(Value::from)).map(|v| match v {
-                Value::String(s) => rusqlite::types::Value::Text(s),
-                Value::Number(n) => rusqlite::types::Value::Integer(n.as_i64().unwrap_or(0)),
-                _ => rusqlite::types::Value::Null,
-            }),
-        ), |r| {
+        .query_map(rusqlite::params_from_iter(args), |r| {
             Ok(json!({
                 "id": r.get::<_, i64>(0)?, "ticket": r.get::<_, Option<i64>>(1)?, "symbol": r.get::<_, Option<String>>(2)?,
                 "position": r.get::<_, Option<String>>(3)?, "magic": r.get::<_, Option<i64>>(4)?, "group_id": r.get::<_, Option<i64>>(5)?,

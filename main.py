@@ -574,8 +574,26 @@ class _RustFirst:
         try:
             from services import rust_server
             hit = await rust_server.route_for(scope["method"], path)
+            shadow = None if hit or scope["method"] != "GET" else await rust_server.shadow_for("GET", path)
         except Exception:
-            hit = False
+            hit, shadow = False, None
+        if shadow:                                 # 🌒 그림자: Python 이 답하고, 답을 모아 두었다가 Rust 답과 맞춰 봄
+            got = {"status": 0, "json": False, "body": b""}
+
+            async def keep(msg):
+                if msg["type"] == "http.response.start":
+                    got["status"] = msg["status"]
+                    got["json"] = any(k.lower() == b"content-type" and b"json" in v for k, v in msg.get("headers", []))
+                elif msg["type"] == "http.response.body" and got["status"] == 200 and got["json"] and len(got["body"]) < 5_000_000:
+                    got["body"] += msg.get("body", b"")
+                await send(msg)
+            await self.app(scope, receive, keep)
+            if got["status"] == 200 and got["json"] and got["body"]:
+                try:
+                    rust_server.shadow_check(shadow, path, scope.get("query_string", b"").decode("latin-1"), got["body"])
+                except Exception:
+                    pass
+            return
         if not hit:
             return await self.app(scope, receive, send)
         body = b""
