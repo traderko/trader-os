@@ -14,6 +14,7 @@
 //!   POST /rs/debug/retrace  {cs, now, price, min_ratio, label, stats, top} → 계산 · 글 (Python 과 맞춰 보기용)
 //!
 //!   GET /rs/trades?year&month&account_number  그 달 거래 목록 (api/trade.py get_trades 와 같음 - src/trades.rs)
+//!   GET /rs/trades/balance-before?…  청산 직전 잔고 - 모두 저장돼 있을 때만 (아니면 409 → Python)
 //!   POST /rs/lock/state {account_id, now_us, cfg, highlight} → 잠금 판단 (6단계 그림자 - Python 이 맞춰 보기만 · src/lock.rs)
 //!
 //! DB (data/traderos.db): 읽기는 읽기 전용으로 엶 · 쓰기는 근거 이름 바꾸기만 (트랜잭션 하나로, Python 과 같이 써도 WAL · 기다리기 5초)
@@ -380,11 +381,77 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 7] = [
+const ROUTES: [&str; 11] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
-    "GET /trades",
+    "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
+    "GET /live/prefs", "GET /live/drawings/{group}",
 ];
+
+/// FastAPI bool 과 같게 (true/1/yes/on/t/y · false/0/no/off/f/n)
+fn fa_bool(v: Option<&String>) -> Option<bool> {
+    match v?.trim().to_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" | "t" | "y" => Some(true),
+        "0" | "false" | "no" | "off" | "f" | "n" => Some(false),
+        _ => None,
+    }
+}
+
+/// 📒 GET /rs/trades/annual?year&is_all&account_number
+async fn trades_annual(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).and_then(|v| v.trim().parse::<i64>().ok());
+    let (Some(y), Some(all), Some(n)) = (g("year"), fa_bool(q.get("is_all")), g("account_number")) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "year · is_all · account_number 가 필요해요");
+    };
+    match with_db(&s, move |c| trades::annual(c, y, all, n)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => err(StatusCode::NOT_FOUND, &e),
+        Err(r) => r,
+    }
+}
+
+/// data/<이름>.json 을 읽어 객체면 그대로 · 없으면 {} (Python 과 같음) · 못 읽으면(깨짐 등) 500 → Python 이 답함
+fn read_obj(s: &Shared, name: &str) -> Result<serde_json::Map<String, Value>, Response> {
+    match std::fs::read(s.data.join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "파일을 못 읽음")),
+        Ok(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(Value::Object(m)) => Ok(m),
+            Ok(_) => Ok(serde_json::Map::new()),
+            Err(_) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, "파일 모양이 이상함")),
+        },
+    }
+}
+
+/// 📈 GET /rs/live/prefs - 실시간 차트 설정 (data/ui_prefs.json · api/live_router.py prefs_get)
+async fn live_prefs(State(s): State<Shared>) -> Response {
+    match read_obj(&s, "ui_prefs.json") {
+        Ok(m) => Json(Value::Object(m)).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// 📈 GET /rs/live/drawings/{group} - 추세선 (data/drawings.json · api/live_router.py drawings)
+async fn live_drawings(State(s): State<Shared>, Path(group): Path<String>) -> Response {
+    match read_obj(&s, "drawings.json") {
+        Ok(mut m) => Json(m.remove(&group).unwrap_or(json!([]))).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// 📒 GET /rs/trades/balance-before - 모두 저장돼 있을 때만 Rust · 빈 게 있으면 409 → Python 이 채우기 시작
+async fn trades_balance(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).and_then(|v| v.trim().parse::<i64>().ok());
+    let (Some(y), Some(m), Some(n)) = (g("year"), g("month"), g("account_number")) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "year · month · account_number 가 필요해요");
+    };
+    match with_db(&s, move |c| trades::balance_before(c, y, m, n)).await {
+        Ok(Ok(Some(v))) => Json(v).into_response(),
+        Ok(Ok(None)) => err(StatusCode::CONFLICT, "저장 안 된 잔고가 있어요 - Python 이 채움"),
+        Ok(Err(e)) => err(StatusCode::NOT_FOUND, &e),
+        Err(r) => r,
+    }
+}
 
 /// 📒 GET /rs/trades?year&month&account_number - 그 달 거래 목록 (src/trades.rs)
 async fn trades_list(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
@@ -411,6 +478,10 @@ fn app(state: Shared) -> Router {
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
         .route("/rs/trades", get(trades_list))
+        .route("/rs/trades/balance-before", get(trades_balance))
+        .route("/rs/trades/annual", get(trades_annual))
+        .route("/rs/live/prefs", get(live_prefs))
+        .route("/rs/live/drawings/{group}", get(live_drawings))
         .with_state(state)
 }
 
