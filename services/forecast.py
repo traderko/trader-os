@@ -455,7 +455,9 @@ async def loop() -> None:
     await asyncio.sleep(90)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("forecast"):      # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/fc.rs)
+                await check_once()
         except Exception as e:
             print(f"[forecast] 확인 실패: {e}")
         await asyncio.sleep(LOOP_SEC)

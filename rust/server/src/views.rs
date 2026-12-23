@@ -20,6 +20,7 @@ fn load_json(p: &Path) -> Result<Option<Value>, ()> {
 const SIZE_KR: &str = r#"{"big": "큰 장", "mid": "보통", "small": "작은 장"}"#;
 const SHAPE_KR: &str = r#"{"trend": "추세일", "mid": "보통", "box": "박스일"}"#;
 const DIR_KR: &str = r#"{"up": "상승", "down": "하락", "none": "모름"}"#;
+pub const COND_KR_PUB: &str = COND_KR;
 const COND_KR: &str = r#"{
     "r1:narrow": "어제 폭이 좁았음 (평소 0.7배 미만)", "r1:wide": "어제 폭이 넓었음 (평소 1.5배 이상)", "r1:norm": "어제 폭 보통",
     "nr7": "어제 NR7 (7일 중 가장 좁음)", "inside": "어제 인사이드 데이", "t1": "어제 추세일",
@@ -46,6 +47,10 @@ fn sym_groups(st: &Value) -> Vec<Value> {
 }
 
 /// _glabel - None = 애매 (key 가 글자가 아님 등)
+pub fn glabel_pub(st: &Value, g: &str) -> Option<Value> {
+    glabel(st, g)
+}
+
 fn glabel(st: &Value, g: &str) -> Option<Value> {
     for x in sym_groups(st) {
         match &x["key"] {
@@ -125,6 +130,20 @@ pub fn forecast(data: &Path) -> Option<Value> {
         Some(v) => v,
         None => json!({"days": {}, "stats": {}}),
     };
+    let out = forecast_view(data, &st, &d, &groups)?;
+    Some(json!({
+        "cfg": {"enabled": enabled, "groups": groups},
+        "groups": out,
+        "size": serde_json::from_str::<Value>(SIZE_KR).unwrap(),
+        "shape": serde_json::from_str::<Value>(SHAPE_KR).unwrap(),
+        "dir": serde_json::from_str::<Value>(DIR_KR).unwrap(),
+        "cond": serde_json::from_str::<Value>(COND_KR).unwrap(),
+    }))
+}
+
+
+/// forecast.view(d, groups) - {group: {label, day, auto, mine, bt, from, days, tally}}
+pub fn forecast_view(_data: &Path, st: &Value, d: &Value, groups: &[String]) -> Option<Map<String, Value>> {
     let d = d.as_object()?;
     let empty = Map::new();
     let days = match d.get("days") {
@@ -138,7 +157,7 @@ pub fn forecast(data: &Path) -> Option<Value> {
         _ => return None,
     };
     let mut out = Map::new();
-    for g in &groups {
+    for g in groups {
         // today_key
         let mut ks: Vec<&String> = vec![];
         for (k, row) in days {
@@ -162,21 +181,14 @@ pub fn forecast(data: &Path) -> Option<Value> {
         };
         let get = |m: &Map<String, Value>, key: &str| m.get(key).cloned().unwrap_or(Value::Null);
         out.insert(g.clone(), json!({
-            "label": glabel(&st, g)?,
+            "label": glabel(st, g)?,
             "day": k.map(|k| json!(k.split('|').next().unwrap_or(""))).unwrap_or(Value::Null),
             "auto": get(&row, "auto"), "mine": get(&row, "mine"),
             "bt": get(&gst, "bt"), "from": get(&gst, "from"), "days": get(&gst, "days"),
             "tally": tally(days, g)?,
         }));
     }
-    Some(json!({
-        "cfg": {"enabled": enabled, "groups": groups},
-        "groups": out,
-        "size": serde_json::from_str::<Value>(SIZE_KR).unwrap(),
-        "shape": serde_json::from_str::<Value>(SHAPE_KR).unwrap(),
-        "dir": serde_json::from_str::<Value>(DIR_KR).unwrap(),
-        "cond": serde_json::from_str::<Value>(COND_KR).unwrap(),
-    }))
+    Some(out)
 }
 
 // ── 🕰 거래 시간 ──
