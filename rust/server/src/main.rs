@@ -381,12 +381,53 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 11] = [
+const ROUTES: [&str; 13] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
     "GET /live/prefs", "GET /live/drawings/{group}",
+    "GET /notes", "GET /trade-groups/{group_id}",
 ];
+
+/// 📘 GET /rs/notes?book=me|mudda|pro|jikill - services/notes.py info() 와 같음 {text, updated, book}
+///   파일이 없거나 (기본 글) · 예전 노트 나누기(_migrate)가 필요하면 409 → Python 이 답함
+async fn notes_get(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let books = [("me", "notes.md"), ("mudda", "notes_mudda.md"), ("pro", "notes_mudda_pro.md"), ("jikill", "notes_jikill.md")];
+    let want = q.get("book").map(|s| s.as_str()).unwrap_or("me");
+    let (book, file) = books.iter().find(|(b, _)| *b == want).copied().unwrap_or(books[0]);
+    if !s.data.join("notes_jikill.md").exists() && s.data.join("notes.md").exists() {
+        return err(StatusCode::CONFLICT, "노트 나누기가 필요할 수 있어요 - Python 이 답함");
+    }
+    let p = s.data.join(file);
+    let (bytes, meta) = match (std::fs::read(&p), std::fs::metadata(&p)) {
+        (Ok(b), Ok(m)) => (b, m),
+        _ => return err(StatusCode::CONFLICT, "노트 파일이 없어요 - Python 이 기본 글로 답함"),
+    };
+    let Ok(text) = String::from_utf8(bytes) else { return err(StatusCode::INTERNAL_SERVER_ERROR, "노트 글자를 못 읽음") };
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");      // Python 글자 파일 읽기와 같게
+    let updated = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| {
+        let k = d.as_secs() as i64 + 9 * 3600;
+        let (y, m, dd) = lock::civil_from_days(k.div_euclid(86_400));
+        let r = k.rem_euclid(86_400);
+        format!("{y:04}-{m:02}-{dd:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
+    });
+    Json(json!({"text": text, "updated": updated, "book": book})).into_response()
+}
+
+/// 📦 GET /rs/trade-groups/{group_id} - 묶음의 거래 id (api/trade_group.py get_group)
+async fn trade_group(State(s): State<Shared>, Path(gid): Path<String>) -> Response {
+    let Ok(gid) = gid.parse::<i64>() else { return err(StatusCode::UNPROCESSABLE_ENTITY, "묶음 번호가 숫자가 아니에요") };
+    let r = with_db(&s, move |c| {
+        let mut st = c.prepare("SELECT id FROM trades WHERE group_id = ? ORDER BY open_time, id")?;
+        let ids = st.query_map([gid], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ids)
+    })
+    .await;
+    match r {
+        Ok(ids) => Json(json!({"group_id": gid, "trade_ids": ids})).into_response(),
+        Err(r) => r,
+    }
+}
 
 /// FastAPI bool 과 같게 (true/1/yes/on/t/y · false/0/no/off/f/n)
 fn fa_bool(v: Option<&String>) -> Option<bool> {
@@ -482,6 +523,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/trades/annual", get(trades_annual))
         .route("/rs/live/prefs", get(live_prefs))
         .route("/rs/live/drawings/{group}", get(live_drawings))
+        .route("/rs/notes", get(notes_get))
+        .route("/rs/trade-groups/{group_id}", get(trade_group))
         .with_state(state)
 }
 
