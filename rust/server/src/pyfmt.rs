@@ -58,6 +58,11 @@ pub fn float(v: &Value) -> Option<Result<f64, ()>> {
     }
 }
 
+/// Python x ** y (C 의 pow 를 그대로 - 컴파일러가 x ** 0.5 를 sqrt 로 바꾸지 않게)
+pub fn pypow(x: f64, y: f64) -> f64 {
+    x.powf(std::hint::black_box(y))
+}
+
 /// Python int(v)
 pub fn int(v: &Value) -> Option<Result<i64, ()>> {
     match v {

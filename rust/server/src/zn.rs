@@ -68,13 +68,18 @@ fn floordiv(x: f64, y: f64) -> f64 {
     }
 }
 
+/// Python float // (밖에서 씀)
+pub(crate) fn floordiv_pub(x: f64, y: f64) -> f64 {
+    floordiv(x, y)
+}
+
 fn binw(g: &str) -> f64 {
     match g { "nasdaq" => 20.0, "gold" => 2.0, "oil" => 0.1, "btc" => 200.0, _ => 1.0 }
 }
 
 // ── 봉 (grid._candles_mt5 - 거래량 포함) ──
-async fn candles(http: &reqwest::Client, aid: i64, group: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Bar>, String> {
-    let code = match tf { "2m" => "M2", "5m" => "M5", "10m" => "M10", "1h" => "H1", _ => return Err("tf".into()) };
+pub(crate) async fn candles(http: &reqwest::Client, aid: i64, group: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Bar>, String> {
+    let code = match tf { "2m" => "M2", "5m" => "M5", "10m" => "M10", "1h" => "H1", "2h" => "H2", _ => return Err("tf".into()) };
     let url = format!("http://127.0.0.1:{}/rates", crate::WORKER_PORT_BASE + aid);
     let r = http.get(url).query(&[("symbol", group), ("timeframe", code), ("from_ts", &crate::sess::iso_utc(start)), ("to_ts", &crate::sess::iso_utc(end))])
         .timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
@@ -96,12 +101,12 @@ async fn candles(http: &reqwest::Client, aid: i64, group: &str, tf: &str, start:
 }
 
 // ── 계산 ──
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct Peak {
     pub lo: f64,
     pub hi: f64,
     pub mid: f64,
+    #[allow(dead_code)]
     pub vol: f64,
     pub ma: bool,
 }
@@ -270,7 +275,7 @@ fn find_am(h1: &[Bar]) -> Vec<Z> {
 
 fn sd(xs: &[f64]) -> f64 {
     let m = psum(xs.iter().copied()) / xs.len() as f64;
-    (psum(xs.iter().map(|x| (x - m) * (x - m))) / xs.len() as f64).powf(0.5)
+    crate::pyfmt::pypow(psum(xs.iter().map(|x| crate::pyfmt::pypow(x - m, 2.0))) / xs.len() as f64, 0.5)
 }
 
 fn find_bob(h1: &[Bar]) -> Vec<Z> {
@@ -368,7 +373,7 @@ fn iso_week(day: i64) -> (i64, i64) {
     (y, (thu - jan1) / 7 + 1)
 }
 
-fn key_levels(h1: &[Bar]) -> Vec<(String, f64)> {
+pub(crate) fn key_levels(h1: &[Bar]) -> Vec<(String, f64)> {
     let mut days: BTreeMap<i64, (Option<f64>, f64, f64)> = BTreeMap::new();
     let mut weeks: BTreeMap<(i64, i64), (Option<f64>, f64, f64)> = BTreeMap::new();
     for c in h1 {
@@ -402,7 +407,6 @@ fn key_levels(h1: &[Bar]) -> Vec<(String, f64)> {
     out
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct R {
     pub boxes: Vec<BoxZ>,
@@ -424,9 +428,14 @@ pub fn reset() {
 
 /// zones.compute(aid, group, now) - 저장해 둔 것은 1시간 (지금 장 시가박스가 다 만들어지면 새로)
 pub async fn compute(http: &reqwest::Client, aid: i64, group: &str, now: f64, days: i64, fresh: bool) -> Result<R, String> {
+    compute_c(http, aid, group, now, days, fresh, true).await
+}
+
+/// cache=false: 지난 시점 (매매일지) - 저장된 결과를 쓰지도 덮어쓰지도 않음
+pub async fn compute_c(http: &reqwest::Client, aid: i64, group: &str, now: f64, days: i64, fresh: bool, cache: bool) -> Result<R, String> {
     let sid = crate::sess::current_session(now);
     let opened = sid.and_then(|s| crate::sess::session_open(s, now));
-    let hit = CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&(group.to_string(), days)).cloned());
+    let hit = if cache { CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&(group.to_string(), days)).cloned()) } else { None };
     let box_done = opened.map(|o| ((o.div_euclid(3600) + 1) * 3600) as f64);
     let stale_box = matches!((&hit, box_done), (Some(h), Some(bd)) if h.0 < bd && bd <= now);
     if let Some(h) = &hit {
@@ -471,7 +480,9 @@ pub async fn compute(http: &reqwest::Client, aid: i64, group: &str, now: f64, da
     }
     let trend = match (ma, ma_old) { (Some(a), Some(b)) => Some(if a > b { "up" } else { "down" }), _ => None };
     let r = R { boxes, zones: peaks, ma, am, bob, usrev, levels, trend, atr };
-    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert((group.to_string(), days), (now, r.clone()));
+    if cache {
+        CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert((group.to_string(), days), (now, r.clone()));
+    }
     Ok(r)
 }
 
@@ -584,7 +595,8 @@ fn short(l: &Lv) -> String {
     }.to_string()
 }
 
-fn label(st: &Value, g: &str) -> String {
+/// symbols.group_by_key(g) (없으면 {})
+pub(crate) fn group_info(st: &Value, g: &str) -> Value {
     let groups = match st.get("symbols") {
         Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => a.clone(),
         _ => vec![
@@ -592,7 +604,11 @@ fn label(st: &Value, g: &str) -> String {
             json!({"key": "oil", "label": "오일", "icon": "🛢️"}), json!({"key": "btc", "label": "비트", "icon": "₿"}),
         ],
     };
-    let x = groups.into_iter().find(|x| x["key"].as_str() == Some(g)).unwrap_or(json!({}));
+    groups.into_iter().find(|x| x["key"].as_str() == Some(g)).unwrap_or(json!({}))
+}
+
+pub(crate) fn label(st: &Value, g: &str) -> String {
+    let x = group_info(st, g);
     let icon = x.get("icon").map(crate::settings::py_str).unwrap_or_default();
     let lab = x.get("label").map(crate::settings::py_str).unwrap_or_else(|| g.to_string());
     format!("{icon} {lab}").trim().to_string()
@@ -696,7 +712,7 @@ async fn profit_positions(data: &Path, http: &reqwest::Client, st: &Value, group
     out
 }
 
-async fn price2(http: &reqwest::Client, aid: i64, g: &str, now: f64, wall: f64) -> Option<(f64, f64)> {
+pub(crate) async fn price2(http: &reqwest::Client, aid: i64, g: &str, now: f64, wall: f64) -> Option<(f64, f64)> {
     let cs = candles(http, aid, g, "2m", now - 1800.0, now).await.ok()?;
     let last = cs.last()?;
     if wall - last.t as f64 > 1800.0 {
@@ -717,6 +733,48 @@ fn load(data: &Path) -> Map<String, Value> {
     d
 }
 
+fn days_of(st: &Map<String, Value>) -> i64 {
+    match st.get("days") { Some(v) => match crate::pyfmt::int(v) { Some(Ok(d)) if d > 0 => d, _ => 20 }, None => 20 }
+}
+
+/// zones._load()["days"]
+pub(crate) fn zones_days(data: &Path) -> i64 {
+    days_of(&load(data))
+}
+
+/// zones._entry_zones - 진입 위치를 잴 매물대 [(이름, lo, hi)] (뉴스 선은 뺌)
+pub(crate) fn entry_zones(r: &R) -> Vec<(String, f64, f64)> {
+    let mut out: Vec<(String, f64, f64)> = vec![];
+    for b in &r.boxes {
+        out.push((if b.range { "횡보 구간" } else { "박스" }.into(), b.lo, b.hi));
+    }
+    for z in &r.am {
+        if !z.news {
+            out.push((format!("AM {}", if z.side == 1 { "저항" } else { "지지" }), z.lo, z.hi));
+        }
+    }
+    for z in &r.bob {
+        if !z.news {
+            out.push((if z.side == 1 { "상승 BOB" } else { "하락 BOB" }.into(), z.lo, z.hi));
+        }
+    }
+    for z in &r.usrev {
+        out.push(("미장 되돌림봉".into(), z.lo, z.hi));
+    }
+    out.retain(|z| z.2 > z.1);
+    out
+}
+
+/// zones._price 의 지금 가격 (2분봉 끝 종가 · 30분 넘게 묵었으면 None)
+pub(crate) async fn price_now(http: &reqwest::Client, aid: i64, g: &str, now: f64, wall: f64) -> Option<f64> {
+    let cs = candles(http, aid, g, "2m", now - 1800.0, now).await.ok()?;
+    let last = cs.last()?;
+    if wall - last.t as f64 > 1800.0 {
+        return None;
+    }
+    last.c
+}
+
 fn save(data: &Path, d: &Map<String, Value>) {
     let tmp = data.join("zones.json.tmp");
     if let Ok(s) = serde_json::to_string(d) {
@@ -724,6 +782,17 @@ fn save(data: &Path, d: &Map<String, Value>) {
             let _ = std::fs::rename(&tmp, data.join("zones.json"));
         }
     }
+}
+
+pub(crate) fn ktr_get(data: &Path, g: &str, wall: f64) -> Option<f64> {
+    let p = data.join("analysis.db");
+    if !p.exists() {
+        return None;
+    }
+    let c = rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let t = wall as i64;
+    c.query_row("SELECT ktr FROM ktr WHERE symbol=? AND tf=? AND ktr>0 AND open_ts<=? AND open_ts>=? ORDER BY open_ts DESC LIMIT 1",
+                rusqlite::params![format!("group:{g}"), "1h", t, t - 4 * 86400], |r| r.get::<_, Option<f64>>(0)).ok().flatten().filter(|x| *x != 0.0)
 }
 
 fn ktr_val(data: &Path, g: &str, now: f64) -> String {
@@ -750,7 +819,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
     }
     let Ok(stg) = crate::settings::get(data) else { return };
     let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
-    let days = match st.get("days") { Some(v) => match crate::pyfmt::int(v) { Some(Ok(d)) if d > 0 => d, _ => 20 }, None => 20 };
+    let days = days_of(&st);
     let groups: Vec<String> = match st.get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => return };
     let mut sent = match st.get("sent") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
     let mut near_prev = match st.get("near") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };

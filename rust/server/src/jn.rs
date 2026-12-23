@@ -1,0 +1,1544 @@
+//! 📒 자동 매매일지 (services/journal.py _auto_once 와 같은 일) - 거래 묶음이 끝나면 (마지막 청산 1시간 뒤) 그림 + 규칙 점검을 텔레그램으로
+//!   묶음 · 줄 · 규칙 점검 (review) · 그림 (journal._render 가 services/rsplot.py 로 적던 모양 목록을 여기서 바로 만들어 src/chart.rs 로)
+//!   보낸 기록은 data/journal.json (Python 과 같은 파일) · 웹 일지 탭 · /일지 명령 · 카페 글은 그대로 Python
+//!   data/rust_journal.off 가 있으면 안 함
+
+use crate::zn::{Bar, R as ZR};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub static RUNNING: AtomicBool = AtomicBool::new(false);
+const GAP_SEC: f64 = 30.0 * 60.0;
+const SPAN_SEC: f64 = 4.0 * 3600.0;
+const END_SEC: f64 = 3600.0;
+const ROW_SEC: f64 = 90.0;
+const FLIP_SEC: f64 = 30.0 * 60.0;
+const REVENGE_SEC: f64 = 5.0 * 60.0;
+const MAX_ROWS: usize = 12;
+const LOOP_SEC: u64 = 300;
+const WARN_X: f64 = 1.5;
+const R_MIN_BAL: f64 = 50.0;
+const BG: &str = "#131722";
+const FG: &str = "#D1D4DC";
+const GRID: &str = "#2A2E39";
+const GRID_IN: &str = "#1F2430";
+const UP: &str = "#26A69A";
+const DN: &str = "#EF5350";
+const TL_RES: &str = "#F23645";
+const TL_SUP: &str = "#26A69A";
+const C_BOX: &str = "#7E8FD8";
+const C_RANGE: &str = "#F0A030";
+const C_LV: &str = "#C8B040";
+const C_OB: &str = "#29B6F6";
+const C_MA: &str = "#7CFC00";
+const C_AM_R: &str = "#FF5252";
+const C_AM_S: &str = "#26C281";
+const C_BOB_U: &str = "#00E676";
+const C_BOB_D: &str = "#FF4081";
+const C_BULL: &str = "#00FF00";
+const C_BEAR: &str = "#F23645";
+const C_MA120: &str = "#FF9800";
+const C_BB4: &str = "#B22833";
+const C_BB20: &str = "#B8B8B8";
+const OSC_RSI: &str = "#7E57C2";
+const OSC_PLUS: &str = "#00E676";
+const OSC_MINUS: &str = "#F23645";
+const OSC_GRAY: &str = "#787B86";
+const OSC_BAND: &str = "#9C27B0";
+const FIG_W: f64 = 20.1;
+const AX_L: f64 = 0.81;
+const COL_W: f64 = 8.2;
+const COL_GAP: f64 = 0.6;
+const CH_H: f64 = 7.4;
+const FIG_TOP: f64 = 0.9;
+const ROW2_H: f64 = 3.6;
+const RULES_H: f64 = 3.5;
+const OSC_H: f64 = 1.4;
+const OSC_GAP: f64 = 0.12;
+const H1_MIN: i64 = 12;
+const H1_MAX: i64 = 60;
+const H1_BARS: i64 = 40;
+const DPI: f64 = 100.0;
+
+fn fsum(xs: impl IntoIterator<Item = f64>) -> f64 {
+    crate::live::fsum(xs)
+}
+
+fn now_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn step_of(g: &str) -> Option<f64> {
+    match g { "gold" => Some(10.0), "nasdaq" => Some(100.0), "oil" => Some(1.0), _ => None }
+}
+
+fn label_of(g: &str) -> String {
+    match g { "gold" => "골드", "nasdaq" => "나스닥", "oil" => "오일", "btc" => "비트", o => o }.to_string()
+}
+
+/// KST 시각 글자 (strftime)
+fn kst(t: f64, fmt: &str) -> String {
+    let s = t.floor() as i64 + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
+    let r = s.rem_euclid(86400);
+    let (h, mi) = (r / 3600, r % 3600 / 60);
+    match fmt {
+        "%H:%M" => format!("{h:02}:{mi:02}"),
+        "%m/%d" => format!("{m:02}/{d:02}"),
+        "%m/%d %H:%M" => format!("{m:02}/{d:02} {h:02}:{mi:02}"),
+        "%m/%d %H시" => format!("{m:02}/{d:02} {h:02}시"),
+        _ => String::new(),
+    }
+}
+
+fn kst_wd(t: f64) -> i64 {
+    crate::lock::weekday((t.floor() as i64 + 9 * 3600).div_euclid(86400))
+}
+
+// ══ 거래 ══
+#[derive(Clone, Debug)]
+pub struct Tr {
+    pub ticket: i64,
+    pub open: f64,
+    pub close: f64,
+    pub side: String,
+    pub vol: f64,
+    pub po: f64,
+    pub pc: f64,
+    pub pnl: f64,
+    pub bal: f64,
+}
+
+fn db_ts(s: &str) -> Option<f64> {
+    let us = crate::lock::parse_kst(s)? + 9 * 3_600_000_000;
+    Some(us as f64 / 1e6)
+}
+
+fn sql_dt(t: f64) -> String {
+    // datetime.fromtimestamp(t, UTC) - 소수 부분을 마이크로초로 (짝수 쪽 반올림)
+    let mut s = t.floor() as i64;
+    let mut f = py_round0((t - t.floor()) * 1e6) as i64;
+    if f >= 1_000_000 {
+        s += 1;
+        f -= 1_000_000;
+    }
+    let (y, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
+    let r = s.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{f:06}", r / 3600, r % 3600 / 60, r % 60)
+}
+
+/// journal._trades - (계좌, 종목 묶음) → 거래들 (청산이 이 기간 안 · 보관한 계좌 빼고)
+fn trades(data: &Path, st: &Value, f: f64, t: f64) -> Option<Vec<((i64, String), Vec<Tr>)>> {
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let mut q = c.prepare("SELECT trades.ticket, trades.symbol, trades.position, trades.volume, trades.price_open, trades.price_close, trades.profit, \
+                           trades.open_time, trades.close_time, trades.commission, trades.balance_before, trades.account_id \
+                           FROM trades JOIN accounts ON accounts.id = trades.account_id \
+                           WHERE accounts.archived = 0 AND trades.close_time >= ? AND trades.close_time < ?").ok()?;
+    let mut out: Vec<((i64, String), Vec<Tr>)> = vec![];
+    let rows = q.query_map(rusqlite::params![sql_dt(f), sql_dt(t)], |r| {
+        Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<f64>>(3)?,
+            r.get::<_, Option<f64>>(4)?, r.get::<_, Option<f64>>(5)?, r.get::<_, Option<f64>>(6)?, r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?, r.get::<_, Option<f64>>(9)?, r.get::<_, Option<f64>>(10)?, r.get::<_, Option<i64>>(11)?))
+    }).ok()?;
+    for x in rows {
+        let (ticket, sym, pos, vol, po, pc, profit, ot, ct, com, bal, aid) = x.ok()?;
+        let Some(g) = crate::syms::group_of(st, sym.as_deref().unwrap_or("")) else { continue };
+        let (Some(ot), Some(ct)) = (ot, ct) else { continue };
+        let tr = Tr { ticket: ticket.unwrap_or(0), open: db_ts(&ot)?, close: db_ts(&ct)?, side: pos.unwrap_or_default().to_uppercase(), vol: vol.unwrap_or(0.0),
+                      po: po.unwrap_or(0.0), pc: pc.unwrap_or(0.0), pnl: profit.unwrap_or(0.0) + com.unwrap_or(0.0), bal: bal.unwrap_or(0.0) };
+        let key = (aid.unwrap_or(0), g);
+        match out.iter_mut().find(|e| e.0 == key) {
+            Some(e) => e.1.push(tr),
+            None => out.push((key, vec![tr])),
+        }
+    }
+    Some(out)
+}
+
+pub fn sessions(trades: &[Tr]) -> Vec<Vec<Tr>> {
+    let mut ts = trades.to_vec();
+    ts.sort_by(|a, b| a.open.partial_cmp(&b.open).unwrap());
+    let mut out: Vec<Vec<Tr>> = vec![];
+    let mut last_close: Option<f64> = None;
+    for t in ts {
+        if let (Some(lc), Some(last)) = (last_close, out.last()) {
+            if t.open - lc <= GAP_SEC && t.open - last[0].open <= SPAN_SEC {
+                last_close = Some(lc.max(t.close));
+                out.last_mut().unwrap().push(t);
+                continue;
+            }
+        }
+        last_close = Some(t.close);
+        out.push(vec![t]);
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    side: String,
+    open: f64,
+    close: f64,
+    vol: f64,
+    po: f64,
+    pc: f64,
+    pnl: f64,
+    n: i64,
+    x: f64,
+    over: bool,
+}
+
+fn rows(sess: &[Tr]) -> Vec<Row> {
+    let mut ts = sess.to_vec();
+    ts.sort_by(|a, b| a.open.partial_cmp(&b.open).unwrap().then(a.close.partial_cmp(&b.close).unwrap()));
+    let mut out: Vec<Row> = vec![];
+    for t in ts {
+        let idx = (0..out.len()).rev().find(|&i| out[i].side == t.side && (out[i].open - t.open).abs() <= ROW_SEC && (out[i].close - t.close).abs() <= ROW_SEC);
+        match idx {
+            None => out.push(Row { side: t.side.clone(), open: t.open, close: t.close, vol: t.vol, po: t.po, pc: t.pc, pnl: t.pnl, n: 1, x: 0.0, over: false }),
+            Some(i) => {
+                let r = &mut out[i];
+                let v = r.vol + t.vol;
+                r.po = (r.po * r.vol + t.po * t.vol) / v;
+                r.pc = (r.pc * r.vol + t.pc * t.vol) / v;
+                r.vol = v;
+                r.pnl += t.pnl;
+                r.n += 1;
+                r.close = r.close.max(t.close);
+            }
+        }
+    }
+    out
+}
+
+fn dir(side: &str) -> f64 {
+    if side == "BUY" { 1.0 } else { -1.0 }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct B {
+    t: i64,
+    o: Option<f64>,
+    h: f64,
+    l: f64,
+    c: Option<f64>,
+}
+
+fn excursion(r: &Row, m1: &[B]) -> (f64, f64) {
+    let d = dir(&r.side);
+    let a = crate::zn::floordiv_pub(r.open, 60.0) * 60.0;
+    let hs: Vec<&B> = m1.iter().filter(|c| a <= c.t as f64 && c.t as f64 <= r.close).collect();
+    if hs.is_empty() {
+        return (0.0, 0.0);
+    }
+    let hi = hs.iter().map(|c| c.h).fold(f64::NEG_INFINITY, f64::max);
+    let lo = hs.iter().map(|c| c.l).fold(f64::INFINITY, f64::min);
+    let fav = if d > 0.0 { hi - r.po } else { r.po - lo };
+    let adv = if d > 0.0 { r.po - lo } else { hi - r.po };
+    (0.0f64.max(fav), 0.0f64.max(adv))
+}
+
+fn zone_spot(is_buy: bool, price: f64, z: Option<&ZR>) -> &'static str {
+    let Some(z) = z else { return "?" };
+    let zs = crate::zn::entry_zones(z);
+    let inside: Vec<&(String, f64, f64)> = zs.iter().filter(|x| x.1 <= price && price <= x.2).collect();
+    if inside.is_empty() {
+        return "밖";
+    }
+    let mut b = inside[0];
+    for x in &inside[1..] {
+        if (is_buy && x.1 > b.1) || (!is_buy && x.2 < b.2) {
+            b = x;
+        }
+    }
+    let (lo, hi) = (b.1, b.2);
+    let mut f = (price - lo) / (hi - lo);
+    if !is_buy {
+        f = 1.0 - f;
+    }
+    if f <= 1.0 / 3.0 { "끝자락" } else if f <= 2.0 / 3.0 { "중간" } else { "불리" }
+}
+
+fn sess_bal(sess: &[Tr]) -> f64 {
+    let mut ts = sess.to_vec();
+    ts.sort_by(|a, b| a.close.partial_cmp(&b.close).unwrap());
+    ts.iter().find(|t| t.bal != 0.0).map(|t| t.bal).unwrap_or(0.0)
+}
+
+fn r_of(pnl: f64, bal: f64) -> Option<f64> {
+    if bal != 0.0 && bal >= R_MIN_BAL { Some(pnl / (bal * 0.01)) } else { None }
+}
+
+fn pnl_txt(pnl: f64, bal: f64, money: bool) -> String {
+    if money {
+        return format!("{}${}", crate::live::fc(pnl, 2, true), if bal > 0.0 { format!(" ({:+.1}%)", pnl / bal * 100.0) } else { String::new() });
+    }
+    if let Some(r) = r_of(pnl, bal) {
+        return format!("{:+.2}R", r);
+    }
+    let w = if pnl > 0.0 { "이익" } else if pnl < 0.0 { "손실" } else { "본전" };
+    format!("{w}{}", if bal > 0.0 { " (잔고가 작아 R 생략)" } else { "" })
+}
+
+struct Review {
+    lines: Vec<String>,
+    bad: Option<String>,
+    good: Option<String>,
+    bal: f64,
+    pnl: f64,
+}
+
+fn review(group: &str, sess: &[Tr], rs: &mut [Row], m1: &[B], cs: f64, z: Option<&ZR>, money: bool) -> Review {
+    let bal = sess_bal(sess);
+    let step = step_of(group);
+    let unit = match step { Some(s) if bal > 0.0 && cs > 0.0 => bal * 0.01 / (s * cs), _ => 0.0 };
+    let ml = if group == "nasdaq" { 0.1 } else { 0.01 };
+    let ueff = if unit != 0.0 { unit.max(ml) } else { 0.0 };
+    for r in rs.iter_mut() {
+        r.x = if unit != 0.0 { r.vol / unit } else { 0.0 };
+        r.over = ueff != 0.0 && r.vol > WARN_X * ueff + 1e-9;
+    }
+    let pnl = fsum(sess.iter().map(|t| t.pnl));
+    let (mut dd, mut dd_t) = (0.0f64, None::<i64>);
+    let t0 = sess.iter().map(|t| t.open).fold(f64::INFINITY, f64::min);
+    let t1 = sess.iter().map(|t| t.close).fold(f64::NEG_INFINITY, f64::max);
+    for c in m1 {
+        let ct = c.t as f64;
+        if !(t0 - 60.0 < ct && ct <= t1) {
+            continue;
+        }
+        let end = ct + 60.0;
+        let real = fsum(sess.iter().filter(|t| t.close <= ct).map(|t| t.pnl));
+        let mut flo = 0.0;
+        for t in sess {
+            if t.open < end && t.close > ct {
+                let worst = if t.side == "BUY" { c.l } else { c.h };
+                flo += (worst - t.po) * dir(&t.side) * t.vol * cs;
+            }
+        }
+        let v = real + flo;
+        if v < dd {
+            dd = v;
+            dd_t = Some(c.t);
+        }
+    }
+    let dd_pct = if bal > 0.0 { -dd / bal * 100.0 } else { 0.0 };
+    let mut stack = 0.0f64;
+    for t in sess {
+        let s = fsum(sess.iter().filter(|u| u.side == t.side && u.open <= t.open && t.open < u.close).map(|u| u.vol));
+        if s > stack {
+            stack = s;
+        }
+    }
+    let flips = rs.windows(2).filter(|w| w[0].side != w[1].side && w[1].open - w[0].open <= FLIP_SEC).count();
+    let mut revenge = 0;
+    for i in 0..rs.len() {
+        if rs[..i].iter().any(|p| p.pnl < 0.0 && 0.0 <= rs[i].open - p.close && rs[i].open - p.close <= REVENGE_SEC) {
+            revenge += 1;
+        }
+    }
+    let mut spots: Vec<(&'static str, i64)> = vec![];
+    for r in rs.iter() {
+        let k = zone_spot(r.side == "BUY", r.po, z);
+        match spots.iter_mut().find(|x| x.0 == k) {
+            Some(x) => x.1 += 1,
+            None => spots.push((k, 1)),
+        }
+    }
+    let sp = |k: &str| spots.iter().find(|x| x.0 == k).map(|x| x.1).unwrap_or(0);
+    let big = rs.iter().filter(|r| r.over).count();
+    let maxx = rs.iter().map(|r| r.x).fold(None, |a: Option<f64>, x| Some(match a { Some(a) if a >= x => a, _ => x })).unwrap_or(0.0);
+    let maxe = if ueff != 0.0 { rs.iter().map(|r| r.vol / ueff).fold(None, |a: Option<f64>, x| Some(match a { Some(a) if a >= x => a, _ => x })).unwrap_or(0.0) } else { 0.0 };
+    let wins = rs.iter().filter(|r| r.pnl > 0.0).count();
+    let loses = rs.iter().filter(|r| r.pnl < 0.0).count();
+    let mut lines = vec![format!("거래 {}건 · {}줄 · {wins}승 {loses}패 · {}", sess.len(), rs.len(),
+                                 if money { format!("손익 {}", pnl_txt(pnl, bal, true)) } else { format!("결과 {}", pnl_txt(pnl, bal, false)) })];
+    if unit != 0.0 {
+        lines.push(format!("비중 1% = {:.3}lot{} · 가장 큰 진입 {:.1}배 · 너무 큰 줄 {big}개", unit,
+                           if money { format!(" (잔고 ${})", crate::live::fc(bal, 0, false)) } else { String::new() }, maxx));
+        if unit < ml {
+            lines.push(format!("잔고가 작아 최소 {}lot 도 {:.1}% - 최소 랏 기준으로 봄", crate::pyfmt::g(ml), ml / unit));
+        }
+        lines.push(format!("같은 방향 최대 동시 {}lot = 1%의 {:.1}배", crate::pyfmt::g(stack), stack / unit));
+    }
+    lines.push(format!("묶음 손실 최대 {:.1}% (한도 10%){}", dd_pct, match dd_t { Some(t) if t != 0 => format!(" · {}", kst(t as f64, "%H:%M")), _ => String::new() }));
+    lines.push(format!("반대 방향 연속 진입 {flips}번 · 손절 5분 안 재진입 {revenge}번"));
+    if z.is_some() {
+        let mut s2 = spots.clone();
+        s2.sort_by(|a, b| b.1.cmp(&a.1));
+        lines.push(format!("매물대 위치: {}", s2.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(" · ")));
+    }
+    let bad = if dd_pct > 10.0 {
+        Some(format!("묶음 손실이 잔고의 {:.0}%까지 갔어요 - 10%에서 끊었어야 해요", dd_pct))
+    } else if ueff != 0.0 && maxe > 3.0 {
+        Some(format!("비중이 기준의 {:.0}배인 진입이 있었어요 - 랏을 {:.2}로", maxe, ueff))
+    } else if flips >= 3 {
+        Some(format!("30분 안에 방향을 {flips}번 바꿨어요 - 익절은 해도 반대 진입은 쉬기"))
+    } else if revenge >= 2 {
+        Some(format!("손절하고 5분 안에 {revenge}번 다시 들어갔어요"))
+    } else if sp("중간") + sp("불리") > sp("끝자락") {
+        Some("매물대 중간 · 불리한 쪽 진입이 끝자락보다 많았어요".into())
+    } else {
+        None
+    };
+    let mut best: Option<usize> = None;
+    for (i, r) in rs.iter().enumerate() {
+        if r.pnl > 0.0 && !r.over && best.map(|b| r.pnl > rs[b].pnl).unwrap_or(true) {
+            best = Some(i);
+        }
+    }
+    let good = best.map(|bi| {
+        let b = &rs[bi];
+        let (fav, _) = excursion(b, m1);
+        let p = pnl_txt(b.pnl, bal, money);
+        let p = p.split(" (").next().unwrap_or("").to_string();
+        format!("#{} {} {}lot → {p} ({:+.1}pt){}", bi + 1, b.side, crate::pyfmt::g(b.vol), (b.pc - b.po) * dir(&b.side),
+                if fav != 0.0 && (b.pc - b.po).abs() >= 0.5 * fav { " · 비중을 지킨 채 길게 들고 감" } else { "" })
+    });
+    Review { lines, bad, good, bal, pnl }
+}
+
+// ══ 시가박스 · 가격선 ══
+fn opening_boxes(c1h: &[B], t0: f64, t1: f64) -> Vec<(String, f64, f64, f64)> {
+    let mut out = vec![];
+    let mut seen: Vec<(&str, i64)> = vec![];
+    for (sid, nm) in [("asia", "아시아"), ("euro", "유로"), ("us", "미장")] {
+        let mut t = t1;
+        for _ in 0..8 {
+            let Some(op) = crate::sess::session_open(sid, t) else { break };
+            let ot = op as f64;
+            if ot < t0 - 86400.0 {
+                break;
+            }
+            if let Some(c) = c1h.iter().find(|c| c.t as f64 <= ot && ot < (c.t + 3600) as f64) {
+                if !seen.contains(&(sid, c.t)) {
+                    seen.push((sid, c.t));
+                    out.push((nm.to_string(), ot, c.h, c.l));
+                }
+            }
+            t = (op - 60) as f64;
+        }
+    }
+    out
+}
+
+fn merge_levels(levels: &[(String, f64)], tol: f64) -> Vec<(String, f64)> {
+    let mut ls = levels.to_vec();
+    ls.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    let mut out: Vec<(String, Vec<f64>, f64)> = vec![];
+    for (n, p) in ls {
+        if let Some(last) = out.last_mut() {
+            if p - last.2 <= tol {
+                last.0 += &format!(" · {n}");
+                last.1.push(p);
+                continue;
+            }
+        }
+        out.push((n, vec![p], p));
+    }
+    out.into_iter().map(|(n, ps, _)| { let k = ps.len() as f64; (n, fsum(ps) / k) }).collect()
+}
+
+// ══ 지표 ══
+fn sma(ts: &[i64], vs: &[f64], n: usize) -> HashMap<i64, f64> {
+    let mut out = HashMap::new();
+    let mut s = 0.0;
+    for i in 0..vs.len() {
+        s += vs[i];
+        if i >= n {
+            s -= vs[i - n];
+        }
+        if i + 1 >= n {
+            out.insert(ts[i], s / n as f64);
+        }
+    }
+    out
+}
+
+fn bbands(ts: &[i64], vs: &[f64], n: usize, k: f64) -> (HashMap<i64, f64>, HashMap<i64, f64>) {
+    let (mut up, mut dn) = (HashMap::new(), HashMap::new());
+    if vs.len() + 1 > n {
+        for i in n - 1..vs.len() {
+            let w = &vs[i + 1 - n..=i];
+            let m = fsum(w.iter().copied()) / n as f64;
+            let sd = crate::pyfmt::pypow(fsum(w.iter().map(|x| crate::pyfmt::pypow(x - m, 2.0))) / n as f64, 0.5);
+            up.insert(ts[i], m + k * sd);
+            dn.insert(ts[i], m - k * sd);
+        }
+    }
+    (up, dn)
+}
+
+struct Ind {
+    ma20: HashMap<i64, f64>,
+    ma120: HashMap<i64, f64>,
+    bb20u: HashMap<i64, f64>,
+    bb20l: HashMap<i64, f64>,
+    bb4u: HashMap<i64, f64>,
+    bb4l: HashMap<i64, f64>,
+}
+
+fn indicators(cs: &[B]) -> Option<Ind> {
+    let ts: Vec<i64> = cs.iter().map(|c| c.t).collect();
+    let cl: Option<Vec<f64>> = cs.iter().map(|c| c.c).collect();
+    let cl = cl?;
+    let mut op = vec![];
+    for (i, c) in cs.iter().enumerate() {
+        op.push(match c.o { Some(o) => o, None => if i > 0 { cs[i - 1].c? } else { c.c? } });
+    }
+    let (u20, d20) = bbands(&ts, &cl, 20, 2.0);
+    let (u4, d4) = bbands(&ts, &op, 4, 4.0);
+    Some(Ind { ma20: sma(&ts, &cl, 20), ma120: sma(&ts, &cl, 120), bb20u: u20, bb20l: d20, bb4u: u4, bb4l: d4 })
+}
+
+fn rma(src: &[Option<f64>], n: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; src.len()];
+    let mut prev: Option<f64> = None;
+    let mut win: Vec<f64> = vec![];
+    for (i, v) in src.iter().enumerate() {
+        match prev {
+            None => {
+                let Some(v) = v else {
+                    win.clear();
+                    continue;
+                };
+                win.push(*v);
+                if win.len() > n {
+                    win.remove(0);
+                }
+                if win.len() == n {
+                    let p = fsum(win.iter().copied()) / n as f64;
+                    prev = Some(p);
+                    out[i] = prev;
+                }
+            }
+            Some(p) => {
+                let p2 = v.unwrap_or(0.0) / n as f64 + p * (1.0 - 1.0 / n as f64);
+                prev = Some(p2);
+                out[i] = prev;
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, PartialEq)]
+struct Tl {
+    side: i64,
+    i1: i64,
+    p1: f64,
+    i2: i64,
+    p2: f64,
+}
+
+fn auto_trendlines(cs: &[B], upto: Option<usize>) -> Option<Vec<Tl>> {
+    let n = match upto { None => cs.len(), Some(u) => cs.len().min(u + 1) };
+    let (l, r, mx, brk) = (5usize, 5usize, 2usize, 0.15);
+    let mut tr: Vec<Option<f64>> = vec![None];
+    for i in 1..n {
+        let pc = cs[i - 1].c?;
+        tr.push(Some((cs[i].h - cs[i].l).max((cs[i].h - pc).abs()).max((cs[i].l - pc).abs())));
+    }
+    let atr = rma(&tr, 14);
+    let mut out: Vec<Tl> = vec![];
+    let (mut ph, mut pl): (Option<(i64, f64)>, Option<(i64, f64)>) = (None, None);
+    let is_ph = |i: usize| (i - l..=i + r).filter(|k| *k != i).all(|k| if k < i { cs[k].h < cs[i].h } else { cs[k].h <= cs[i].h });
+    let is_pl = |i: usize| (i - l..=i + r).filter(|k| *k != i).all(|k| if k < i { cs[k].l > cs[i].l } else { cs[k].l >= cs[i].l });
+    fn add(out: &mut Vec<Tl>, side: i64, a: (i64, f64), b: (i64, f64), mx: usize) {
+        out.push(Tl { side, i1: a.0, p1: a.1, i2: b.0, p2: b.1 });
+        let same: Vec<usize> = (0..out.len()).filter(|&k| out[k].side == side).collect();
+        if same.len() > mx {
+            out.remove(same[0]);
+        }
+    }
+    for j in l + r..n {
+        let i = j - r;
+        if is_ph(i) {
+            let p = (i as i64, cs[i].h);
+            if let Some(q) = ph {
+                if p.1 < q.1 {
+                    add(&mut out, 1, q, p, mx);
+                }
+            }
+            ph = Some(p);
+        }
+        if is_pl(i) {
+            let p = (i as i64, cs[i].l);
+            if let Some(q) = pl {
+                if p.1 > q.1 {
+                    add(&mut out, -1, q, p, mx);
+                }
+            }
+            pl = Some(p);
+        }
+        let gap = brk * atr[j].unwrap_or(0.0);
+        let cj = cs[j].c?;
+        for t in out.clone() {
+            let y = t.p1 + (t.p2 - t.p1) * (j as i64 - t.i1) as f64 / (t.i2 - t.i1) as f64;
+            if (t.side == 1 && cj > y + gap) || (t.side == -1 && cj < y - gap) {
+                if let Some(k) = out.iter().position(|x| *x == t) {
+                    out.remove(k);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn tl_window(full: &[B], win: &[B]) -> Option<Vec<Tl>> {
+    if win.is_empty() {
+        return Some(vec![]);
+    }
+    let mut idx = HashMap::new();
+    for (i, c) in full.iter().enumerate() {
+        idx.insert(c.t, i);
+    }
+    let (Some(&a), Some(&b)) = (idx.get(&win[0].t), idx.get(&win[win.len() - 1].t)) else { return Some(vec![]) };
+    Some(auto_trendlines(full, Some(b))?.into_iter().map(|t| Tl { i1: t.i1 - a as i64, i2: t.i2 - a as i64, ..t }).collect())
+}
+
+struct Osc {
+    rsi: HashMap<i64, f64>,
+    di: HashMap<i64, f64>,
+    bbu: HashMap<i64, f64>,
+    bbl: HashMap<i64, f64>,
+    bbm: HashMap<i64, f64>,
+}
+
+fn osc(cs: &[B]) -> Option<Osc> {
+    let cl: Option<Vec<f64>> = cs.iter().map(|c| c.c).collect();
+    let cl = cl?;
+    let ts: Vec<i64> = cs.iter().map(|c| c.t).collect();
+    let mut up = vec![None];
+    let mut dn = vec![None];
+    for i in 1..cl.len() {
+        up.push(Some((cl[i] - cl[i - 1]).max(0.0)));
+        dn.push(Some(-((cl[i] - cl[i - 1]).min(0.0))));
+    }
+    if cl.is_empty() {
+        up.clear();
+        dn.clear();
+    }
+    let (u, d) = (rma(&up, 14), rma(&dn, 14));
+    let mut rsi = HashMap::new();
+    for i in 0..cs.len() {
+        let (Some(ui), Some(di)) = (u[i], d[i]) else { continue };
+        rsi.insert(cs[i].t, if di == 0.0 { 100.0 } else if ui == 0.0 { 0.0 } else { 100.0 - 100.0 / (1.0 + ui / di) });
+    }
+    let sm = sma(&ts, &cl, 14);
+    let mut dts = vec![];
+    let mut dvs = vec![];
+    for i in 0..cs.len() {
+        if let Some(&m) = sm.get(&cs[i].t) {
+            if m != 0.0 {
+                dts.push(cs[i].t);
+                dvs.push(100.0 * (cl[i] - m) / m);
+            }
+        }
+    }
+    let (bbu, bbl) = bbands(&dts, &dvs, 20, 2.0);
+    let bbm = sma(&dts, &dvs, 20);
+    let di: HashMap<i64, f64> = dts.iter().copied().zip(dvs.iter().copied()).collect();
+    Some(Osc { rsi, di, bbu, bbl, bbm })
+}
+
+// ══ 그림 (services/rsplot.py 가 만들던 모양 목록) ══
+fn dash_of(ls: &str) -> Value {
+    match ls {
+        "--" => json!("--"),
+        "4,3" => json!([4.0, 3.0]),
+        "4,4" => json!([4.0, 4.0]),
+        "3,3" => json!([3.0, 3.0]),
+        _ => Value::Null,
+    }
+}
+
+struct Ax {
+    px: (f64, f64, f64, f64),
+    items: Vec<(f64, usize, Value)>,
+    xlim: (f64, f64),
+    ylim: (f64, f64),
+    face: Option<String>,
+    frame: String,
+    off: bool,
+    grid: Option<Value>,
+    yside: &'static str,
+    tick_color: String,
+    tick_size: f64,
+    xt: Option<Vec<f64>>,
+    xl: Option<Vec<String>>,
+    yt: Option<Vec<f64>>,
+    title: Option<Value>,
+    table: Option<Value>,
+}
+
+impl Ax {
+    fn new(rect: [f64; 4], w: f64, h: f64) -> Ax {
+        let [l, b, ww, hh] = rect;
+        Ax { px: (l * w, (1.0 - b - hh) * h, ww * w, hh * h), items: vec![], xlim: (0.0, 1.0), ylim: (0.0, 1.0), face: None, frame: "#000000".into(), off: false,
+             grid: None, yside: "left", tick_color: "#000000".into(), tick_size: 10.0, xt: None, xl: None, yt: None, title: None, table: None }
+    }
+    fn add(&mut self, z: f64, d: Value) {
+        let n = self.items.len();
+        self.items.push((z, n, d));
+    }
+    /// Rectangle 채움 (테두리 없음)
+    fn rect_fill(&mut self, x: f64, y: f64, w: f64, h: f64, col: &str, alpha: f64, z: f64) {
+        self.add(z, json!({"type": "rect", "x0": x, "x1": x + w, "lo": y.min(y + h), "hi": y.max(y + h), "color": col, "alpha": alpha}));
+    }
+    fn rect_edge(&mut self, x: f64, y: f64, w: f64, h: f64, col: &str, alpha: f64, lw: f64, ls: &str, z: f64) {
+        self.add(z, json!({"type": "rect", "x0": x, "x1": x + w, "lo": y.min(y + h), "hi": y.max(y + h),
+                           "edge": col, "edge_alpha": alpha, "edge_width": lw, "edge_dash": dash_of(ls)}));
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn plot(&mut self, pts: Vec<[f64; 2]>, col: &str, lw: f64, ls: &str, alpha: f64, z: f64, cap: &str) {
+        self.add(z, json!({"type": "line", "pts": pts, "color": col, "alpha": alpha, "width": lw, "dash": dash_of(ls), "cap": cap}));
+    }
+    fn vline(&mut self, x: f64, lo: f64, hi: f64, col: &str, lw: f64) {
+        self.add(2.0, json!({"type": "line", "pts": [[x, lo], [x, hi]], "color": col, "alpha": 1.0, "width": lw, "cap": "butt"}));
+    }
+    fn hline(&mut self, y: f64, col: &str, lw: f64, ls: &str, alpha: f64) {
+        self.add(2.0, json!({"type": "hline", "y": y, "color": col, "alpha": alpha, "width": lw, "dash": dash_of(ls)}));
+    }
+    fn hspan(&mut self, lo: f64, hi: f64, col: &str, alpha: f64) {
+        self.add(1.0, json!({"type": "hspan", "lo": lo, "hi": hi, "color": col, "alpha": alpha}));
+    }
+    fn fill(&mut self, xs: Vec<f64>, hi: Vec<f64>, lo: f64, col: &str, alpha: f64) {
+        let lo_v = vec![lo; xs.len()];
+        self.add(1.0, json!({"type": "fill", "xs": xs, "lo": lo_v, "hi": hi, "color": col, "alpha": alpha}));
+    }
+    fn marker(&mut self, x: f64, y: f64, shape: &str, s: f64, col: &str, edge: Option<(&str, f64)>, z: f64) {
+        let mut d = json!({"type": "marker", "x": x, "y": y, "shape": shape, "r": s.sqrt() / 2.0 * DPI / 72.0, "color": col, "alpha": 1.0});
+        if let Some((e, w)) = edge {
+            d["edge"] = json!(e);
+            d["edge_width"] = json!(w);
+        }
+        self.add(z, d);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, typ: &str, x: f64, y: f64, s: &str, col: &str, size: f64, ha: &str, va: &str, z: f64, clip: bool, bbox: Option<(&str, f64, f64)>) {
+        let mut d = json!({"type": typ, "x": x, "y": y, "s": s, "color": col, "alpha": 1.0, "size": size, "ha": ha, "va": va, "bold": false, "clip": clip});
+        if let Some((fc, fa, pad)) = bbox {
+            d["bg"] = json!(fc);
+            d["bg_alpha"] = json!(fa);
+            d["pad"] = json!(pad);
+            d["pad_em"] = json!(true);
+        }
+        self.add(z, d);
+    }
+    fn yticks(&self) -> (Vec<f64>, Vec<String>) {
+        let vals: Vec<f64> = match &self.yt {
+            Some(v) => v.clone(),
+            None => {
+                let space = crate::zn::floordiv_pub(self.px.3 * 72.0 / DPI, self.tick_size * 2.0) as i64;
+                max_n_ticks(1.max(space.min(9)), self.ylim.0, self.ylim.1)
+            }
+        };
+        let (y0, y1) = self.ylim;
+        let vals: Vec<f64> = vals.into_iter().filter(|v| y0 - 1e-9 <= *v && *v <= y1 + 1e-9).collect();
+        let mut dec = 0i32;
+        if vals.len() >= 2 {
+            let step = vals.windows(2).map(|w| (w[1] - w[0]).abs()).fold(f64::INFINITY, f64::min);
+            while dec < 6 {
+                let p = step * 10f64.powi(dec);
+                if (p - py_round0(p)).abs() > 1e-6 {
+                    dec += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        let labels = vals.iter().map(|v| if dec > 0 { format!("{:.*}", dec as usize, v) } else { format!("{}", py_round0(*v) as i64) }).collect();
+        (vals, labels)
+    }
+    fn spec(&self) -> Option<Value> {
+        let mut items = self.items.clone();
+        items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+        let mut d = json!({"rect": [self.px.0, self.px.1, self.px.2, self.px.3], "off": self.off, "xlim": [self.xlim.0, self.xlim.1],
+                           "ylim": [self.ylim.0, self.ylim.1], "items": items.into_iter().map(|x| x.2).collect::<Vec<_>>()});
+        if !self.off {
+            let (yv, yl) = self.yticks();
+            d["face"] = json!(self.face);
+            d["frame"] = json!(self.frame);
+            d["grid"] = self.grid.clone().unwrap_or(json!({}));
+            d["yticks"] = json!({"at": yv, "labels": yl, "side": self.yside, "size": self.tick_size, "color": self.tick_color});
+            d["xticks"] = json!({"at": self.xt.clone()?, "labels": self.xl.clone().unwrap_or_default(), "size": self.tick_size, "color": self.tick_color});
+        }
+        if let Some(t) = &self.title {
+            d["title"] = t.clone();
+        }
+        Some(d)
+    }
+}
+
+/// Python round(x) (짝수 쪽)
+fn py_round0(x: f64) -> f64 {
+    let r = x.round();
+    if (x - x.trunc()).abs() == 0.5 { 2.0 * (x / 2.0).round() } else { r }
+}
+
+/// Python divmod (실수)
+fn pydivmod(x: f64, y: f64) -> (f64, f64) {
+    let mut m = x % y;
+    let mut div = (x - m) / y;
+    if m != 0.0 {
+        if (y < 0.0) != (m < 0.0) {
+            m += y;
+            div -= 1.0;
+        }
+    } else {
+        m = 0.0f64.copysign(y);
+    }
+    let fd = if div != 0.0 {
+        let mut f = div.floor();
+        if div - f > 0.5 {
+            f += 1.0;
+        }
+        f
+    } else {
+        0.0f64.copysign(x / y)
+    };
+    (fd, m)
+}
+
+/// matplotlib MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10]).tick_values(vmin, vmax)
+fn max_n_ticks(nbins: i64, vmin0: f64, vmax0: f64) -> Vec<f64> {
+    let (mut vmin, mut vmax) = (vmin0, vmax0);
+    // nonsingular(expander=1e-13, tiny=1e-14)
+    if !vmin.is_finite() || !vmax.is_finite() {
+        vmin = -1e-13;
+        vmax = 1e-13;
+    } else {
+        if vmax < vmin {
+            std::mem::swap(&mut vmin, &mut vmax);
+        }
+        let mx = vmin.abs().max(vmax.abs());
+        if mx < (1e6 / 1e-14) * f64::MIN_POSITIVE {
+            vmin = -1e-13;
+            vmax = 1e-13;
+        } else if vmax - vmin <= mx * 1e-14 {
+            if vmax == 0.0 && vmin == 0.0 {
+                vmin = -1e-13;
+                vmax = 1e-13;
+            } else {
+                vmin -= 1e-13 * vmin.abs();
+                vmax += 1e-13 * vmax.abs();
+            }
+        }
+    }
+    let nb = nbins as f64;
+    // scale_range
+    let dv = (vmax - vmin).abs();
+    let meanv = (vmax + vmin) / 2.0;
+    let offset = if meanv.abs() / dv < 100.0 { 0.0 } else { 10f64.powf(crate::zn::floordiv_pub(meanv.abs().log10(), 1.0)).copysign(meanv) };
+    let scale = 10f64.powf(crate::zn::floordiv_pub((dv / nb).log10(), 1.0));
+    let (v0, v1) = (vmin - offset, vmax - offset);
+    let base = [0.1 * 1.0, 0.1 * 2.0, 0.1 * 2.5, 0.1 * 5.0, 1.0, 2.0, 2.5, 5.0, 10.0, 10.0 * 2.0];
+    let steps: Vec<f64> = base.iter().map(|s| s * scale).collect();
+    let raw = (v1 - v0) / nb;
+    let istep = steps.iter().position(|s| *s >= raw).unwrap_or(steps.len() - 1);
+    let mut ticks = vec![];
+    for k in (0..=istep).rev() {
+        let step = steps[k];
+        let best = crate::zn::floordiv_pub(v0, step) * step;
+        let off_abs = offset.abs();
+        let tol = if off_abs > 0.0 { 1e-10f64.max(10f64.powf((off_abs / step).log10() - 12.0)).min(0.4999) } else { 1e-10 };
+        let close = |ms: f64, e: f64| (ms - e).abs() < tol;
+        let le = |x: f64| { let (d, m) = pydivmod(x, step); if close(m / step, 1.0) { d + 1.0 } else { d } };
+        let ge = |x: f64| { let (d, m) = pydivmod(x, step); if close(m / step, 0.0) { d } else { d + 1.0 } };
+        let low = le(v0 - best);
+        let high = ge(v1 - best);
+        let cnt = (high + 1.0 - low).ceil().max(0.0) as i64;
+        ticks = (0..cnt).map(|i| (low + i as f64) * step + best).collect::<Vec<f64>>();
+        let nt = ticks.iter().filter(|t| **t <= v1 && **t >= v0).count();
+        if nt >= 2 {
+            break;
+        }
+    }
+    ticks.into_iter().map(|t| t + offset).collect()
+}
+
+fn fmtp(p: f64, g: &str) -> String {
+    if g == "gold" || g == "oil" { crate::live::fc(p, 2, false) } else { crate::live::fc(p, 1, false) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn near_ext(lo: f64, hi: f64, z: Option<&ZR>, levels: &[(String, f64)], oboxes: &[(String, f64, f64, f64)], t_from: f64, ext: f64) -> (f64, f64) {
+    let mut spans: Vec<(f64, f64)> = vec![];
+    if let Some(z) = z {
+        for q in &z.am {
+            spans.push((q.lo, q.hi));
+        }
+        for b in &z.boxes {
+            spans.push((b.lo, b.hi));
+        }
+    }
+    for (_, ot, h, l) in oboxes {
+        if *ot >= t_from {
+            spans.push((*l, *h));
+        }
+    }
+    for (_, p) in levels {
+        spans.push((*p, *p));
+    }
+    let (mut lo, mut hi) = (lo, hi);
+    let up: Vec<&(f64, f64)> = spans.iter().filter(|s| s.0 > hi && s.0 - hi <= ext).collect();
+    let dn: Vec<&(f64, f64)> = spans.iter().filter(|s| s.1 < lo && lo - s.1 <= ext).collect();
+    if !up.is_empty() {
+        let mut m = up[0];
+        for s in &up[1..] {
+            if s.0 < m.0 {
+                m = s;
+            }
+        }
+        hi = m.1.min(hi + ext);
+    }
+    if !dn.is_empty() {
+        let mut m = dn[0];
+        for s in &dn[1..] {
+            if s.1 > m.1 {
+                m = s;
+            }
+        }
+        lo = m.0.max(lo - ext);
+    }
+    (lo, hi)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn panel(ax: &mut Ax, cs: &[B], tf_sec: i64, z: Option<&ZR>, levels: &[(String, f64)], oboxes: &[(String, f64, f64, f64)], rs: &[Row], group: &str, title: &str,
+         show_labels: bool, ob_from: f64, ind: &Ind, tl: &[Tl], near: bool) -> Option<()> {
+    let n = cs.len();
+    if n == 0 {
+        // Python 은 여기서 matplotlib 으로 다시 그렸음 - 같은 '봉 없음' 칸을 Rust 로
+        ax.text("atext", 0.5, 0.5, "봉 없음", FG, 10.0, "center", "baseline", 3.0, false, None);
+        ax.face = Some(BG.into());
+        ax.frame = GRID.into();
+        ax.tick_color = FG.into();
+        ax.xt = Some(vec![]);
+        ax.xl = Some(vec![]);
+        ax.yt = Some(vec![]);
+        ax.title = Some(json!({"text": title, "color": FG, "size": 14, "bold": false}));
+        return Some(());
+    }
+    let nf = n as f64;
+    let ts: Vec<i64> = cs.iter().map(|c| c.t).collect();
+    let xi = |t: f64| -> f64 {
+        let i = ts.partition_point(|x| (*x as f64) <= t) as i64 - 1;
+        if i < 0 {
+            return -0.5;
+        }
+        i as f64 + 1.0f64.min((t - ts[i as usize] as f64) / tf_sec as f64) - 0.5
+    };
+    let mut lo = cs.iter().map(|c| c.l).fold(f64::INFINITY, f64::min);
+    let mut hi = cs.iter().map(|c| c.h).fold(f64::NEG_INFINITY, f64::max);
+    for r in rs {
+        lo = lo.min(r.po).min(r.pc);
+        hi = hi.max(r.po).max(r.pc);
+    }
+    let m120: Vec<f64> = cs.iter().filter_map(|c| ind.ma120.get(&c.t).copied()).collect();
+    let base = hi - lo;
+    if !m120.is_empty() {
+        let ext = base * if near { 0.2 } else { 0.5 };
+        let mn = m120.iter().copied().fold(f64::INFINITY, f64::min);
+        let mx = m120.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let (l2, h2) = (lo.min(mn).max(lo - ext), hi.max(mx).min(hi + ext));
+        lo = l2;
+        hi = h2;
+    }
+    if near {
+        let (l2, h2) = near_ext(lo, hi, z, levels, oboxes, ob_from, base * 0.3);
+        lo = l2;
+        hi = h2;
+    }
+    let pad = { let p = (hi - lo) * 0.06; if p != 0.0 { p } else { 1.0 } };
+    let (y0, y1) = (lo - pad, hi + pad);
+    let mut used: Vec<f64> = vec![];
+    let gap = (y1 - y0) * 0.035;
+    let bb = Some((BG, 0.75, 0.15));
+    let tag = |ax: &mut Ax, used: &mut Vec<f64>, y: f64, text: &str, col: &str| {
+        let y = (y.max(y0 + gap * 0.5)).min(y1 - gap * 0.5);
+        if used.iter().any(|u| (y - u).abs() < gap) {
+            return;
+        }
+        used.push(y);
+        ax.text("text", nf - 1.2, y, text, col, 11.0, "right", "center", 7.0, true, bb);
+    };
+    let boxf = |ax: &mut Ax, a: f64, b: f64, lo_: f64, hi_: f64, col: &str, alpha: f64, dash: bool, news: bool| {
+        ax.rect_fill(a, lo_, b - a, hi_ - lo_, col, if news { alpha / 3.0 } else { alpha }, 1.0);
+        ax.rect_edge(a, lo_, b - a, hi_ - lo_, col, 0.9, 1.0, if dash || news { "4,3" } else { "-" }, 1.0);
+        let m = (lo_ + hi_) / 2.0;
+        ax.plot(vec![[a, m], [b, m]], col, 0.9, "-", 0.4, 1.0, "square");
+    };
+    for (nm, ot, h, l) in oboxes {
+        let (ot, h, l) = (*ot, *h, *l);
+        if ot < ob_from || ot > (ts[n - 1] + tf_sec) as f64 || ot + 86400.0 < ts[0] as f64 || h < y0 || l > y1 {
+            continue;
+        }
+        let (a, b) = ((-0.5f64).max(xi(ot)), (nf - 0.5).min(xi(ot + 86400.0)));
+        let co = match nm.as_str() { "아시아" => "#FFD54F", "유로" => "#29B6F6", "미장" => "#CE93D8", _ => C_OB };
+        boxf(ax, a, b, l, h, co, 0.10, true, false);
+        ax.text("text", a + 0.3, h.min(y1), &format!("{nm} 시가박스"), co, 11.0, "left", "top", 7.0, true, bb);
+    }
+    if let Some(z) = z {
+        for (k, zs) in [("AM", &z.am), ("BOB", &z.bob)] {
+            for q in zs.iter() {
+                if q.hi < y0 || q.lo > y1 {
+                    continue;
+                }
+                let a = (-0.5f64).max(xi(q.t as f64));
+                let (col, nm) = if k == "AM" { if q.side == 1 { (C_AM_R, "AM 저항") } else { (C_AM_S, "AM 지지") } } else if q.side == 1 { (C_BOB_U, "BOB ▲") } else { (C_BOB_D, "BOB ▼") };
+                boxf(ax, a, nf - 0.5, q.lo, q.hi, col, 0.20, false, q.news);
+                tag(ax, &mut used, (q.hi + q.lo) / 2.0, &format!("{nm}{} {}", if q.news { " 뉴스" } else { "" }, kst(q.t as f64, "%m/%d %H시")), col);
+            }
+        }
+        for b in &z.boxes {
+            if b.hi < y0 || b.lo > y1 {
+                continue;
+            }
+            let a = (-0.5f64).max(xi(b.t0 as f64));
+            let col = if b.range { C_RANGE } else { C_BOX };
+            boxf(ax, a, nf - 0.5, b.lo, b.hi, col, if b.range { 0.05 } else { 0.20 }, b.range, false);
+            if b.range {
+                tag(ax, &mut used, b.hi, "횡보 위끝", col);
+                tag(ax, &mut used, b.lo, "횡보 아래끝", col);
+            } else {
+                tag(ax, &mut used, (b.hi + b.lo) / 2.0, "매물대", col);
+            }
+        }
+    }
+    for (i, c) in cs.iter().enumerate() {
+        let o = match c.o { Some(o) => o, None => if i > 0 { cs[i - 1].c? } else { c.c? } };
+        let cl = c.c.unwrap_or(o);
+        let col = if cl >= o { C_BULL } else { C_BEAR };
+        ax.vline(i as f64, c.l, c.h, col, 0.8);
+        let (x, y, w, h) = (i as f64 - 0.35, o.min(cl), 0.7, (cl - o).abs().max((y1 - y0) * 0.0015));
+        ax.add(1.0, json!({"type": "rect", "x0": x, "x1": x + w, "lo": y.min(y + h), "hi": y.max(y + h), "color": col, "alpha": 1.0,
+                           "edge": col, "edge_alpha": 1.0, "edge_width": 0.4, "edge_dash": Value::Null}));
+    }
+    for (m, col, lw) in [(&ind.bb20u, C_BB20, 0.9), (&ind.bb20l, C_BB20, 0.9), (&ind.bb4u, C_BB4, 0.9), (&ind.bb4l, C_BB4, 0.9), (&ind.ma120, C_MA120, 1.6), (&ind.ma20, C_MA, 1.6)] {
+        let pts: Vec<[f64; 2]> = cs.iter().enumerate().filter_map(|(i, c)| m.get(&c.t).map(|v| [i as f64, *v])).collect();
+        if !pts.is_empty() {
+            ax.plot(pts, col, lw, "-", 1.0, 2.0, "square");
+        }
+    }
+    for (nm, p) in levels {
+        if y0 <= *p && *p <= y1 {
+            ax.hline(*p, C_LV, 0.9, "3,3", 1.0);
+            if show_labels {
+                ax.text("text", nf - 0.5, *p, &format!(" {nm} {}", fmtp(*p, group)), C_LV, 12.0, "left", "center", 3.0, false, None);
+            }
+        }
+    }
+    for (k, r) in rs.iter().enumerate() {
+        let (xa, xb) = (xi(r.open), xi(r.close));
+        if xb < -0.5 || xa > nf - 0.5 {
+            continue;
+        }
+        let win = r.pnl >= 0.0;
+        ax.plot(vec![[xa, r.po], [xb, r.pc]], if win { UP } else { DN }, 1.2, "--", 0.9, 2.0, "square");
+        ax.marker(xa, r.po, if r.side == "BUY" { "^" } else { "v" }, if r.n == 1 { 170.0 } else { 240.0 }, if r.side == "BUY" { "#4CAF50" } else { "#FF5252" },
+                  Some(("#FFFFFF", 0.6)), 5.0);
+        ax.marker(xb, r.pc, "o", 55.0, "#FFFFFF", None, 5.0);
+        if !show_labels {
+            ax.text("text", xa, r.po, &format!(" #{}", k + 1), "#FFFFFF", 12.0, "left", if r.side == "BUY" { "bottom" } else { "top" }, 6.0, false, None);
+        }
+    }
+    for t in tl {
+        let k = (t.p2 - t.p1) / (t.i2 - t.i1) as f64;
+        let xe = nf - 0.5;
+        ax.plot(vec![[t.i1 as f64, t.p1], [xe, t.p1 + k * (xe - t.i1 as f64)]], if t.side == 1 { TL_RES } else { TL_SUP }, 2.0, "-", 0.95, 4.0, "round");
+    }
+    ax.xlim = (-0.5, nf - 0.5);
+    ax.ylim = (y0, y1);
+    ax.face = Some(BG.into());
+    ax.grid = Some(json!({"color": GRID_IN, "width": 0.6, "axis": "both"}));
+    ax.tick_color = FG.into();
+    ax.tick_size = 11.0;
+    ax.frame = GRID.into();
+    ax.yside = "left";
+    let step = 1.max(n / if tf_sec < 3600 { 8 } else { 5 });
+    let ticks: Vec<usize> = (0..n).step_by(step).collect();
+    let fmt = if tf_sec < 3600 { "%H:%M" } else { "%m/%d %H시" };
+    ax.xt = Some(ticks.iter().map(|i| *i as f64).collect());
+    ax.xl = Some(ticks.iter().map(|i| kst(ts[*i] as f64, fmt)).collect());
+    ax.title = Some(json!({"text": title, "color": FG, "size": 14, "bold": false}));
+    Some(())
+}
+
+fn osc_panel(ax: &mut Ax, cs: &[B], o: &Osc, kind: &str, last: bool) {
+    let n = cs.len();
+    let nf = n as f64;
+    ax.face = Some(BG.into());
+    ax.frame = GRID.into();
+    ax.tick_color = FG.into();
+    ax.tick_size = 10.0;
+    ax.grid = Some(json!({"color": GRID_IN, "width": 0.5, "axis": "x"}));
+    ax.yside = "right";
+    ax.xlim = (-0.5, nf - 0.5);
+    let src = if kind == "rsi" { &o.rsi } else { &o.di };
+    let v: Vec<Option<f64>> = cs.iter().map(|c| src.get(&c.t).copied()).collect();
+    let xs: Vec<usize> = (0..n).filter(|i| v[*i].is_some()).collect();
+    let xsf: Vec<f64> = xs.iter().map(|i| *i as f64).collect();
+    let nm;
+    let (y0, y1);
+    if kind == "rsi" {
+        let (ob, os_) = (70.0, 30.0);
+        let ys: Vec<f64> = if xs.is_empty() { vec![50.0] } else { xs.iter().map(|i| v[*i].unwrap()).collect() };
+        let mn = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let mx = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        y0 = 25.0f64.min(mn - 3.0);
+        y1 = 75.0f64.max(mx + 3.0);
+        ax.hspan(os_, ob, OSC_BAND, 0.10);
+        if !xs.is_empty() {
+            ax.fill(xsf.clone(), xs.iter().map(|i| v[*i].unwrap().max(ob)).collect(), ob, OSC_MINUS, 0.45);
+            ax.fill(xsf.clone(), xs.iter().map(|i| v[*i].unwrap().min(os_)).collect(), os_, OSC_PLUS, 0.45);
+        }
+        for (lv, al) in [(ob, 1.0), (50.0, 0.5), (os_, 1.0)] {
+            ax.hline(lv, OSC_GRAY, 0.8, "4,4", al);
+        }
+        if !xs.is_empty() {
+            ax.plot(xs.iter().map(|i| [*i as f64, v[*i].unwrap()]).collect(), OSC_RSI, 1.3, "-", 1.0, 2.0, "square");
+        }
+        ax.yt = Some(vec![30.0, 50.0, 70.0]);
+        nm = "RSI 14";
+    } else {
+        let ys: Vec<f64> = if xs.is_empty() { vec![0.0] } else { xs.iter().map(|i| v[*i].unwrap()).collect() };
+        let bu: Vec<Option<f64>> = cs.iter().map(|c| o.bbu.get(&c.t).copied()).collect();
+        let bl: Vec<Option<f64>> = cs.iter().map(|c| o.bbl.get(&c.t).copied()).collect();
+        let bm: Vec<Option<f64>> = cs.iter().map(|c| o.bbm.get(&c.t).copied()).collect();
+        let mut allv = ys.clone();
+        allv.extend(bu.iter().chain(bl.iter()).flatten());
+        let mn = allv.iter().copied().fold(f64::INFINITY, f64::min);
+        let mx = allv.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        y0 = (-1.3f64).min(mn * 1.08);
+        y1 = 1.3f64.max(mx * 1.08);
+        ax.hspan(-1.0, 1.0, OSC_BAND, 0.10);
+        if !xs.is_empty() {
+            ax.fill(xsf.clone(), xs.iter().map(|i| v[*i].unwrap().max(1.0)).collect(), 1.0, OSC_MINUS, 0.45);
+            ax.fill(xsf.clone(), xs.iter().map(|i| v[*i].unwrap().min(-1.0)).collect(), -1.0, OSC_PLUS, 0.45);
+        }
+        for (lv, ls, al) in [(1.0, "-", 1.0), (0.5, "4,4", 1.0), (0.0, "4,4", 0.5), (-0.5, "4,4", 1.0), (-1.0, "-", 1.0)] {
+            ax.hline(lv, OSC_GRAY, 0.8, ls, al);
+        }
+        for (arr, al) in [(&bu, 0.9), (&bl, 0.9), (&bm, 0.25)] {
+            let pts: Vec<[f64; 2]> = (0..n).filter_map(|i| arr[i].map(|y| [i as f64, y])).collect();
+            if !pts.is_empty() {
+                ax.plot(pts, "#FFFFFF", 0.8, "-", al, 2.0, "square");
+            }
+        }
+        for w in xs.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if b != a + 1 {
+                continue;
+            }
+            let (va, vb) = (v[a].unwrap(), v[b].unwrap());
+            ax.plot(vec![[a as f64, va], [b as f64, vb]], if vb >= 0.0 { OSC_PLUS } else { OSC_MINUS }, 1.8, "-", 1.0, 2.0, "round");
+        }
+        ax.yt = Some(vec![-1.0, 0.0, 1.0]);
+        nm = "DI 14";
+    }
+    ax.ylim = (y0, y1);
+    if let Some(&li) = xs.last() {
+        let lv = v[li].unwrap();
+        let col = if kind == "rsi" { OSC_RSI } else if lv >= 0.0 { OSC_PLUS } else { OSC_MINUS };
+        let mut d = json!({"type": "ytext", "x": 1.0, "y": lv, "s": format!(" {:.2} ", lv), "color": "#FFFFFF", "alpha": 1.0, "size": 10.0, "ha": "left", "va": "center",
+                           "bold": false, "clip": false});
+        d["bg"] = json!(col);
+        d["bg_alpha"] = json!(1.0);
+        d["pad"] = json!(0.2);
+        d["pad_em"] = json!(true);
+        ax.add(3.0, d);
+    }
+    ax.text("atext", 0.005, 0.95, nm, "#8A8F9C", 11.0, "left", "top", 3.0, false, None);
+    let step = 1.max(n / 5);
+    let ticks: Vec<usize> = (0..n).step_by(step).collect();
+    ax.xt = Some(ticks.iter().map(|i| *i as f64).collect());
+    ax.xl = Some(if last { ticks.iter().map(|i| kst(cs[*i].t as f64, "%m/%d %H시")).collect() } else { vec![] });
+}
+
+fn layout() -> (f64, HashMap<&'static str, [f64; 4]>) {
+    let y2 = FIG_TOP + CH_H + 0.75;
+    let y3 = y2 + ROW2_H + 0.25;
+    let fig_h = y3 + RULES_H + 0.25;
+    let xr = AX_L + COL_W + COL_GAP;
+    let spec = [("a5", (AX_L, FIG_TOP, COL_W, CH_H)), ("a1", (xr, FIG_TOP, COL_W, CH_H)), ("rsi", (xr, y2, COL_W, OSC_H)),
+                ("di", (xr, y2 + OSC_H + OSC_GAP, COL_W, OSC_H)), ("tb", (AX_L, y2, COL_W, ROW2_H)), ("rl", (AX_L, y3, 2.0 * COL_W + COL_GAP, RULES_H))];
+    let mut m = HashMap::new();
+    for (k, (x, y, w, h)) in spec {
+        m.insert(k, [x / FIG_W, 1.0 - (y + h) / fig_h, w / FIG_W, h / fig_h]);
+    }
+    (fig_h, m)
+}
+
+/// KST 날짜 (거래일 = 07:00 시작) 시작 시각
+fn day_start(t: f64) -> f64 {
+    let k = t.floor() as i64 + 9 * 3600 - 7 * 3600;
+    let day = k.div_euclid(86400);
+    (day * 86400 + 7 * 3600 - 9 * 3600) as f64
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render(group: &str, sess: &[Tr], rs: &[Row], c5: &[B], c1h: &[B], z: Option<&ZR>, levels: &[(String, f64)], oboxes: &[(String, f64, f64, f64)], rv: &Review,
+          acc_label: &str, m1: &[B], money: bool) -> Option<Value> {
+    let t0 = sess.iter().map(|t| t.open).fold(f64::INFINITY, f64::min);
+    let t1 = sess.iter().map(|t| t.close).fold(f64::NEG_INFINITY, f64::max);
+    let w5a: Vec<B> = c5.iter().filter(|c| t0 - 3.0 * 3600.0 <= c.t as f64 && c.t as f64 <= t1 + 5400.0).copied().collect();
+    let w5 = w5a[w5a.len().saturating_sub(420)..].to_vec();
+    let i0 = c1h.iter().position(|c| (c.t + 3600) as f64 > t0).unwrap_or(c1h.len()) as i64;
+    let ds = day_start(t0);
+    let i_ds = c1h.iter().position(|c| c.t as f64 >= ds).map(|x| x as i64).unwrap_or(i0);
+    let mut a1_ = 0i64.max(i0 - H1_MAX).max((i_ds - 2).min(i0 - H1_MIN));
+    let n_end = c1h.iter().filter(|c| c.t as f64 <= t1 + 8.0 * 3600.0).count() as i64;
+    a1_ = 0i64.max(i0 - H1_MAX).max(a1_.min(n_end - H1_BARS));
+    let w1: Vec<B> = if a1_ < n_end { c1h[a1_ as usize..n_end as usize].to_vec() } else { vec![] };
+    let atr = z.and_then(|z| z.atr).filter(|a| *a != 0.0).unwrap_or(0.0);
+    let lv = merge_levels(levels, if atr != 0.0 { 0.3 * atr } else { 0.0 });
+    let (fig_h, r) = layout();
+    let (w, h) = (py_round0(FIG_W * DPI), py_round0(fig_h * DPI));
+    let mut a5 = Ax::new(r["a5"], w, h);
+    let mut a1 = Ax::new(r["a1"], w, h);
+    let mut ar1 = Ax::new(r["rsi"], w, h);
+    let mut ad1 = Ax::new(r["di"], w, h);
+    let lab = label_of(group);
+    if panel(&mut a5, &w5, 300, z, &lv, oboxes, rs, group, &format!("{lab} · 5분"), false, 0.0, &indicators(c5)?, &tl_window(c5, &w5)?, false).is_none() { eprintln!("[rs journal] 5분 칸 못 그림 ({} 봉)", w5.len()); return None; }
+    if panel(&mut a1, &w1, 3600, z, &lv, oboxes, rs, group, &format!("{lab} · 1시간"), true, t0 - 86400.0, &indicators(c1h)?, &tl_window(c1h, &w1)?, true).is_none() { eprintln!("[rs journal] 1시간 칸 못 그림 ({} 봉)", w1.len()); return None; }
+    a1.xl = Some(vec![]);
+    let o1 = osc(c1h)?;
+    osc_panel(&mut ar1, &w1, &o1, "rsi", false);
+    osc_panel(&mut ad1, &w1, &o1, "di", true);
+    let pnl = rv.pnl;
+    let wd = ["월", "화", "수", "목", "금", "토", "일"][kst_wd(t0) as usize];
+    let title = format!("{acc_label} · {lab} · {}({wd}) {} ~ {} · {}건 · {}", kst(t0, "%m/%d"), kst(t0, "%H:%M"), kst(t1, "%H:%M"), sess.len(), pnl_txt(pnl, rv.bal, money));
+    let sup = json!({"x": 0.02 * w, "y": (1.0 - (1.0 - 0.13 / fig_h)) * h, "s": title, "color": if pnl >= 0.0 { UP } else { DN }, "alpha": 1.0, "size": 16,
+                     "ha": "left", "va": "top"});
+    // 표
+    let mut at = Ax::new(r["tb"], w, h);
+    at.off = true;
+    let r1 = r_of(1.0, rv.bal);
+    let hdr: Vec<String> = ["#", "진입 → 청산", "방향 · 랏", if money { "손익 $" } else if r1.is_some() { "R" } else { "결과" }, "pt", "최대 이익", "최대 손실", "1% 대비"]
+        .iter().map(|s| s.to_string()).collect();
+    let rcell = |v: f64| -> String {
+        if money {
+            crate::live::fc(v, 2, true)
+        } else if let Some(r1) = r1 {
+            format!("{:+.2}", v * r1)
+        } else if v > 0.0 { "이익".into() } else if v < 0.0 { "손실".into() } else { "본전".into() }
+    };
+    let mut show: Vec<Option<usize>> = (0..rs.len()).map(Some).collect();
+    if show.len() > MAX_ROWS {
+        let mut s2: Vec<Option<usize>> = show[..MAX_ROWS / 2].to_vec();
+        s2.push(None);
+        s2.extend(show[show.len() - (MAX_ROWS / 2 - 1)..].iter().cloned());
+        show = s2;
+    }
+    let ex_src = if m1.is_empty() { c5 } else { m1 };
+    let mut cells: Vec<Vec<String>> = vec![];
+    let mut colors: Vec<Vec<&str>> = vec![];
+    for it in show {
+        let Some(k) = it else {
+            cells.push(vec!["…".into(), format!("{}줄 생략", rs.len() - MAX_ROWS + 1), String::new(), String::new(), String::new(), String::new(), String::new(), String::new()]);
+            colors.push(vec![FG; 8]);
+            continue;
+        };
+        let r = &rs[k];
+        let (fav, adv) = excursion(r, ex_src);
+        let pt = (r.pc - r.po) * dir(&r.side);
+        cells.push(vec![format!("#{}", k + 1), format!("{} → {}", kst(r.open, "%H:%M"), kst(r.close, "%H:%M")),
+                        format!("{} {}{}", r.side, crate::pyfmt::g(r.vol), if r.n > 1 { format!(" ({}건)", r.n) } else { String::new() }), rcell(r.pnl),
+                        format!("{:+.1}", pt), format!("+{:.1}", fav), format!("-{:.1}", adv), if r.x != 0.0 { format!("{:.1}배", r.x) } else { "-".into() }]);
+        let c = if r.pnl >= 0.0 { UP } else { DN };
+        colors.push(vec![FG, FG, if r.side == "BUY" { "#4CAF50" } else { "#FF5252" }, c, c, UP, DN, if r.over { DN } else { FG }]);
+    }
+    let widths = [0.05, 0.19, 0.16, 0.11, 0.1, 0.12, 0.12, 0.1];
+    let mut trows = vec![hdr.iter().map(|s| json!({"s": s, "color": FG, "bg": "#1E222D"})).collect::<Vec<_>>()];
+    for (i, row) in cells.iter().enumerate() {
+        trows.push(row.iter().enumerate().map(|(j, s)| json!({"s": s, "color": colors[i][j], "bg": BG})).collect());
+    }
+    let (x, y, aw, ah) = at.px;
+    let table = json!({"x": x + 0.02 * aw, "y": y + 0.02 * ah, "row_h": 10.0 / 72.0 * DPI * 1.2 * 1.4, "size": 12.0, "edge": GRID,
+                       "col_w": widths.iter().map(|cw| cw * aw * 1.0).collect::<Vec<_>>(), "rows": trows});
+    at.table = Some(table);
+    // 규칙 점검
+    let mut ar = Ax::new(r["rl"], w, h);
+    ar.off = true;
+    let txt = format!("규칙 점검\n{}", rv.lines.iter().map(|s| format!("· {s}")).collect::<Vec<_>>().join("\n"));
+    let mut d = json!({"type": "text", "x": 0.0, "y": 1.0, "s": txt, "color": FG, "alpha": 1.0, "size": 13.0, "ha": "left", "va": "top", "bold": false, "clip": false});
+    d["linespacing"] = json!(1.6);
+    ar.add(3.0, d);
+    let mut yy = 1.0 - (rv.lines.len() as f64 + 1.6) * 0.1;
+    let wrap = w - (ar.px.0 + 0.0 * ar.px.2) - 4.0;
+    if let Some(g) = &rv.good {
+        let mut d = json!({"type": "text", "x": 0.0, "y": yy, "s": format!("잘한 것: {g}"), "color": UP, "alpha": 1.0, "size": 13.0, "ha": "left", "va": "top", "bold": false, "clip": false});
+        d["wrap"] = json!(wrap);
+        ar.add(3.0, d);
+        yy -= 0.12;
+    }
+    if let Some(b) = &rv.bad {
+        let mut d = json!({"type": "text", "x": 0.0, "y": yy, "s": format!("고칠 것: {b}"), "color": DN, "alpha": 1.0, "size": 13.0, "ha": "left", "va": "top", "bold": false, "clip": false});
+        d["wrap"] = json!(wrap);
+        ar.add(3.0, d);
+    }
+    let axes = [&a5, &a1, &ar1, &ad1, &at, &ar];
+    let mut specs = vec![];
+    for a in axes {
+        specs.push(a.spec()?);
+    }
+    Some(json!({"fig": true, "w": w as i64, "h": h as i64, "dpi": DPI, "bg": BG, "axes": specs, "texts": [sup], "tables": [at.table.clone()]}))
+}
+
+// ══ 데이터 ══
+fn to_b(bs: &[Bar]) -> Vec<B> {
+    bs.iter().map(|b| B { t: b.t, o: b.o, h: b.h, l: b.l, c: b.c }).collect()
+}
+
+/// journal._lead - t_need 앞에 봉이 n 개 이상 있게 (모자라면 더 앞부터 다시)
+async fn lead(http: &reqwest::Client, aid: i64, group: &str, tf: &str, end: f64, t_need: f64, sec: f64, back0: Option<f64>) -> Result<Vec<Bar>, String> {
+    let n = 125;
+    let mut back = back0.unwrap_or(n as f64 * sec * 1.3);
+    let mut cs = vec![];
+    for _ in 0..4 {
+        cs = crate::zn::candles(http, aid, group, tf, t_need - back, end).await.map_err(|e| format!("MT5 봉을 받지 못했습니다: {e}"))?;
+        if cs.iter().filter(|c| (c.t as f64) < t_need).count() >= n || back > 40.0 * 86400.0 {
+            break;
+        }
+        back += if sec < 3600.0 { 3.0 * 86400.0 } else { 7.0 * 86400.0 };
+    }
+    Ok(cs)
+}
+
+/// journal._m1 - 1분봉 (+ analysis.db 에 마감한 봉 저장)
+async fn m1(data: &Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, t0: f64, t1: f64, wall: f64) -> Option<Vec<B>> {
+    let url = format!("http://127.0.0.1:{}/rates", crate::WORKER_PORT_BASE + aid);
+    let r = http.get(url).query(&[("symbol", group), ("timeframe", "M1"), ("from_ts", &crate::sess::iso_utc(t0)), ("to_ts", &crate::sess::iso_utc(t1))])
+        .timeout(std::time::Duration::from_secs(30)).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let rows: Value = r.json().await.ok()?;
+    let fl = |v: &Value| match v { Value::Number(n) => n.as_f64(), Value::String(s) => s.trim().parse().ok(), _ => None };
+    let mut out = vec![];
+    for x in rows.as_array()? {
+        out.push(B { t: fl(&x["time"])?.trunc() as i64, h: fl(&x["high"])?, l: fl(&x["low"])?, c: Some(fl(&x["close"])?), o: Some(fl(&x["open"])?) });
+    }
+    let name = crate::syms::display_name(st, group);
+    let keep: Vec<&B> = out.iter().filter(|c| (c.t + 60) as f64 <= wall).collect();
+    if !keep.is_empty() {
+        if let Ok(mut c) = rusqlite::Connection::open(data.join("analysis.db")) {
+            let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+            let _ = c.execute("CREATE TABLE IF NOT EXISTS bars (symbol TEXT, t INTEGER, h REAL, l REAL, c REAL, PRIMARY KEY (symbol, t))", []);
+            if let Ok(tx) = c.transaction() {
+                for b in &keep {
+                    let _ = tx.execute("INSERT OR REPLACE INTO bars VALUES (?,?,?,?,?)", rusqlite::params![name, b.t, b.h, b.l, b.c]);
+                }
+                let _ = tx.commit();
+            }
+        }
+    }
+    Some(out)
+}
+
+fn acc_names(data: &Path, aid: i64) -> (String, String) {
+    let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return (aid.to_string(), "계좌".into()) };
+    let r = c.query_row("SELECT account_number, label FROM accounts WHERE id = ?", [aid], |r| {
+        let n: rusqlite::types::Value = r.get(0)?;
+        let n = match n { rusqlite::types::Value::Integer(i) => i.to_string(), rusqlite::types::Value::Text(t) => t, rusqlite::types::Value::Real(f) => crate::backup::py_float(f), _ => "None".into() };
+        Ok((n, r.get::<_, Option<String>>(1)?))
+    });
+    match r {
+        Ok((n, Some(l))) if !l.is_empty() => (format!("{l} · {n}"), l),
+        Ok((n, _)) => (n, "계좌".into()),
+        Err(_) => (aid.to_string(), "계좌".into()),
+    }
+}
+
+fn point_of(st: &Value, g: &str) -> f64 {
+    let custom = match st.get("symbols") {
+        Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => Some(a.clone()),
+        _ => None,
+    };
+    let p = match custom {
+        Some(a) => a.iter().find(|x| x["key"].as_str() == Some(g)).and_then(|x| x.get("point").cloned()),
+        None => Some(json!(match g { "gold" => 100, "nasdaq" => 1, "oil" => 100, "btc" => 1, _ => 0 })).filter(|_| ["gold", "nasdaq", "oil", "btc"].contains(&g)),
+    };
+    match p {
+        Some(v) if crate::pyfmt::truthy(Some(&v)) => match crate::pyfmt::float(&v) { Some(Ok(f)) => f, _ => 1.0 },
+        _ => 1.0,
+    }
+}
+
+/// journal.build_session → (그림 PNG (못 그리면 None), 메시지)
+pub async fn build_session(data: &Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, sess: &[Tr], wall: f64) -> Result<(Option<Vec<u8>>, String, Option<Value>), String> {
+    let t0 = sess.iter().map(|t| t.open).fold(f64::INFINITY, f64::min);
+    let t1 = sess.iter().map(|t| t.close).fold(f64::NEG_INFINITY, f64::max);
+    let end = wall.min(t1 + 10.0 * 3600.0);
+    let c5 = to_b(&lead(http, aid, group, "5m", end, t0 - 3.0 * 3600.0, 300.0, None).await?);
+    let c1h_raw = lead(http, aid, group, "1h", end, t0 - 4.0 * 86400.0, 3600.0, Some(8.0 * 86400.0)).await?;
+    let c1h = to_b(&c1h_raw);
+    let mm = m1(data, http, st, aid, group, t0 - 120.0, t1 + 60.0, wall).await.unwrap_or_default();
+    let mm = if mm.is_empty() { c5.clone() } else { mm };
+    let days = crate::zn::zones_days(data);
+    let z = match tokio::time::timeout(std::time::Duration::from_secs(90), crate::zn::compute_c(http, aid, group, t0, days, false, false)).await {
+        Ok(Ok(z)) => Some(z),
+        _ => None,
+    };
+    let h_before: Vec<Bar> = c1h_raw.iter().filter(|c| (c.t + 3600) as f64 <= t0).cloned().collect();
+    let levels = if h_before.is_empty() { vec![] } else { crate::zn::key_levels(&h_before) };
+    let oboxes = opening_boxes(&c1h, t0 - 4.0 * 86400.0, t1);
+    let cs = point_of(st, group);
+    let mut rs = rows(sess);
+    let money = st.get("journal").map(|j| crate::pyfmt::truthy(j.get("show_money"))).unwrap_or(false);
+    let rv = review(group, sess, &mut rs, &mm, cs, z.as_ref(), money);
+    let (name, label) = acc_names(data, aid);
+    let spec = render(group, sess, &rs, &c5, &c1h, z.as_ref(), &levels, &oboxes, &rv, &label, &mm, money);
+    let png = match &spec {
+        Some(s) => { let s2 = s.clone(); tokio::task::spawn_blocking(move || crate::chart::spec_png(&s2)).await.ok().flatten() }
+        None => None,
+    };
+    let lab = label_of(group);
+    let mut msg = format!("📒 매매일지 · {name} · {lab} {}~{}\n{}", kst(t0, "%m/%d %H:%M"), kst(t1, "%H:%M"), rv.lines.iter().map(|s| format!("· {s}")).collect::<Vec<_>>().join("\n"));
+    if let Some(g) = &rv.good {
+        msg += &format!("\n👍 {g}");
+    }
+    if let Some(b) = &rv.bad {
+        msg += &format!("\n✋ {b}");
+    }
+    Ok((png, msg, spec))
+}
+
+// ══ 보내기 · 기록 ══
+fn load(data: &Path) -> Map<String, Value> {
+    let mut st = match std::fs::read(data.join("journal.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    if !st.contains_key("auto") {
+        st.insert("auto".into(), json!(true));
+    }
+    if !st.contains_key("sent") {
+        st.insert("sent".into(), json!({}));
+    }
+    st
+}
+
+fn save(data: &Path, st: &Map<String, Value>) {
+    let tmp = data.join("journal.json.tmp");
+    if let Ok(s) = serde_json::to_string(st) {
+        if std::fs::write(&tmp, s).is_ok() {
+            let _ = std::fs::rename(&tmp, data.join("journal.json"));
+        }
+    }
+}
+
+async fn send(data: &Path, http: &reqwest::Client, py: &str, st: &Value, png: Option<Vec<u8>>, msg: &str) -> bool {
+    let nc = crate::notify::Ctx { data, http, py };
+    let Some((_, token, main)) = crate::notify::tg(&nc) else { return false };
+    let room = st.get("rooms").and_then(|r| r.get("journal")).map(|v| match v { Value::Null => String::new(), v => crate::settings::py_str(v).trim().to_string() }).unwrap_or_default();
+    let chat = if room.is_empty() { main } else { room };
+    if token.is_empty() || chat.is_empty() {
+        return false;
+    }
+    let cap: String = msg.chars().take(1000).collect();
+    let Some(png) = png else {
+        // 그림을 못 그렸으면 글만 (Python 은 matplotlib 으로 다시 그렸음)
+        let _ = crate::notify::call(&nc, &token, "sendMessage", &json!({"chat_id": chat, "text": msg})).await;
+        return true;
+    };
+    let Ok(part) = reqwest::multipart::Part::bytes(png).file_name("journal.png").mime_str("image/png") else { return false };
+    let form = reqwest::multipart::Form::new().text("chat_id", chat).text("caption", cap).part("photo", part);
+    match http.post(format!("{}/bot{token}/sendPhoto", crate::notify::tg_base())).multipart(form).timeout(std::time::Duration::from_secs(60)).send().await {
+        Ok(r) => r.json::<Value>().await.ok().map(|v| crate::pyfmt::truthy(v.get("ok"))).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+static STARTED: AtomicBool = AtomicBool::new(false);
+
+pub fn reset() {
+    STARTED.store(false, Ordering::SeqCst);
+}
+
+pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64) {
+    let Ok(stg) = crate::settings::get(data) else { return };
+    if !STARTED.swap(true, Ordering::SeqCst) {
+        // 처음 켤 때 지난 묶음을 한꺼번에 보내지 않게 (journal.loop 시작)
+        let mut st = load(data);
+        if st.get("sent").and_then(|v| v.as_object()).map(|m| m.is_empty()).unwrap_or(true) {
+            if let Some(tr) = trades(data, &stg, now - 36.0 * 3600.0, now) {
+                let mut sent = Map::new();
+                for ((aid, g), ts) in &tr {
+                    for s in sessions(ts) {
+                        sent.insert(format!("{aid}:{g}:{}", s.iter().map(|t| t.ticket).min().unwrap_or(0)), json!(now));
+                    }
+                }
+                st.insert("sent".into(), Value::Object(sent));
+                save(data, &st);
+            }
+        }
+    }
+    let mut st = load(data);
+    if !crate::pyfmt::truthy(st.get("auto")) {
+        return;
+    }
+    let Some(tr) = trades(data, &stg, now - 36.0 * 3600.0, now) else { return };
+    for ((aid, g), ts) in &tr {
+        for s in sessions(ts) {
+            let last = s.iter().map(|t| t.close).fold(f64::NEG_INFINITY, f64::max);
+            if now - last < END_SEC {
+                continue;
+            }
+            let key = format!("{aid}:{g}:{}", s.iter().map(|t| t.ticket).min().unwrap_or(0));
+            if st.get("sent").and_then(|m| m.get(&key)).is_some() {
+                continue;
+            }
+            if let Some(Value::Object(m)) = st.get_mut("sent") {
+                m.insert(key, json!(now));
+            }
+            save(data, &st);
+            match build_session(data, http, &stg, *aid, g, &s, now).await {
+                Ok((png, msg, _)) => {
+                    if !send(data, http, py, &stg, png, &msg).await {
+                        eprintln!("[rs journal] 보내기 실패");
+                    }
+                }
+                Err(e) => eprintln!("[rs journal] 일지 그림 실패: {e}"),
+            }
+        }
+    }
+}
+
+/// 시험용: 봉 → osc 값들
+pub fn debug_osc(v: &Value) -> Value {
+    let cs: Vec<B> = v.as_array().map(|a| a.iter().map(|x| B { t: x["t"].as_i64().unwrap_or(0), o: x["o"].as_f64(), h: x["h"].as_f64().unwrap_or(0.0), l: x["l"].as_f64().unwrap_or(0.0), c: x["c"].as_f64() }).collect()).unwrap_or_default();
+    let Some(o) = osc(&cs) else { return Value::Null };
+    let f = |m: &HashMap<i64, f64>| -> Value { let mut v: Vec<(i64, f64)> = m.iter().map(|(a, b)| (*a, *b)).collect(); v.sort_by_key(|x| x.0); json!(v) };
+    json!({"rsi": f(&o.rsi), "di": f(&o.di), "bbu": f(&o.bbu), "bbl": f(&o.bbl), "bbm": f(&o.bbm)})
+}
+
+/// 시험용: 그 묶음의 (모양 목록, 메시지)
+pub async fn debug_build(data: &Path, http: &reqwest::Client, aid: i64, group: &str, tickets: &[i64], f: f64, t: f64, wall: f64) -> Value {
+    let Ok(stg) = crate::settings::get(data) else { return json!({"err": "settings"}) };
+    let Some(tr) = trades(data, &stg, f, t) else { return json!({"err": "db"}) };
+    let Some((_, ts)) = tr.into_iter().find(|((a, g), _)| *a == aid && g == group) else { return json!({"err": "none"}) };
+    let sess: Vec<Tr> = ts.into_iter().filter(|x| tickets.contains(&x.ticket)).collect();
+    match build_session(data, http, &stg, aid, group, &sess, wall).await {
+        Ok((png, msg, spec)) => json!({"msg": msg, "spec": spec, "png": png.map(|p| p.len())}),
+        Err(e) => json!({"err": e}),
+    }
+}
+
+pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
+    if data.join("rust_journal.off").exists() {
+        return;
+    }
+    RUNNING.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_secs(std::env::var("TRADEROS_JN_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(90))).await;
+    loop {
+        if crate::notify::ALERT_FP_OK.load(Ordering::SeqCst) && crate::chart::font_ok() {
+            check_once(&data, &http, &py, now_s()).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
+    }
+}

@@ -136,6 +136,10 @@ async def loop() -> None:
     await asyncio.sleep(FIRST_DELAY_SEC)          # 워커 · MT5 가 뜰 시간
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("trade_balance"):   # 🦀 Rust 가 10분마다 채움 (rust/server/src/tb.rs) - 웹이 부르는 kick 은 그대로 여기서
+                await asyncio.sleep(EVERY_SEC)
+                continue
             for aid in await _account_ids():
                 try:
                     await fill(aid)                 # 실패는 fill 이 로그에 남김

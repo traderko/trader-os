@@ -62,7 +62,7 @@ fn bb(vals: &[f64], n: usize, k: f64) -> Option<[f64; 3]> {
     }
     let w = &vals[vals.len() - n..];
     let m = fsum(w.iter().copied()) / n as f64;
-    let sd = (fsum(w.iter().map(|x| (x - m).powi(2))) / n as f64).sqrt();
+    let sd = (fsum(w.iter().map(|x| crate::pyfmt::pypow(x - m, 2.0))) / n as f64).sqrt();
     Some([m - k * sd, m, m + k * sd])
 }
 

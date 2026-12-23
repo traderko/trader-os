@@ -633,7 +633,9 @@ async def loop() -> None:
     await asyncio.sleep(75)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("edge_table"):    # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/et.rs)
+                await check_once()
         except Exception as e:
             print(f"[edge_table] 확인 실패: {e}")
         await asyncio.sleep(LOOP_SEC)

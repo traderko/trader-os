@@ -146,7 +146,7 @@ fn bbw(cl: &[f64], i: usize) -> Option<f64> {
     if m == 0.0 {
         return None;
     }
-    let sd = (psum(w.iter().map(|x| (x - m) * (x - m))) / 20.0).powf(0.5);
+    let sd = crate::pyfmt::pypow(psum(w.iter().map(|x| crate::pyfmt::pypow(x - m, 2.0))) / 20.0, 0.5);
     Some(4.0 * sd / m)
 }
 

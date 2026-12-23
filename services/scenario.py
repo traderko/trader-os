@@ -363,6 +363,10 @@ async def loop() -> None:
     await asyncio.sleep(70)
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("scenario"):        # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/sc.rs)
+                await asyncio.sleep(LOOP_SEC)
+                continue
             c = cfg()
             now = datetime.now(KST)
             today = now.date().isoformat()

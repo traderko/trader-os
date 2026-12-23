@@ -207,6 +207,11 @@ fn ack_button(id: &str) -> Value {
     json!({"text": "✅ 확인 (다시 알림 멈춤)", "callback_data": format!("ua:{id}")})
 }
 
+/// 텔레그램 API 주소 (시험 때 TRADEROS_TG_API)
+pub fn tg_base() -> String {
+    base()
+}
+
 fn base() -> String {
     std::env::var("TRADEROS_TG_API").unwrap_or_else(|_| "https://api.telegram.org".into())
 }
@@ -292,6 +297,15 @@ async fn send_photo(c: &Ctx<'_>, token: &str, cid: &str, caption: &str, png: &[u
 
 /// FCMService.send(title, body, payload, buttons, photo) - 사진은 텔레그램에만
 pub async fn push_photo(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, buttons: Option<&Value>, photo: Option<&[u8]>) -> bool {
+    push_inner(c, title, body, payload, buttons, photo, true).await
+}
+
+/// TelegramService.send(title, body, kind=..) - 텔레그램만 (앱 푸시 없음)
+pub async fn tg_send(c: &Ctx<'_>, title: &str, body: &str, kind: &str) -> bool {
+    push_inner(c, title, body, &json!({"type": kind}), None, None, false).await
+}
+
+async fn push_inner(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, buttons: Option<&Value>, photo: Option<&[u8]>, fcm: bool) -> bool {
     if !usable() {
         return false;
     }
@@ -362,7 +376,7 @@ pub async fn push_photo(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, b
             }
         }
     }
-    if firebase_on(c.data) {
+    if fcm && firebase_on(c.data) {
         let _ = c.http.post(format!("{}/internal/fcm", c.py)).json(&json!({"title": title, "body": body, "payload": payload.to_string()})).timeout(Duration::from_secs(20)).send().await;
     }
     SENT.fetch_add(1, Ordering::SeqCst);

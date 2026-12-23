@@ -316,12 +316,8 @@ fn us_session(m5: &[Bar], t: f64) -> Option<(f64, f64)> {
 }
 
 fn pstdev(w: &[f64]) -> f64 {
-    // statistics.pstdev 는 정확한 분수 계산 - 여기서는 두 번 돌려 오차를 줄임 (마지막 자리까지는 다를 수 있음)
-    let n = w.len() as f64;
-    let m = crate::live::fsum(w.iter().copied()) / n;
-    let ss = crate::live::fsum(w.iter().map(|x| (x - m) * (x - m)));
-    let corr = crate::live::fsum(w.iter().map(|x| x - m));
-    ((ss - corr * corr / n) / n).sqrt()
+    // statistics.pstdev 와 비트까지 같게 (정확한 분수 계산 - src/et.rs)
+    crate::et::pstdev(w)
 }
 
 fn bb(xs: &[f64], n: usize, k: f64) -> Option<(f64, f64)> {
@@ -406,7 +402,7 @@ fn avoid_check(side: i64, price: f64, t: f64, kan: f64, b: &Bars4) -> Option<Vec
         for i in cl.len() - 121..cl.len() {
             let xs = &cl[i - 19..=i];
             let m = pysum(xs) / 20.0;
-            let v: Vec<f64> = xs.iter().map(|x| (x - m).powi(2)).collect();
+            let v: Vec<f64> = xs.iter().map(|x| crate::pyfmt::pypow(x - m, 2.0)).collect();
             ws.push(4.0 * (pysum(&v) / 20.0).sqrt());
         }
         let last = *ws.last()?;

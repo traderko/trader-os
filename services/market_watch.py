@@ -634,6 +634,10 @@ async def loop() -> None:
         except Exception as e:
             print(f"[market_watch] 브로커 공지 받기 실패: {e}")
         try:
+            from services import rust_server
+            if await rust_server.handles("market_watch"):   # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/mw.rs) - 브로커 공지 받기는 계속 여기서
+                await asyncio.sleep(POLL_SEC)
+                continue
             now = time.time()
             for aid, an in await _accounts():
                 try:

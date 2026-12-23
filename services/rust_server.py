@@ -487,6 +487,18 @@ async def status_line() -> str:
             line += "\n🦀 🧭 장 성격 신호 · 1시간 뒤 브리핑은 Rust 가 (과거 통계 · /장성격 · 상태판은 Python)"
         if "zones" in (s.get("jobs") or []):
             line += "\n🦀 📍 매물대 지지 · 저항 도착 · 익절 자리 알림은 Rust 가 (/매물대 명령 · 트뷰 웹훅 · 진입 메모는 Python)"
+        if "edge_table" in (s.get("jobs") or []):
+            line += "\n🦀 📊 우위표 (더캔이지추격깨) 봉 마감 알림은 Rust 가 (/우위표 명령 · 검증 · 진입 경고는 Python)"
+        if "scenario" in (s.get("jobs") or []):
+            line += "\n🦀 🧭 아침 시나리오 카드는 Rust 가 (/시나리오 명령 · 웹 화면은 Python)"
+        if "journal" in (s.get("jobs") or []):
+            line += "\n🦀 📒 자동 매매일지 (묶음이 끝나면 그림 + 규칙 점검) 는 Rust 가 (/일지 명령 · 웹 일지 탭 · 카페 글은 Python)"
+        if "trade_balance" in (s.get("jobs") or []):
+            line += "\n🦀 💰 거래별 청산 직전 잔고 채우기 (10분마다) 는 Rust 가 (웹이 빈 거래를 보면 Python 이 바로 한 번 더)"
+        if "syminfo" in (s.get("jobs") or []):
+            line += "\n🦀 📐 종목 1랏 증거금 · 1포인트 손익 저장 (6시간마다) 은 Rust 가"
+        if "market_watch" in (s.get("jobs") or []):
+            line += "\n🦀 📅 휴장 · 조기 종료 · 시세 멈춤 · MT5 끊김 알림은 Rust 가 (브로커 휴장 공지 받기 · EA 거래 시간 받기는 Python)"
         if s.get("chart_font") is not None:
             line += ("\n🦀 🖼 차트 그림 (원웨이 · 쌍봉 · 복리) 은 Rust 가 - 맑은 고딕" if s.get("chart_font")
                      else "\n🖼 차트 그림: Rust 가 글꼴(맑은 고딕)을 못 찾아 Python 이 그림")

@@ -169,7 +169,7 @@ fn py_int(v: Option<&Value>) -> R<Result<i64, ()>> {
 }
 
 /// Python round(x, n)
-fn py_round(x: f64, n: usize) -> f64 {
+pub(crate) fn py_round(x: f64, n: usize) -> f64 {
     if !x.is_finite() {
         return x;
     }

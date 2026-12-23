@@ -157,6 +157,10 @@ async def syminfo_loop() -> None:
     await asyncio.sleep(90)
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("syminfo"):          # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/sy.rs)
+                await asyncio.sleep(SYMINFO_SEC)
+                continue
             since = datetime.now(timezone.utc) - timedelta(days=60)
             async with AsyncSessionLocal() as db:
                 accs = [a.id for a in (await db.execute(select(Account))).scalars().all() if a.lock_enabled is not False]

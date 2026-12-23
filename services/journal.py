@@ -1632,7 +1632,8 @@ async def loop() -> None:
     while True:
         try:
             st = _load()
-            if st["auto"]:
+            from services import rust_server
+            if st["auto"] and not await rust_server.handles("journal"):   # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/jn.rs)
                 await _auto_once(st)
         except Exception as e:
             print(f"[journal] 자동 일지 실패: {e}")

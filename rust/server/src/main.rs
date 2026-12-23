@@ -59,6 +59,12 @@ mod dbl;
 mod fc;
 mod rg;
 mod zn;
+mod et;
+mod sc;
+mod jn;
+mod mw;
+mod tb;
+mod sy;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -522,6 +528,24 @@ fn jobs() -> Vec<&'static str> {
     }
     if zn::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
         j.push("zones");
+    }
+    if et::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("edge_table");
+    }
+    if sc::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("scenario");
+    }
+    if jn::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
+        j.push("journal");
+    }
+    if mw::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("market_watch");
+    }
+    if tb::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("trade_balance");
+    }
+    if sy::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("syminfo");
     }
     if dbl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
         j.push("double_pattern");
@@ -1683,6 +1707,82 @@ fn app(state: Shared) -> Router {
             rg::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0), v["wall"].as_f64().unwrap_or(0.0)).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/debug/edge", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                et::reset();
+                zn::reset();
+            }
+            if v.get("cs").is_some() {
+                return Json(et::debug_rows(&v)).into_response();
+            }
+            if let Some(a) = v["sd"].as_array() {
+                let w: Vec<f64> = a.iter().filter_map(|x| x.as_f64()).collect();
+                return Json(json!({"sd": et::pstdev(&w)})).into_response();
+            }
+            et::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0), v["wall"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/scenario", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                sc::reset();
+                zn::reset();
+            }
+            sc::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0), v["wall"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/journal", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                jn::reset();
+                zn::reset();
+            }
+            if v.get("osc").is_some() {
+                return Json(jn::debug_osc(&v["osc"])).into_response();
+            }
+            if let Some(tk) = v["tickets"].as_array() {
+                let tk: Vec<i64> = tk.iter().filter_map(|x| x.as_i64()).collect();
+                return Json(jn::debug_build(&s.data, &s.http, v["aid"].as_i64().unwrap_or(1), v["group"].as_str().unwrap_or(""), &tk,
+                                            v["from"].as_f64().unwrap_or(0.0), v["to"].as_f64().unwrap_or(0.0), v["now"].as_f64().unwrap_or(0.0)).await).into_response();
+            }
+            jn::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/market", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                mw::reset();
+            }
+            mw::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0), v["wall"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/balance", axum::routing::post(|State(s): State<Shared>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            tb::check_once(&s.data, &s.http).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/syminfo", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            sy::check_once(&s.data, &s.http, v["now"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/debug/zones", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1774,6 +1874,18 @@ async fn main() {
         tokio::spawn(rg::run(data.clone(), http.clone(), py.clone()));
         // 📍 매물대 지지 · 저항 도착 알림 (src/zn.rs) - data/rust_zones.off 가 있으면 안 함
         tokio::spawn(zn::run(data.clone(), http.clone(), py.clone()));
+        // 📊 더캔이지추격깨 우위표 (src/et.rs) - data/rust_edge.off 가 있으면 안 함
+        tokio::spawn(et::run(data.clone(), http.clone(), py.clone()));
+        // 🧭 아침 시나리오 카드 (src/sc.rs) - data/rust_scenario.off 가 있으면 안 함
+        tokio::spawn(sc::run(data.clone(), http.clone(), py.clone()));
+        // 📒 자동 매매일지 (src/jn.rs) - data/rust_journal.off 가 있으면 안 함
+        tokio::spawn(jn::run(data.clone(), http.clone(), py.clone()));
+        // 📅 휴장 · 조기 종료 · 시세 멈춤 · MT5 끊김 알림 (src/mw.rs) - data/rust_market.off 가 있으면 안 함
+        tokio::spawn(mw::run(data.clone(), http.clone(), py.clone()));
+        // 💰 거래별 청산 직전 잔고 채우기 (src/tb.rs) - data/rust_balance.off 가 있으면 안 함
+        tokio::spawn(tb::run(data.clone(), http.clone()));
+        // 📐 종목 1랏 증거금 · 1포인트 손익 저장 (src/sy.rs) - data/rust_syminfo.off 가 있으면 안 함
+        tokio::spawn(sy::run(data.clone(), http.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));
