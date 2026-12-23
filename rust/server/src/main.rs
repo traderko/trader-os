@@ -424,6 +424,7 @@ async fn chart_route(State(s): State<Shared>, Path(kind): Path<String>, Json(v):
         "oneway" => chart::oneway_png(&v),
         "double" => chart::double_png(v["label"].as_str().unwrap_or(""), v["tf"].as_str().unwrap_or(""), &v["ev"], &v["cs"]),
         "compound" => chart::compound_png(&v),
+        "spec" => chart::spec_png(&v),
         _ => None,
     }).await.ok().flatten();
     match r {

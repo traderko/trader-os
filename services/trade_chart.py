@@ -336,6 +336,124 @@ def _draw(ax, ctx: dict, tf: str, d: dict) -> None:
                 color="#B2B5BE", fontsize=12)
 
 
+def _spec(ctx: dict, tf: str, d: dict) -> dict:
+    """🦀 _draw 와 같은 그림을 Rust 에 넘길 모양 목록으로 (rust/server/src/chart.rs spec)"""
+    bars, ind = d["bars"], d["ind"]
+    n = len(bars)
+    mins = TF[tf][1]
+    dg = int(ctx.get("digits", 2))
+    buy = str(ctx.get("side", "")).upper() == "BUY"
+    t_in, p_in = ctx["entry"]
+    ex = ctx.get("exit")
+    lo = min(b["l"] for b in bars)
+    hi = max(b["h"] for b in bars)
+    for v in [p_in] + ([ex[1]] if ex else []):
+        lo, hi = min(lo, v), max(hi, v)
+    rng = hi - lo or 1.0
+    far = []
+    for name, v in (("SL", ctx.get("sl")), ("TP", ctx.get("tp"))):
+        if v:
+            if lo - rng * 0.35 <= v <= hi + rng * 0.35:
+                lo, hi = min(lo, v), max(hi, v)
+            else:
+                far.append(f"{name} {_p(v, dg)}")
+    pad = (hi - lo) * 0.06
+    y0, y1 = lo - pad, hi + pad
+    gap = (y1 - y0) * 0.05
+    labels: list[tuple] = []
+    R = n + 1.0
+    it: list[dict] = []
+
+    def lab(x, y, s, col, size=13, pri=5, right=False, bold=False):
+        labels.append((pri, x, y, s, col, size, right, bold))
+
+    ref = ex[1] if ex else p_in
+    zs = [z for z in d.get("zones") or [] if z[2] >= y0 and z[1] <= y1 and (z[2] - z[1]) <= (y1 - y0) * 0.3]
+    zs = sorted(zs, key=lambda z: min(abs(ref - z[1]), abs(ref - z[2])))[:MAX_ZONES]
+    for name, zlo, zhi in zs:
+        it.append({"type": "band", "lo": zlo, "hi": zlo + max(zhi - zlo, rng * 0.004), "x0": -1, "x1": n + 1, "color": "#9E9E9E", "alpha": 0.13})
+        ly = min(zhi, y1 - (y1 - y0) * 0.04)
+        if ly > max(zlo, y0):
+            lab(0, ly, f"{name} {_p(zlo, dg)}~{_p(zhi, dg)}", "#C8CBD2", 12, pri=6)
+    for b in d.get("boxes") or []:
+        x0 = _idx(bars, b["t0"], mins)
+        if x0 is None:
+            x0 = -1
+        w = min(n + 1 - x0, max(60 / mins * 8, 3))
+        col = SESS_COL.get(b["sid"], "#9E9E9E")
+        it.append({"type": "box", "x0": x0 - 0.4, "w": w, "lo": b["lo"], "hi": b["hi"], "color": col, "alpha": 0.10,
+                   "edge": col, "edge_alpha": 0.10, "edge_width": 1.2, "edge_dash": "--"})
+        if y0 <= b["hi"] <= y1 - (y1 - y0) * 0.04:
+            lab(max(x0, 0), b["hi"], f"{b['name']} 시가박스", col, 12, pri=5)
+    xs = list(range(n))
+    pts = [x for x in xs if ind[x]["u20"] is not None]
+    if pts:
+        it.append({"type": "fill", "xs": pts, "lo": [ind[x]["l20"] for x in pts], "hi": [ind[x]["u20"] for x in pts], "color": FILL})
+
+    def line(key, col, lw, alpha=1.0):
+        ps = [[x, ind[x][key]] for x in xs if ind[x][key] is not None]
+        if ps:
+            it.append({"type": "poly", "pts": ps, "color": col, "width": lw, "alpha": alpha})
+    line("u20", "#FFFFFF", 1.1, 0.85)
+    line("l20", "#FFFFFF", 1.1, 0.85)
+    line("u4", DN, 1.2)
+    line("l4", DN, 1.2)
+    line("ma20", "#39FF14", 2.0)
+    line("ma120", "#FF9800", 2.6)
+    bars_at = len(it)
+    for name, v, col in (("SL", ctx.get("sl"), "#F23645"), ("TP", ctx.get("tp"), UP)):
+        if v and y0 <= v <= y1:
+            it.append({"type": "hline", "y": v, "color": col, "width": 1.4, "dash": "--"})
+            lab(R, v, f"{name} {_p(v, dg)}", col, 14, pri=3, right=True, bold=True)
+    xi = _idx(bars, t_in, mins)
+    cin = UP if buy else DN
+    it.append({"type": "hline", "y": p_in, "color": cin, "width": 0.9, "dash": ":", "alpha": 0.9})
+    lab(R, p_in, f"진입 {_p(p_in, dg)}", cin, 15, pri=1, right=True, bold=True)
+    marks = []
+    if xi is not None:
+        marks.append({"type": "marker", "x": xi, "y": p_in, "shape": "^" if buy else "v", "r": 13, "color": cin, "edge": "#FFFFFF", "edge_width": 1.2})
+    if ex:
+        xe = _idx(bars, ex[0], mins)
+        if xe is None:
+            xe = n - 1
+        if xi is not None:
+            it.append({"type": "seg", "x0": xi, "y0": p_in, "x1": xe, "y1": ex[1], "color": "#FFFFFF", "width": 1.0, "dash": ":", "alpha": 0.7})
+        marks.append({"type": "marker", "x": xe, "y": ex[1], "shape": "X", "r": 11, "color": "#FFFFFF", "edge": BG, "edge_width": 1.0})
+        if abs(ex[1] - p_in) < gap:
+            labels[:] = [z for z in labels if z[0] != 1]
+            lab(R, (p_in + ex[1]) / 2, f"진입 {_p(p_in, dg)}\n청산 {_p(ex[1], dg)}", "#FFFFFF", 14, pri=1, right=True, bold=True)
+        else:
+            lab(R, ex[1], f"청산 {_p(ex[1], dg)}", "#FFFFFF", 15, pri=2, right=True, bold=True)
+    it += marks
+    put: list[tuple[bool, float, int]] = []
+    for pri, x, y, txt, col, size, right, bold in sorted(labels, key=lambda z: z[0]):
+        k = txt.count("\n") + 1
+        if any((rr == right or x > n * 0.6) and abs(y - u) < gap * (k + kk) / 2 for rr, u, kk in put):
+            continue
+        put.append((right, y, k))
+        if y0 <= y <= y1:
+            it.append({"type": "text", "x": x, "y": y, "s": txt, "color": col, "size": size, "bold": bold,
+                       "va": "center" if right else "bottom", "bg": BG, "bg_alpha": 0.8, "clip": True})
+    if far:
+        it.append({"type": "atext", "x": 0.99, "y": 1.01, "s": " · ".join(far) + " (화면 밖)", "ha": "right", "color": "#B2B5BE", "size": 12})
+    title = f"{ctx.get('label') or ctx['symbol']} {'매수' if buy else '매도'} {'청산' if ex else '진입'} · {TF_KR[tf]}"
+    return {"bg": BG, "xlim": [-1, n + n * 0.2], "ylim": [y0, y1], "up": UP, "dn": DN,
+            "bars": [{"t": b["t"], "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"]} for b in bars],
+            "bar_min": rng * 0.002, "wick": 1.0, "bars_at": bars_at, "items": it,
+            "xticks": {"step": max(1, n // 6), "fmt": "%H:%M" if mins < 60 else "%m/%d %H시", "size": 13},
+            "ytick_size": 14, "title": {"text": title, "size": 20}}
+
+
+def _png_rust(ctx: dict, panels: list[tuple[str, dict]]) -> bytes | None:
+    """🦀 Rust 로 먼저 그림 - 못 그리면 None (matplotlib 으로)"""
+    try:
+        from services import rust_server
+        return rust_server.chart("spec", {"w": 1100, "panel_h": 616, "bg": BG, "panels": [_spec(ctx, tf, d) for tf, d in panels]})
+    except Exception as e:
+        print(f"[체결차트] Rust 그림 실패: {e}")
+        return None
+
+
 def png_multi(ctx: dict, panels: list[tuple[str, dict]]) -> bytes | None:
     """여러 시간봉을 위아래로 합친 그림 한 장 (순수 계산 · 실패하면 None)"""
     try:
@@ -348,6 +466,9 @@ def png_multi(ctx: dict, panels: list[tuple[str, dict]]) -> bytes | None:
         panels = [(tf, d) for tf, d in panels if d]
         if not panels:
             return None
+        rs = _png_rust(ctx, panels)
+        if rs:
+            return rs
         fig, axs = plt.subplots(len(panels), 1, figsize=(10, 5.6 * len(panels)), dpi=110)
         fig.patch.set_facecolor(BG)
         if len(panels) == 1:

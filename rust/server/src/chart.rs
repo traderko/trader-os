@@ -557,3 +557,239 @@ pub fn compound_png(v: &Value) -> Option<Vec<u8>> {
     cv.text(reg, 12.0, (left + right) / 2.0 + pw / 2.0, hpx as f32 - 12.0, per, hex("#DDDDDD", 1.0), H::R, V::Bottom);
     cv.pm.encode_png().ok()
 }
+
+
+/// 🖼 모양 목록으로 그리기 (Python 이 matplotlib 대신 그릴 것을 적어 보냄) - 캔들 + 띠 · 선 · 글자
+///   한 칸: {w, h, bg, xlim, ylim, bars:[{t,o,h,l,c}], bar_min, wick, bars_at, items:[…], xticks:{step, fmt, size}, ytick_size, title:{text,size}}
+///   여러 칸(위아래): {w, panel_h, bg, panels:[한 칸, …]}
+///   items: band · hline · vline · seg · text · poly · fill · marker · box · atext - 적힌 순서대로 (bars_at 번째에 캔들)
+pub fn spec_png(v: &Value) -> Option<Vec<u8>> {
+    let panels: Vec<Value> = match v["panels"].as_array() {
+        Some(a) if !a.is_empty() => a.clone(),
+        _ => vec![v.clone()],
+    };
+    let wpx = v["w"].as_u64().unwrap_or(1100) as u32;
+    let ph = v["panel_h"].as_u64().or_else(|| v["h"].as_u64()).unwrap_or(682) as u32;
+    let mut cv = Canvas { pm: Pixmap::new(wpx, ph * panels.len() as u32)? };
+    cv.pm.fill(hex(v["bg"].as_str().unwrap_or("#131722"), 1.0));
+    for (pi, p) in panels.iter().enumerate() {
+        draw_panel(&mut cv, p, wpx as f32, (pi as u32 * ph) as f32, ph as f32)?;
+    }
+    cv.pm.encode_png().ok()
+}
+
+fn fmt_tick(t: i64, fmt: &str) -> String {
+    match fmt {
+        "%m/%d %H:%M" => kst_mdhm(t),
+        "%m/%d %H시" => {
+            let s = kst_mdhm(t);
+            format!("{}시", &s[..s.len() - 3])
+        }
+        _ => kst_hm(t),
+    }
+}
+
+fn draw_panel(cv: &mut Canvas, v: &Value, wpx: f32, oy: f32, hpx: f32) -> Option<()> {
+    let (reg, bold) = fonts()?;
+    let f = |k: &str| v[k].as_f64();
+    let (xl0, xl1) = (v["xlim"][0].as_f64()?, v["xlim"][1].as_f64()?);
+    let (y0, y1) = (v["ylim"][0].as_f64()?, v["ylim"][1].as_f64()?);
+    if !(y1 > y0) || !(xl1 > xl0) {
+        return None;
+    }
+    let bars = v["bars"].as_array().cloned().unwrap_or_default();
+    if let Some(bg) = v["bg"].as_str() {
+        cv.rect(0.0, oy, wpx, oy + hpx, hex(bg, 1.0));
+    }
+    let ysz = f("ytick_size").unwrap_or(14.0) as f32;
+    let (yt, dec) = nice_ticks(y0, y1);
+    let (left, right, top, bottom) = (30.0f32, wpx - 75.0, oy + 52.0, oy + hpx - 47.0);
+    let xs = |x: f64| -> f32 { left + ((x - xl0) / (xl1 - xl0)) as f32 * (right - left) };
+    let ys = |y: f64| -> f32 { bottom - ((y - y0) / (y1 - y0)) as f32 * (bottom - top) };
+    let clip_y = |y: f32| y.clamp(top, bottom);
+    let gridc = hex("#2A2E39", 1.0);
+    for t in &yt {
+        let y = ys(*t);
+        cv.line(left, y, right, y, gridc, 0.6, None);
+        cv.text(reg, ysz, right + 10.0, y, &format!("{:.*}", dec, t), hex("#B2B5BE", 1.0), H::L, V::Center);
+    }
+    let xt = &v["xticks"];
+    let step = xt["step"].as_u64().unwrap_or(((bars.len() / 6).max(1)) as u64).max(1) as usize;
+    let xsz = xt["size"].as_f64().unwrap_or(13.0) as f32;
+    let fmt = xt["fmt"].as_str().unwrap_or("%H:%M").to_string();
+    let mut j = 0;
+    while j < bars.len() {
+        let x = xs(j as f64);
+        cv.line(x, top, x, bottom, gridc, 0.6, None);
+        if let Some(t) = bars[j]["t"].as_i64() {
+            let lbl = fmt_tick(t, &fmt);
+            let tw = Canvas::measure(reg, xsz, &lbl);
+            let xa = (x - tw / 2.0).max(2.0).min(wpx - tw - 2.0);
+            cv.text(reg, xsz, xa + tw, bottom + 8.0, &lbl, hex("#B2B5BE", 1.0), H::R, V::Top);
+        }
+        j += step;
+    }
+    let bar_min = f("bar_min").unwrap_or(0.0);
+    let wick = f("wick").unwrap_or(1.1) as f32;
+    let bars_at = v["bars_at"].as_u64().unwrap_or(u64::MAX) as usize;
+    let items = v["items"].as_array().cloned().unwrap_or_default();
+    let up_c = v["up"].as_str().unwrap_or("#26A69A").to_string();
+    let dn_c = v["dn"].as_str().unwrap_or("#F23645").to_string();
+    let draw_bars = |cv: &mut Canvas| {
+        let bw = (xs(0.35) - xs(-0.35)).max(1.0);
+        for (k, b) in bars.iter().enumerate() {
+            let (Some(o), Some(h), Some(l), Some(c)) = (b["o"].as_f64(), b["h"].as_f64(), b["l"].as_f64(), b["c"].as_f64()) else { continue };
+            let col = hex(if c >= o { up_c.as_str() } else { dn_c.as_str() }, 1.0);
+            let x = xs(k as f64);
+            cv.line(x, clip_y(ys(l)), x, clip_y(ys(h)), col, wick, None);
+            let lo = o.min(c);
+            let hh = (c - o).abs().max(bar_min);
+            cv.rect(x - bw / 2.0, clip_y(ys(lo + hh)), x + bw / 2.0, clip_y(ys(lo)), col);
+        }
+    };
+    for (i, it) in items.iter().enumerate() {
+        if i == bars_at {
+            draw_bars(cv);
+        }
+        let col = hex(it["color"].as_str().unwrap_or("#FFFFFF"), it["alpha"].as_f64().unwrap_or(1.0) as f32);
+        let dash = match it["dash"].as_str() { Some(":") => Some((1.0, 1.65)), Some("--") => Some((3.7, 1.6)), _ => None };
+        let lw = it["width"].as_f64().unwrap_or(1.0) as f32;
+        match it["type"].as_str()? {
+            "band" => {
+                let (lo, hi) = (it["lo"].as_f64()?, it["hi"].as_f64()?);
+                let xa = it["x0"].as_f64().map(xs).unwrap_or(left);
+                let xb = it["x1"].as_f64().map(xs).unwrap_or(right);
+                cv.rect(xa.max(left), clip_y(ys(hi)), xb.min(right), clip_y(ys(lo)), col);
+            }
+            "box" => {
+                let (x0, lo, w, hi) = (it["x0"].as_f64()?, it["lo"].as_f64()?, it["w"].as_f64()?, it["hi"].as_f64()?);
+                let (xa, xb) = (xs(x0).max(left), xs(x0 + w).min(right));
+                let (ya, yb) = (clip_y(ys(hi)), clip_y(ys(lo)));
+                cv.rect(xa, ya, xb, yb, col);
+                let ec = hex(it["edge"].as_str().unwrap_or("#9E9E9E"), it["edge_alpha"].as_f64().unwrap_or(1.0) as f32);
+                let ew = it["edge_width"].as_f64().unwrap_or(1.0) as f32;
+                let ed = if it["edge_dash"].as_str() == Some("--") { Some((3.7, 1.6)) } else { None };
+                for (a, b, c2, d) in [(xa, ya, xb, ya), (xa, yb, xb, yb), (xa, ya, xa, yb), (xb, ya, xb, yb)] {
+                    cv.line(a, b, c2, d, ec, ew, ed);
+                }
+            }
+            "hline" => {
+                let y = it["y"].as_f64()?;
+                if y0 <= y && y <= y1 {
+                    cv.line(left, ys(y), right, ys(y), col, lw, dash);
+                }
+            }
+            "vline" => {
+                let x = it["x"].as_f64()?;
+                cv.line(xs(x), top, xs(x), bottom, col, lw, dash);
+            }
+            "seg" => {
+                cv.line(xs(it["x0"].as_f64()?), clip_y(ys(it["y0"].as_f64()?)), xs(it["x1"].as_f64()?), clip_y(ys(it["y1"].as_f64()?)), col, lw, dash);
+            }
+            "poly" => {
+                let pts: Vec<(f32, f32)> = it["pts"].as_array()?.iter().filter_map(|p| Some((xs(p[0].as_f64()?), clip_y(ys(p[1].as_f64()?))))).collect();
+                if pts.len() >= 2 {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(pts[0].0, pts[0].1);
+                    for p in &pts[1..] {
+                        pb.line_to(p.0, p.1);
+                    }
+                    if let Some(path) = pb.finish() {
+                        let w = pt(lw);
+                        let mut st = Stroke { width: w, line_cap: LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+                        if let Some((on, off)) = dash {
+                            st.dash = StrokeDash::new(vec![on * w, off * w], 0.0);
+                        }
+                        cv.pm.stroke_path(&path, &paint(col), &st, Transform::identity(), None);
+                    }
+                }
+            }
+            "fill" => {
+                let xsv = it["xs"].as_array()?;
+                let (lov, hiv) = (it["lo"].as_array()?, it["hi"].as_array()?);
+                if xsv.len() >= 2 && lov.len() == xsv.len() && hiv.len() == xsv.len() {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(xs(xsv[0].as_f64()?), clip_y(ys(hiv[0].as_f64()?)));
+                    for k in 1..xsv.len() {
+                        pb.line_to(xs(xsv[k].as_f64()?), clip_y(ys(hiv[k].as_f64()?)));
+                    }
+                    for k in (0..xsv.len()).rev() {
+                        pb.line_to(xs(xsv[k].as_f64()?), clip_y(ys(lov[k].as_f64()?)));
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        cv.pm.fill_path(&path, &paint(col), FillRule::Winding, Transform::identity(), None);
+                    }
+                }
+            }
+            "marker" => {
+                let (x, y) = (xs(it["x"].as_f64()?), ys(it["y"].as_f64()?));
+                let r = it["r"].as_f64().unwrap_or(10.0) as f32;
+                let pts: Vec<(f32, f32)> = match it["shape"].as_str().unwrap_or("o") {
+                    "^" => vec![(x, y - r), (x + r * 0.9, y + r * 0.7), (x - r * 0.9, y + r * 0.7)],
+                    "v" => vec![(x, y + r), (x + r * 0.9, y - r * 0.7), (x - r * 0.9, y - r * 0.7)],
+                    "X" => {
+                        let (a, b) = (r, r * 0.35);
+                        vec![(x - a, y - a + b), (x - a + b, y - a), (x, y - b), (x + a - b, y - a), (x + a, y - a + b), (x + b, y), (x + a, y + a - b), (x + a - b, y + a), (x, y + b), (x - a + b, y + a), (x - a, y + a - b), (x - b, y)]
+                    }
+                    _ => {
+                        let mut pb = PathBuilder::new();
+                        pb.push_circle(x, y, r);
+                        if let Some(path) = pb.finish() {
+                            cv.pm.fill_path(&path, &paint(col), FillRule::Winding, Transform::identity(), None);
+                        }
+                        continue;
+                    }
+                };
+                cv.poly(&pts, col);
+                if let Some(ec) = it["edge"].as_str() {
+                    let ew = it["edge_width"].as_f64().unwrap_or(1.0) as f32;
+                    for k in 0..pts.len() {
+                        let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                        cv.line(a.0, a.1, b.0, b.1, hex(ec, 1.0), ew, None);
+                    }
+                }
+            }
+            "text" | "atext" => {
+                let font = if it["bold"].as_bool().unwrap_or(false) { bold } else { reg };
+                let size = it["size"].as_f64().unwrap_or(14.0) as f32;
+                let s = it["s"].as_str().unwrap_or("");
+                let (x, y) = if it["type"].as_str() == Some("atext") {
+                    (left + it["x"].as_f64()? as f32 * (right - left), bottom - it["y"].as_f64()? as f32 * (bottom - top))
+                } else {
+                    (xs(it["x"].as_f64()?), ys(it["y"].as_f64()?))
+                };
+                let lines: Vec<&str> = s.split('\n').collect();
+                let lh = pt(size) * 1.2;
+                let total = lh * lines.len() as f32;
+                let first = match it["va"].as_str() { Some("top") => y, Some("center") => y - total / 2.0, _ => y - total };
+                let ha = it["ha"].as_str().unwrap_or("left");
+                if let Some(bg) = it["bg"].as_str() {
+                    let wmax = lines.iter().map(|l| Canvas::measure(font, size, l)).fold(0.0f32, f32::max);
+                    let xa = match ha { "right" => x - wmax, "center" => x - wmax / 2.0, _ => x };
+                    cv.rect(xa - 2.0, first - 2.0, xa + wmax + 2.0, first + total + 2.0, hex(bg, it["bg_alpha"].as_f64().unwrap_or(0.8) as f32));
+                }
+                for (k, l) in lines.iter().enumerate() {
+                    let yy = first + lh * k as f32;
+                    let tw = Canvas::measure(font, size, l);
+                    let xa = match ha { "right" => x - tw, "center" => x - tw / 2.0, _ => x };
+                    if it["clip"].as_bool().unwrap_or(false) && (yy < top - 2.0 || yy + lh > bottom + 2.0 || xa > right) {
+                        continue;
+                    }
+                    cv.text(font, size, xa, yy, l, col, H::L, V::Top);
+                }
+            }
+            _ => {}
+        }
+    }
+    if bars_at >= items.len() {
+        draw_bars(cv);
+    }
+    for (a, b, c2, d) in [(left, top, right, top), (left, bottom, right, bottom), (left, top, left, bottom), (right, top, right, bottom)] {
+        cv.line(a, b, c2, d, gridc, 0.8, None);
+    }
+    if let Some(t) = v["title"]["text"].as_str() {
+        cv.text(bold, v["title"]["size"].as_f64().unwrap_or(20.0) as f32, left, top - 9.0, &strip_emoji(t), hex("#E6E8EE", 1.0), H::L, V::Bottom);
+    }
+    Some(())
+}

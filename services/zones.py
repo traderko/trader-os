@@ -606,7 +606,14 @@ def _short(kind: str, b) -> str:
 
 def chart_png(group: str, cs: list[dict], hit: tuple, others: list[tuple], side: str, price: float, atr: float) -> bytes | None:
     """5분봉 + 도착한 자리(굵게) + 화면 안의 다른 자리(흐리게) + 지금 가격 - 글자 크게 (순수 계산 · 실패하면 None)
-    hit / others = (key, lo, hi, kind, 정보) - _alert_levels 와 같은 모양"""
+    hit / others = (key, lo, hi, kind, 정보) - _alert_levels 와 같은 모양
+    🦀 Rust 가 먼저 그림 (그릴 것을 적어 보냄 - rust/server/src/chart.rs spec_png) - 못 그리면 아래 matplotlib"""
+    try:
+        png = _chart_rust(group, cs, hit, others, side, price, atr)
+        if png:
+            return png
+    except Exception as e:
+        print(f"[zones] Rust 차트 실패 - matplotlib 으로: {e}")
     try:
         import io
         import matplotlib
@@ -681,6 +688,53 @@ def chart_png(group: str, cs: list[dict], hit: tuple, others: list[tuple], side:
     except Exception as e:
         print(f"[zones] 차트 그림 실패: {e}")
         return None
+
+
+def _chart_rust(group: str, cs: list[dict], hit: tuple, others: list[tuple], side: str, price: float, atr: float) -> bytes | None:
+    """chart_png 와 같은 그림을 Rust 에게 (같은 계산 · 모양 목록으로)"""
+    from services import rust_server
+    w = [b for b in cs if b.get("o") and b.get("c")][-CHART_BARS:]
+    if len(w) < 10:
+        return None
+    _, lo, hi, kind, b = hit
+    col = "#F23645" if side == "저항" else "#26A69A"
+    y0 = min(min(x["l"] for x in w), lo)
+    y1 = max(max(x["h"] for x in w), hi)
+    pad = (y1 - y0) * 0.08 + atr * 0.3
+    y0, y1 = y0 - pad, y1 + pad
+    n = len(w)
+    gap = (y1 - y0) * 0.045
+    used = [hi if side == "저항" else lo, price]
+    low, texts = [], []
+    for _k, olo, ohi, okind, ob in others:
+        if not (y0 <= olo <= y1 or y0 <= ohi <= y1) or (olo, ohi) == (lo, hi):
+            continue
+        if ohi > olo:
+            low.append({"type": "band", "lo": olo, "hi": ohi, "color": "#9E9E9E", "alpha": 0.10})
+        else:
+            low.append({"type": "hline", "y": olo, "color": "#9E9E9E", "width": 1.2, "dash": "--", "alpha": 0.7})
+        if lo - gap <= ohi <= hi + gap or any(abs(ohi - u) < gap for u in used):
+            continue
+        used.append(ohi)
+        texts.append({"type": "text", "x": n * 0.45, "y": ohi, "s": f"{_short(okind, ob)} {_p(ohi, group)}", "color": "#C8CBD2", "size": 14, "va": "bottom"})
+    if hi - lo > atr * 0.02:
+        low += [{"type": "band", "lo": lo, "hi": hi, "color": col, "alpha": 0.25},
+                {"type": "hline", "y": lo, "color": col, "width": 1.5}, {"type": "hline", "y": hi, "color": col, "width": 1.5}]
+        txt = f" {_short(kind, b)} {_p(lo, group)}~{_p(hi, group)}"
+    else:
+        low.append({"type": "hline", "y": lo, "color": col, "width": 2.5})
+        txt = f" {_short(kind, b)} {_p(lo, group)}"
+    items = low + texts
+    bars_at = len(items)
+    items += [{"type": "hline", "y": price, "color": "#FFFFFF", "width": 0.9, "dash": ":", "alpha": 0.8},
+              {"type": "text", "x": 0.2, "y": hi if side == "저항" else lo, "s": txt, "color": col, "size": 17, "bold": True,
+               "va": "bottom" if side == "저항" else "top"},
+              {"type": "text", "x": n + 1.6, "y": price, "s": f"지금 {_p(price, group)} ", "color": "#FFFFFF", "size": 15, "bold": True,
+               "ha": "right", "va": "bottom"}]
+    return rust_server.chart("spec", {"xlim": [-1, n + 2], "ylim": [y0, y1], "bars": [{k: x[k] for k in ("t", "o", "h", "l", "c")} for x in w],
+                                      "bar_min": atr * 0.01, "wick": 1.1, "bars_at": bars_at, "items": items,
+                                      "xticks": {"step": max(1, n // 6), "fmt": "%H:%M", "size": 13}, "ytick_size": 14,
+                                      "title": {"text": f"{_label(group)} {side} 도착 · 5분봉", "size": 20}})
 
 
 async def _chart(aid: int, group: str, now: datetime, hit: tuple, others: list, side: str, price: float, atr: float) -> bytes | None:
