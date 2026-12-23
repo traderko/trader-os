@@ -385,7 +385,7 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 20] = [
+const ROUTES: [&str; 22] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
@@ -394,6 +394,8 @@ const ROUTES: [&str; 20] = [
     "GET /lock/loss-events", "GET /trade-notes/sources",
     "PUT /live/prefs", "PUT /live/drawings/{group}", "PUT /notes",
     "PUT /trade-tags", "PUT /trade-notes",
+    // MT5 워커에게 그대로 묻는 것 (값이 계속 바뀌어 그림자로 맞춰 볼 수 없음 - 그대로 전달만)
+    "GET /accounts/{account_number}/grid/list", "GET /rates",
 ];
 
 /// JSON 정수만 (Python pydantic 은 "5" · 5.0 도 받지만 그런 건 Python 에게)
@@ -585,10 +587,98 @@ async fn trade_group(State(s): State<Shared>, Path(gid): Path<String>) -> Respon
 
 /// 🌒 그림자 - Python 이 답하고, 같은 요청을 Rust 도 받아 두 답이 같은지만 맞춰 봄 (main.py _RustFirst · 다르면 logs/rust_shadow_routes.log)
 ///   며칠 동안 다름 0 이면 ROUTES 로 옮김
-const SHADOW: [&str; 7] = [
+const SHADOW: [&str; 9] = [
     "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
     "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
+    "GET /accounts/balance", "GET /accounts/balances",
 ];
+
+/// 기본 계좌 id (is_default 하나) - /rates 에 계좌가 없을 때
+async fn default_account_id(s: &Shared) -> Result<i64, Response> {
+    let ids = with_db(s, |c| {
+        let mut st = c.prepare("SELECT id FROM accounts WHERE is_default = 1")?;
+        let v = st.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    })
+    .await?;
+    if ids.len() == 1 { Ok(ids[0]) } else { Err(err(StatusCode::CONFLICT, "기본 계좌가 없거나 여러 개")) }
+}
+
+/// 그 달 1일 00:00 한국 시간 "2026-01-01T00:00:00+09:00" (Python datetime(…, tzinfo=KST).isoformat())
+fn kst_month_iso(year: i64, month: i64) -> String {
+    format!("{year:04}-{month:02}-01T00:00:00+09:00")
+}
+
+fn next_month(year: i64, month: i64) -> (i64, i64) {
+    if month == 12 { (year + 1, 1) } else { (year, month + 1) }
+}
+
+type Q = axum::extract::Query<std::collections::HashMap<String, String>>;
+
+fn year_month(q: &std::collections::HashMap<String, String>) -> Option<(i64, i64)> {
+    let g = |k: &str, d: i64| match q.get(k) { None => Some(d), Some(v) => v.trim().parse::<i64>().ok() };
+    let (y, m) = (g("year", 2026)?, g("month", 1)?);
+    if (1..=12).contains(&m) && (1..=9998).contains(&y) { Some((y, m)) } else { None }
+}
+
+/// 💰 GET /rs/accounts/balance?account_number&year&month - 그 달이 끝나기 직전 잔고 (워커 /balance-at)
+async fn account_balance(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (Some(n), Some((y, m))) = (q.get("account_number").and_then(|v| v.trim().parse::<i64>().ok()), year_month(&q)) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "account_number · year · month");
+    };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let (ny, nm) = next_month(y, m);
+    match worker_get(&s, id, "/balance-at", &[("before_time", kst_month_iso(ny, nm).as_str())]).await {
+        Ok(v) => match v.get("balance") {
+            Some(b) => Json(json!({"balance": b})).into_response(),
+            None => err(StatusCode::BAD_GATEWAY, "워커 답에 balance 가 없음"),
+        },
+        Err(e) => e,
+    }
+}
+
+/// 💰 GET /rs/accounts/balances?account_number&year&month - 그 달 입출금 (워커 /balances 그대로)
+async fn account_balances(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (Some(n), Some((y, m))) = (q.get("account_number").and_then(|v| v.trim().parse::<i64>().ok()), year_month(&q)) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "account_number · year · month");
+    };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let (ny, nm) = next_month(y, m);
+    match worker_get(&s, id, "/balances", &[("start_time", kst_month_iso(y, m).as_str()), ("end_time", kst_month_iso(ny, nm).as_str())]).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e,
+    }
+}
+
+/// 🧱 GET /rs/accounts/{n}/grid/list - 구간매매 묶음 (워커 /grid/list 그대로)
+async fn grid_list(State(s): State<Shared>, Path(n): Path<String>) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::UNPROCESSABLE_ENTITY, "계좌번호") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    match worker_get(&s, id, "/grid/list", &[]).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e,
+    }
+}
+
+/// 📈 GET /rs/rates?symbol&timeframe&from_ts&to_ts&is_kst&account - 봉 (워커 /rates 그대로 · api/rates.py)
+async fn rates(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (Some(sym), Some(tf), Some(f), Some(t)) = (q.get("symbol"), q.get("timeframe"), q.get("from_ts"), q.get("to_ts")) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "symbol · timeframe · from_ts · to_ts");
+    };
+    let is_kst = match q.get("is_kst") { None => false, Some(v) => match fa_bool(Some(v)) { Some(b) => b, None => return err(StatusCode::UNPROCESSABLE_ENTITY, "is_kst") } };
+    let id = match q.get("account") {
+        None => match default_account_id(&s).await { Ok(v) => v, Err(e) => return e },
+        Some(a) => match a.trim().parse::<i64>() {
+            Ok(n) => match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e },
+            Err(_) => return err(StatusCode::UNPROCESSABLE_ENTITY, "account"),
+        },
+    };
+    let k = if is_kst { "true" } else { "false" };
+    match worker_get(&s, id, "/rates", &[("symbol", sym.as_str()), ("timeframe", tf.as_str()), ("from_ts", f.as_str()), ("to_ts", t.as_str()), ("is_kst", k)]).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e,
+    }
+}
 
 /// 📒 GET /rs/trades/{trade_id}
 async fn trade_one(State(s): State<Shared>, Path(id): Path<String>) -> Response {
@@ -857,6 +947,10 @@ fn app(state: Shared) -> Router {
         .route("/rs/guide", get(guide_list))
         .route("/rs/guide/{name}", get(guide_page))
         .route("/rs/donations", get(donations))
+        .route("/rs/accounts/balance", get(account_balance))
+        .route("/rs/accounts/balances", get(account_balances))
+        .route("/rs/accounts/{number}/grid/list", get(grid_list))
+        .route("/rs/rates", get(rates))
         .route("/rs/trades/balance-before", get(trades_balance))
         .route("/rs/trades/annual", get(trades_annual))
         .route("/rs/live/prefs", get(live_prefs).put(live_prefs_put))
