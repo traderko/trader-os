@@ -84,6 +84,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 Some((t, off, chat, fp)) => {
                     main_chat = chat;
                     alert_ok = fp == crate::alerts::fingerprint();
+                    crate::notify::ALERT_FP_OK.store(alert_ok, Ordering::SeqCst);   // 🔔 알림 보내기도 Rust 가 (같은 목록일 때만)
                     if t != token {
                         println!("[rs tg] 💬 봇 메시지를 Rust 가 받음 (offset {off})");
                     }

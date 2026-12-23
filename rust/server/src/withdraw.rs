@@ -273,7 +273,11 @@ async fn message(st: &Value, http: &reqwest::Client, c: &Cfg, aid: i64, num_: &s
     (lines.join("\n"), kb)
 }
 
-async fn send(http: &reqwest::Client, py: &str, kind: &str, text: &str, markup: Value) {
+async fn send(data: &Path, http: &reqwest::Client, py: &str, kind: &str, text: &str, markup: Value) {
+    let nc = crate::notify::Ctx { data, http, py };
+    if crate::notify::html(&nc, Some(kind), text, &markup).await {
+        return;
+    }
     let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": kind, "text": text, "markup": markup})).timeout(std::time::Duration::from_secs(30)).send().await;
 }
 
@@ -331,7 +335,7 @@ async fn big_profit(data: &Path, http: &reqwest::Client, py: &str, st: &Value, c
         let dep = num(&r["deposit_total"]);
         let bt = if dep > 0.0 { format!("시작 잔고 {} + 오늘 입금 {}", fc(num(&r["start_balance"]), 2, false), fc(dep, 2, false)) } else { format!("시작 잔고 {}", fc(base, 2, false)) };
         let (text, kb) = message(st, http, c, aid, num_, &r, &format!("🎉 오늘 실현 수익 {:+.0}% ({bt}) · 출금 가능", real)).await;
-        send(http, py, "withdraw_big", &text, kb).await;
+        send(data, http, py, "withdraw_big", &text, kb).await;
     }
     true
 }
@@ -392,7 +396,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
                             rec.insert("last".into(), json!(amt));
                             let mins = (((*t as f64) - now) / 60.0).round().max(1.0) as i64;
                             let (text, kb) = message(&st, http, &c, aid, &num_, &r, &format!("💸 {name} {mins}분 전 · 출금 가능")).await;
-                            send(http, py, "withdraw", &text, kb).await;
+                            send(data, http, py, "withdraw", &text, kb).await;
                         }
                     }
                 }
@@ -407,7 +411,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
                         let esc = num_.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
                         let text = format!("✅ 출금 확인됨 · <b>{esc}</b>\n오늘 출금 {} · 남은 출금 가능 <b>{}</b>{}\n{WD_DONE_LINE}", fc(wd, 2, false), fc(num(&r["withdrawable"]), 2, false),
                                            if truthy(r.get("over")) { format!("\n⚠️ 오늘 규칙보다 {} 더 출금했습니다", fc(num(&r["over"]), 2, false)) } else { String::new() });
-                        send(http, py, "withdraw", &text, json!({})).await;
+                        send(data, http, py, "withdraw", &text, json!({})).await;
                     }
                 }
             }

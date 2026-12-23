@@ -287,6 +287,10 @@ impl Job {
     }
 
     async fn notify(&self, text: &str) {
+        let nc = crate::notify::Ctx { data: &self.data, http: &self.http, py: &self.py };
+        if crate::notify::simple_html(&nc, "retrace", text).await {      // 🔔 Rust 가 바로 (못 하면 예전처럼 Python)
+            return;
+        }
         let r = self.http.post(format!("{}/internal/notify", self.py)).json(&json!({"kind": "retrace", "text": text}))
             .timeout(Duration::from_secs(20)).send().await;
         match r {

@@ -89,6 +89,14 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 상태 `data/wallets_state.json` 은 같은 모양 · `/잔고` 명령 · 은행 조회 · 오래된 은행 잔액 알림은 그대로 Python
 - 끄기: `data/rust_wallets.off`
 
+## 🔔 알림 보내기 (`src/notify.rs`)
+
+- Rust 일(돌파 · 출금 · 지갑 · 되돌림)의 알림을 Python 을 거치지 않고 Rust 가 텔레그램으로 바로 - 중요도 꾸미기 · 알림방 · 긴급 다시 알림 기록은 Python 규칙 그대로
+- 🔁 확인 안 된 긴급 알림 다시 보내기도 Rust (`data/urgent/*.json` 같은 모양) · 끄기 `data/rust_urgent.off`
+- 앱 푸시(Firebase)가 설정돼 있으면 푸시만 Python 에게 · Python 의 /중요도 목록과 다르면(지문) 예전처럼 Python 이 보냄
+- Python 모듈이 보내는 알림은 그 기능을 옮길 때 같이 옮김
+- 시험: 보내기 1,300번 · 다시 알림 150번 - Python 과 다름 0
+
 ## ⚙️ 설정 저장 (`src/settings.rs`)
 
 - `data/settings.json` 은 Rust 가 저장 - 합치기 · 예전 형식 옮기기 · 확인 규칙(잠금 · 텔레그램 · 지침 · 구간 · 출금 …)을 Python(services/settings_service.py)에서 옮김
@@ -116,7 +124,9 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - Python 이 오류로 답한 뒤 닫은 연결로 다음 요청이 끊기면(보내자마자 끊김 - Python 은 받지 못함) 한 번 더 보냄
 - 🧾 체결 보고 그림자 (`src/tshadow.rs`): EA 의 `POST /trades` 를 넘기기 전에 Python 이 거래 기록을 어떻게 바꿀지 Rust 가 계산 → Python 이 저장한 뒤 맞춰 봄 (Rust 는 안 씀)
   - `/update` 에 같음 · 다름 · 다르면 `logs/rust_trades_shadow.log` · 끄기 `data/rust_trades_shadow.off`
-  - 오래 같으면 다음: Rust 가 받아 저장하고 EA 에 답함 → 알림 · 판단은 Python 에게 넘김 (Python 이 없으면 모아 뒀다가)
+  - 2단계(만들어 둠 · 꺼짐): `data/rust_trades.on` 을 만들면 Rust 가 받아 저장하고 EA 에 바로 답함 → 기록한 뒤 할 일(알림 · 지침 · 근거 추정 · 추가 리밋 · 청산 정보)은 Python 에게 (`POST /internal/trade-after` - api/trade.py `_after`)
+    - Python 이 꺼져 있으면 `data/rust_trade_events.jsonl` 에 모아 뒀다가 켜지면 순서대로 (10초마다)
+    - 시험: 체결 400건 - Python 이 받았을 때와 거래 기록 · 답(200 · 500 · 중복) 모두 같음
 
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 

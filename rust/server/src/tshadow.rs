@@ -277,3 +277,133 @@ pub fn after(data_dir: &Path, p: Pending, status: u16, body: &[u8]) {
         }
     }
 }
+
+
+// ── 2단계: Rust 가 받아 저장 (data/rust_trades.on 이 있을 때만 · 그림자가 오래 같은 뒤에 켬) ──
+pub static RECORDED: AtomicU64 = AtomicU64::new(0);
+static REC_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn enabled(data_dir: &Path) -> bool {
+    data_dir.join("rust_trades.on").exists() && !data_dir.join("rust_trades_shadow.off").exists()
+}
+
+pub enum Rec {
+    Dup,
+    Fail(String),
+    Saved(i64),
+}
+
+/// 거래 기록 저장 (api/trade.py create_trade 의 기록 부분과 같음) - 한 트랜잭션
+pub fn record(data_dir: &Path, d: &Data) -> Rec {
+    let _g = REC_LOCK.lock();
+    if seen(d) {
+        return Rec::Dup;
+    }
+    let run = || -> Result<Result<i64, String>, rusqlite::Error> {
+        let mut c = rusqlite::Connection::open(data_dir.join("traderos.db"))?;
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Err(e) = one_id(&tx, "SELECT id FROM brokers WHERE server = ?", &d.broker_server) {
+            return Ok(Err(format!("broker not found. server = {} ({e})", d.broker_server)));
+        }
+        let aid = match one_id(&tx, "SELECT id FROM accounts WHERE account_number = ?", &d.account_number.to_string()) {
+            Ok(a) => a,
+            Err(e) => return Ok(Err(format!("account not found. account_number = {} ({e})", d.account_number))),
+        };
+        let cur: Option<(i64, Option<f64>, Option<i64>)> = {
+            let mut q = tx.prepare("SELECT id, commission, magic FROM trades WHERE ticket = ?")?;
+            let rows: Vec<(i64, Option<f64>, Option<i64>)> = q.query_map([d.ticket], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(|x| x.ok()).collect();
+            if rows.len() > 1 {
+                return Ok(Err("ticket 여러 개".into()));
+            }
+            rows.into_iter().next()
+        };
+        let t = db_dt(crate::lock::from_wall_pub(d.time * 1_000_000));
+        let magic = if d.magic == 0 { None } else { Some(d.magic) };
+        let id = match (d.entry.as_str(), cur) {
+            ("OPEN", None) => {
+                tx.execute("INSERT INTO trades (ticket, symbol, position, volume, price_open, open_time, commission, account_id, magic) VALUES (?,?,?,?,?,?,?,?,?)",
+                           rusqlite::params![d.ticket, d.symbol, d.position, d.volume, d.price, t, d.commission, aid, magic])?;
+                tx.last_insert_rowid()
+            }
+            ("OPEN", Some((id, _, m))) => {
+                if d.magic != 0 && m.unwrap_or(0) == 0 {
+                    tx.execute("UPDATE trades SET magic = ? WHERE id = ?", rusqlite::params![d.magic, id])?;
+                }
+                id
+            }
+            ("CLOSE", None) => {
+                tx.execute("INSERT INTO trades (ticket, symbol, position, volume, profit, price_close, close_time, commission, account_id) VALUES (?,?,?,?,?,?,?,?,?)",
+                           rusqlite::params![d.ticket, d.symbol, d.position, d.volume, d.profit, d.price, t, d.commission, aid])?;
+                tx.last_insert_rowid()
+            }
+            ("CLOSE", Some((id, com, _))) => {
+                let Some(com) = com else { return Ok(Err("commission 없음".into())) };
+                tx.execute("UPDATE trades SET price_close = ?, profit = ?, close_time = ?, commission = ? WHERE id = ?",
+                           rusqlite::params![d.price, d.profit, t, com + d.commission, id])?;
+                id
+            }
+            _ => return Ok(Err(format!("모르는 entry_type {}", d.entry))),
+        };
+        tx.commit()?;
+        Ok(Ok(id))
+    };
+    match run() {
+        Ok(Ok(id)) => {
+            mark(d);
+            RECORDED.fetch_add(1, Ordering::SeqCst);
+            Rec::Saved(id)
+        }
+        Ok(Err(e)) => Rec::Fail(e),
+        Err(e) => Rec::Fail(format!("DB: {e}")),
+    }
+}
+
+fn queue_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("rust_trade_events.jsonl")
+}
+
+/// Python 에게 '기록한 뒤 할 일' 부탁 - 못 하면 파일에 모아 뒀다가 (after_loop)
+pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &Data, trade_id: i64) {
+    let dj = serde_json::json!({"ticket": d.ticket, "position": d.position, "symbol": d.symbol, "volume": d.volume, "price": d.price, "profit": d.profit,
+        "entry_type": d.entry, "time": d.time, "commission": d.commission, "account_number": d.account_number, "broker_server": d.broker_server,
+        "magic": d.magic, "deal": d.deal});
+    let ev = serde_json::json!({"data": dj, "trade_id": trade_id});
+    let pending = std::fs::metadata(queue_path(data_dir)).map(|m| m.len() > 0).unwrap_or(false);
+    if !pending && post_after(http, py, &ev).await {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(queue_path(data_dir)) {
+        let _ = writeln!(f, "{ev}");
+    }
+}
+
+async fn post_after(http: &reqwest::Client, py: &str, ev: &Value) -> bool {
+    match http.post(format!("{py}/internal/trade-after")).json(ev).timeout(std::time::Duration::from_secs(60)).send().await {
+        Ok(r) => r.status().is_success() || r.status().as_u16() == 404 || r.status().as_u16() == 422,     // 404 · 422 는 다시 보내도 같음 - 버림
+        Err(_) => false,
+    }
+}
+
+/// 모아 둔 부탁을 순서대로 다시 (10초마다)
+pub async fn after_loop(data_dir: PathBuf, http: reqwest::Client, py: String) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let p = queue_path(&data_dir);
+        let Ok(s) = std::fs::read_to_string(&p) else { continue };
+        let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
+        if lines.is_empty() {
+            continue;
+        }
+        let mut done = 0;
+        for l in &lines {
+            let Ok(ev) = serde_json::from_str::<Value>(l) else { done += 1; continue };
+            if !post_after(&http, &py, &ev).await {
+                break;
+            }
+            done += 1;
+        }
+        let rest: Vec<&str> = lines[done..].to_vec();
+        let _ = std::fs::write(&p, if rest.is_empty() { String::new() } else { rest.join("\n") + "\n" });
+    }
+}

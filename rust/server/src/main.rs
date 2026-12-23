@@ -43,6 +43,7 @@ mod wallets;
 mod front;
 mod tshadow;
 mod settings;
+mod notify;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -83,7 +84,8 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "jobs": jobs(),
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         "lock_fallbacks": front::FALLBACKS.load(std::sync::atomic::Ordering::SeqCst),
-        "trades_shadow": {"same": tshadow::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": tshadow::DIFF.load(std::sync::atomic::Ordering::SeqCst), "skip": tshadow::SKIP.load(std::sync::atomic::Ordering::SeqCst)},
+        "notify_sent": notify::SENT.load(std::sync::atomic::Ordering::SeqCst),
+        "trades_shadow": {"same": tshadow::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": tshadow::DIFF.load(std::sync::atomic::Ordering::SeqCst), "skip": tshadow::SKIP.load(std::sync::atomic::Ordering::SeqCst), "recorded": tshadow::RECORDED.load(std::sync::atomic::Ordering::SeqCst)},
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES.iter().chain(WATCH.iter()).collect::<Vec<_>>(),
         "watch": WATCH,
@@ -473,6 +475,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if wallets::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("wallets");
+    }
+    if notify::URGENT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("urgent");
     }
     j
 }
@@ -1143,6 +1148,24 @@ fn app(state: Shared) -> Router {
             wallets::check_once(&s.data, &s.http, &py_base()).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/debug/notify", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();   // 시험용 - 평소엔 없음
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            let pyb = py_base();
+            if v["mode"].as_str() == Some("urgent") {
+                notify::urgent_once(&s.data, &s.http, &pyb).await;
+                return Json(json!({"handled": true})).into_response();
+            }
+            let c = notify::Ctx { data: &s.data, http: &s.http, py: &pyb };
+            let ok = match v["mode"].as_str() {
+                Some("push") => notify::push(&c, v["title"].as_str().unwrap_or(""), v["body"].as_str().unwrap_or(""), &v["payload"], v.get("buttons").filter(|b| !b.is_null())).await,
+                Some("html") => notify::html(&c, v["kind"].as_str(), v["text"].as_str().unwrap_or(""), &v["markup"]).await,
+                _ => notify::simple_html(&c, v["kind"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or("")).await,
+            };
+            Json(json!({"handled": ok})).into_response()
+        }))
         .route("/rs/debug/equity-flows", axum::routing::post(|Json(v): Json<Value>| async move { Json(equity::debug(&v)) }))
         .route("/rs/live/build", get(|State(s): State<Shared>| async move {
             match live::build(&s.data, &s.http, &py_base()).await {
@@ -1190,6 +1213,10 @@ async fn main() {
         tokio::spawn(ow::run(data.clone(), http.clone(), py.clone()));
         // 💸 출금 알림 (src/withdraw.rs) - data/rust_withdraw.off 가 있으면 안 함
         tokio::spawn(withdraw::run(data.clone(), http.clone(), py.clone()));
+        // 🧾 Rust 가 받아 저장한 체결의 '기록한 뒤 할 일' 을 Python 에게 다시 (src/tshadow.rs - 모아 둔 것만)
+        tokio::spawn(tshadow::after_loop(data.clone(), http.clone(), py.clone()));
+        // 🔁 긴급 알림 다시 보내기 (src/notify.rs) - data/rust_urgent.off 가 있으면 안 함
+        tokio::spawn(notify::urgent_loop(data.clone(), http.clone(), py.clone()));
         // 📥 지갑 입금 알림 (src/wallets.rs) - data/rust_wallets.off 가 있으면 안 함
         tokio::spawn(wallets::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)

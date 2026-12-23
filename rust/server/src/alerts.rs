@@ -172,6 +172,20 @@ fn parts(settings: &Value) -> Option<(String, (i64, i64), Box<dyn Fn(&str) -> St
     Some((uc, (rmin, rmax), Box::new(level)))
 }
 
+/// 🔔 알림 보내기(src/notify.rs) 용 - (긴급방, (다시 알림 분, 최대 번), 중요도)
+#[allow(clippy::type_complexity)]
+pub(crate) fn parts_pub(settings: &Value) -> Option<(String, (i64, i64), Box<dyn Fn(&str) -> String>)> {
+    parts(settings)
+}
+
+pub(crate) fn is_category(k: &str) -> bool {
+    CATEGORIES.iter().any(|c| c.0 == k)
+}
+
+pub(crate) fn kind_room_pub(k: &str) -> Option<&'static str> {
+    kind_room(k)
+}
+
 /// /중요도 글 · 버튼 page 쪽 (Python _view(page))
 pub fn view_page(settings: &Value, page: i64) -> Option<(String, Value)> {
     let (uc, (rmin, rmax), level) = parts(settings)?;

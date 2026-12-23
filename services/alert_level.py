@@ -326,6 +326,10 @@ async def loop(live, client) -> None:
     await asyncio.sleep(20)
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("urgent"):     # 🦀 Rust 가 다시 보냄 (rust/server/src/notify.rs)
+                await asyncio.sleep(15)
+                continue
             c = cfg()
             token = telegram_cfg()["bot_token"]
             now = time.time()

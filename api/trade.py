@@ -147,6 +147,42 @@ async def create_trade(
         elif data.magic and not trade.magic:
             trade.magic = data.magic
 
+    elif data.entry_type == "CLOSE":
+        if trade:
+            trade.price_close = data.price
+            trade.profit = data.profit
+            trade.close_time = kst_time
+            trade.commission += data.commission 
+        else:
+            trade = Trade(
+                ticket = data.ticket,
+                symbol = data.symbol,
+                position = data.position,
+                volume = data.volume,
+                profit = data.profit,
+                price_close = data.price,
+                close_time = kst_time,
+                commission = data.commission,
+                account_id = account.id
+            )
+            db.add(trade)
+
+    await db.commit()
+    _mark_seen(data)
+    return await _after(db, account, trade, data, kst_time, fcm)
+
+
+def _kst_of(data: TradeCreate) -> datetime:
+    broker_time = datetime.fromtimestamp(data.time, tz=timezone.utc)
+    offset = Mt5Client._get_broker_offset(broker_time)
+    utc_time = broker_time - timedelta(hours=offset)
+    return utc_time.astimezone(ZoneInfo(Mt5Client.KOREA_TIMEZONE_STR))
+
+
+async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: datetime, fcm: FCMService) -> dict:
+    """기록한 뒤에 하는 일 (손실 직후 재진입 · 강제청산 사유 · 알림 · 지침 · 근거 추정 · 추가 리밋 · 청산 정보)
+    Python 이 받았을 때도, 🦀 Rust 가 받아 저장했을 때도 (POST /internal/trade-after)"""
+    if data.entry_type == "OPEN":
         # 비슷한 가격 반복 진입(뇌동매매 경고)은 지침 'same_price' 로 옮김 (services/guidelines.py)
         #   - 예전: 체결마다 바로 보내서 0.5랏씩 나눠 들어가면 체결마다 옴 → 나눠 진입은 한 번으로 묶고, 반복 방지 시간 적용
 
@@ -178,26 +214,6 @@ async def create_trade(
                 })
             )
 
-    elif data.entry_type == "CLOSE":
-        if trade:
-            trade.price_close = data.price
-            trade.profit = data.profit
-            trade.close_time = kst_time
-            trade.commission += data.commission 
-        else:
-            trade = Trade(
-                ticket = data.ticket,
-                symbol = data.symbol,
-                position = data.position,
-                volume = data.volume,
-                profit = data.profit,
-                price_close = data.price,
-                close_time = kst_time,
-                commission = data.commission,
-                account_id = account.id
-            )
-            db.add(trade)
-
     # 잠금 중에 진입해서 tradeLock EA가 강제청산한 체결 (EA가 청산 주문에 붙이는 매직넘버로 구분)
     forced = data.entry_type == "CLOSE" and getattr(data, "magic", 0) == LOCK_CLOSE_MAGIC
     lock_why = ""
@@ -214,8 +230,6 @@ async def create_trade(
         except Exception:
             pass
 
-    await db.commit()
-    _mark_seen(data)
 
     # 트레이딩 지침 (복수매매·과매매·비중 급증·아시아장·첫 진입) - 뒤에서 확인 (services/guidelines.py)
     if data.entry_type == "OPEN":

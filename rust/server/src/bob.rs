@@ -369,7 +369,10 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
             lines.push(format!("{}: {} 봉 마감 종가 {} {} BB20/2 {} · BB4/4(시가) {}", tf_kr(tf), when(h["t"].as_i64().unwrap_or(0)),
                                fmt2(h["price"].as_f64().unwrap_or(0.0)), if up { ">" } else { "<" }, fmt2(f("bb20")), fmt2(f("bb4"))));
         }
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": lines.join("\n"), "type": "breakout"})).send().await;
+        let nc = crate::notify::Ctx { data, http, py };
+        if !crate::notify::push(&nc, &title, &lines.join("\n"), &json!({"type": "breakout"}), None).await {
+            let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": lines.join("\n"), "type": "breakout"})).send().await;
+        }
     }
 }
 

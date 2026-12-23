@@ -230,3 +230,53 @@ async def send_html(body: dict, request: Request):
     else:
         r = await alert_level.send_html(live, client, str(body.get("kind") or "") or None, text, markup)
     return {"ok": bool((r or {}).get("ok"))}
+
+
+# 🔔 Rust 가 텔레그램 알림을 바로 보낸 뒤 (rust/server/src/notify.rs)
+#   note-message: 실시간 현황 '맨 아래 유지'가 이 알림 아래로 현황을 다시 내리도록 · fcm: 앱 푸시(Firebase)만 Python 이
+@router.post("/internal/note-message")
+async def note_msg(body: dict, request: Request):
+    _local(request)
+    from services.telegram_live import note_message
+    note_message(body.get("chat_id"), body.get("message_id"))
+    return {"ok": True}
+
+
+@router.post("/internal/fcm")
+async def fcm_only(body: dict, request: Request):
+    _local(request)
+    from services.fcm_service import init_firebase
+
+    def _push():
+        if init_firebase() is None:
+            return
+        try:
+            from firebase_admin import messaging
+            messaging.send(messaging.Message(data={"title": str(body.get("title") or ""), "body": str(body.get("body") or ""),
+                                                   "payload": str(body.get("payload") or "{}")}, topic="all"))
+        except Exception as e:
+            print(f"[fcm] 앱 푸시 실패 (텔레그램은 보냄): {e}")
+    await asyncio.to_thread(_push)
+    return {"ok": True}
+
+
+# 🧾 Rust 가 EA 체결 보고를 받아 거래 기록을 저장한 뒤 (rust/server/src/tshadow.rs - data/rust_trades.on 일 때만)
+#   기록한 뒤에 하는 일(알림 · 지침 · 근거 추정 · 추가 리밋 · 청산 정보)은 Python 이 그대로 (api/trade.py _after)
+@router.post("/internal/trade-after")
+async def trade_after(body: dict, request: Request):
+    _local(request)
+    from sqlalchemy import select
+    from api import trade as T
+    from db.models.account import Account
+    from db.models.trade import Trade
+    from db.session import AsyncSessionLocal
+    from schemas.trade import TradeCreate
+    from services.fcm_service import get_fcm_service
+    data = TradeCreate(**(body.get("data") or {}))
+    T._mark_seen(data)                                   # EA 가 다시 보내 Python 이 받아도 한 번만
+    async with AsyncSessionLocal() as db:
+        account = (await db.execute(select(Account).where(Account.account_number == str(data.account_number)))).scalar_one_or_none()
+        trade = await db.get(Trade, int(body.get("trade_id") or 0))
+        if account is None or trade is None:
+            raise HTTPException(404, "계좌 · 거래를 못 찾음")
+        return await T._after(db, account, trade, data, T._kst_of(data), get_fcm_service())

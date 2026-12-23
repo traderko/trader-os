@@ -179,7 +179,7 @@ fn dotenv(root: &Path, key: &str) -> Option<String> {
     None
 }
 
-fn env_or_dotenv(root: &Path, key: &str) -> String {
+pub(crate) fn env_or_dotenv(root: &Path, key: &str) -> String {
     std::env::var(key).ok().filter(|x| !x.trim().is_empty()).or_else(|| dotenv(root, key)).unwrap_or_default().trim().to_string()
 }
 
@@ -447,7 +447,10 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
         let _ = std::fs::rename(&tmp, state_path(data));
     }
     for m in msgs {
-        let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": "wallet", "text": m, "markup": {}})).timeout(Duration::from_secs(30)).send().await;
+        let nc = crate::notify::Ctx { data, http, py };
+        if !crate::notify::html(&nc, Some("wallet"), &m, &json!({})).await {
+            let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": "wallet", "text": m, "markup": {}})).timeout(Duration::from_secs(30)).send().await;
+        }
     }
 }
 
