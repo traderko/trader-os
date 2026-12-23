@@ -30,6 +30,12 @@ mod retrace;
 mod fx;
 mod backup;
 mod live;
+mod tgbtn;
+mod help;
+mod margin;
+mod equity;
+mod syms;
+mod bob;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -414,6 +420,12 @@ fn jobs() -> Vec<&'static str> {
     }
     if backup::claimed() {
         j.push("backup");
+    }
+    if equity::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("equity");
+    }
+    if bob::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("bob");
     }
     j
 }
@@ -833,7 +845,7 @@ fn guide_name_ok(n: &str) -> bool {
     (1..=40).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
 
-fn guide_read(n: &str) -> Option<String> {
+pub(crate) fn guide_read(n: &str) -> Option<String> {
     if !guide_name_ok(n) {
         return None;
     }
@@ -1054,6 +1066,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
         .route("/rs/fx", get(|| async { Json(fx::info()) }))
+        .route("/rs/debug/equity-flows", axum::routing::post(|Json(v): Json<Value>| async move { Json(equity::debug(&v)) }))
         .route("/rs/live/build", get(|State(s): State<Shared>| async move {
             match live::build(&s.data, &s.http, &py_base()).await {
                 Ok(v) => Json(v).into_response(),
@@ -1091,6 +1104,10 @@ async fn main() {
         tokio::spawn(fx::run(http.clone()));
         // 💾 매일 자동 백업 (src/backup.rs) - Rust 가 봇을 받고 있을 때만 맡음
         tokio::spawn(backup::run_loop(data.clone()));
+        // 📈 평가금 1분 기록 (src/equity.rs) - data/rust_equity.off 가 있으면 안 함
+        tokio::spawn(equity::run(data.clone(), http.clone(), py.clone()));
+        // 📈 돌파캔들(BOB) (src/bob.rs) - data/rust_bob.off 가 있으면 안 함
+        tokio::spawn(bob::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

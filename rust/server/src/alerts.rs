@@ -113,6 +113,29 @@ fn py_int(v: &Value) -> Option<i64> {
 
 /// /중요도 글 · 버튼 (Python _view(0) 과 같음) - 설정이 애매하면 None
 pub fn view(settings: &Value) -> Option<(String, Value)> {
+    view_page(settings, 0)
+}
+
+/// 지금 중요도 (Python cfg()["levels"]) - 설정이 애매하면 None
+pub fn level_now(settings: &Value, key: &str) -> Option<String> {
+    if !CATEGORIES.iter().any(|c| c.0 == key) {
+        return Some("normal".into());          // Python .get(k, "normal")
+    }
+    let (_, _, lv) = parts(settings)?;
+    Some(lv(key))
+}
+
+pub fn level_label(l: &str) -> &'static str {
+    level_kr(l)
+}
+
+pub fn next_level(l: &str) -> &'static str {
+    let i = LEVELS.iter().position(|x| *x == l).unwrap_or(2);
+    LEVELS[(i + 1) % LEVELS.len()]
+}
+
+#[allow(clippy::type_complexity)]
+fn parts(settings: &Value) -> Option<(String, (i64, i64), Box<dyn Fn(&str) -> String>)> {
     let raw = match settings.get("alerts") { Some(Value::Object(_)) => settings["alerts"].clone(), Some(Value::Null) | None => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return None };
     let uc = match raw.get("urgent_chat_id") {
         None | Some(Value::Null) => String::new(),
@@ -140,24 +163,35 @@ pub fn view(settings: &Value) -> Option<(String, Value)> {
             }
         }
     }
-    let level = |k: &str| -> String {
+    let level = move |k: &str| -> String {
         match lv.get(k).and_then(|x| x.as_str()) {
             Some(l) if LEVELS.contains(&l) => l.to_string(),
             _ => default_level(k).to_string(),
         }
     };
+    Some((uc, (rmin, rmax), Box::new(level)))
+}
+
+/// /중요도 글 · 버튼 page 쪽 (Python _view(page))
+pub fn view_page(settings: &Value, page: i64) -> Option<(String, Value)> {
+    let (uc, (rmin, rmax), level) = parts(settings)?;
     let n = CATEGORIES.len();
     let pages = (n - 1) / PER + 1;
+    let page = page.min(pages as i64 - 1).max(0) as usize;
     let mut rows: Vec<Value> = Vec::new();
-    for (k, label, _, _) in CATEGORIES.iter().take(PER) {
+    for (k, label, _, _) in CATEGORIES.iter().skip(page * PER).take(PER) {
         let l = level(k);
         let head = level_kr(&l).split(' ').next().unwrap_or("");
         let t: String = format!("{head} {label}").chars().take(60).collect();
-        rows.push(json!([{"text": t, "callback_data": format!("al:c:{k}:0")}]));
+        rows.push(json!([{"text": t, "callback_data": format!("al:c:{k}:{page}")}]));
     }
-    let mut nav = vec![json!({"text": format!("1/{pages}"), "callback_data": "al:p:0"})];
-    if pages > 1 {
-        nav.push(json!({"text": "▶", "callback_data": "al:p:1"}));
+    let mut nav = vec![];
+    if page > 0 {
+        nav.push(json!({"text": "◀", "callback_data": format!("al:p:{}", page - 1)}));
+    }
+    nav.push(json!({"text": format!("{}/{pages}", page + 1), "callback_data": format!("al:p:{page}")}));
+    if page < pages - 1 {
+        nav.push(json!({"text": "▶", "callback_data": format!("al:p:{}", page + 1)}));
     }
     rows.push(Value::Array(nav));
     rows.push(json!([{"text": "🔔 긴급 알림 시험", "callback_data": "al:t"}]));
@@ -190,6 +224,10 @@ fn py_str(v: &Value) -> Option<String> {
         Value::Number(n) if n.is_i64() || n.is_u64() => Some(n.to_string()),
         _ => None,
     }
+}
+
+pub(crate) fn or_empty_pub(v: Option<&Value>) -> Option<String> {
+    or_empty(v)
 }
 
 /// str(x or "").strip()
@@ -268,23 +306,48 @@ impl Rooms {
 }
 
 pub fn rooms_view(st: &Value) -> Option<(String, Value)> {
+    rooms_view_page(st, 0)
+}
+
+/// [ar:c:i] 버튼 - (알림 종류, 저장할 값 (None = 기본 방으로), 새 방 이름) · services/rooms.py button
+pub fn rooms_cycle(st: &Value, i: i64) -> Option<(String, Option<String>, String)> {
+    let r = Rooms::load(st)?;
+    for (k, _) in r.all() {
+        r.chat(&k)?;
+    }
+    let (k, _, _, _) = CATEGORIES.get(usize::try_from(i).ok()?)?;
+    let ch: Vec<String> = std::iter::once("main".to_string()).chain(r.all().into_iter().map(|x| x.0).filter(|k| !r.chat(k).unwrap_or_default().is_empty())).collect();
+    let rk = r.route_key(k);
+    let cur = match &rk { Some(x) if !r.chat(x).unwrap_or_default().is_empty() => x.clone(), _ => "main".into() };
+    let nxt = match ch.iter().position(|x| *x == cur) { Some(j) => ch[(j + 1) % ch.len()].clone(), None => "main".into() };
+    let dflt = kind_room(k).unwrap_or("main");
+    let val = if nxt == dflt { None } else { Some(nxt.clone()) };
+    Some((k.to_string(), val, r.label(Some(&nxt))))
+}
+
+pub fn rooms_view_page(st: &Value, page: i64) -> Option<(String, Value)> {
     let r = Rooms::load(st)?;
     // 이상한 값이 섞여 있으면 (방 설정이 글자가 아님) Python
     for (k, _) in r.all() {
         r.chat(&k)?;
     }
     let pages = (CATEGORIES.len() - 1) / PER + 1;
+    let page = page.min(pages as i64 - 1).max(0) as usize;
     let mut rows: Vec<Value> = Vec::new();
-    for (i, (k, lb, _, _)) in CATEGORIES.iter().enumerate().take(PER) {
+    for (i, (k, lb, _, _)) in CATEGORIES.iter().enumerate().skip(page * PER).take(PER) {
         let rk = r.route_key(k);
         let has = rk.as_deref().map(|x| !r.chat(x).unwrap_or_default().is_empty()).unwrap_or(false);
         let rl = r.label(if has { rk.as_deref() } else { None });
         let first = rl.split_whitespace().next().unwrap_or("").to_string();
-        rows.push(json!([{"text": format!("{first} {lb}").chars().take(60).collect::<String>(), "callback_data": format!("ar:c:{i}:0")}]));
+        rows.push(json!([{"text": format!("{first} {lb}").chars().take(60).collect::<String>(), "callback_data": format!("ar:c:{i}:{page}")}]));
     }
-    let mut nav = vec![json!({"text": format!("1/{pages}"), "callback_data": "ar:p:0"})];
-    if pages > 1 {
-        nav.push(json!({"text": "▶", "callback_data": "ar:p:1"}));
+    let mut nav = vec![];
+    if page > 0 {
+        nav.push(json!({"text": "◀", "callback_data": format!("ar:p:{}", page - 1)}));
+    }
+    nav.push(json!({"text": format!("{}/{pages}", page + 1), "callback_data": format!("ar:p:{page}")}));
+    if page < pages - 1 {
+        nav.push(json!({"text": "▶", "callback_data": format!("ar:p:{}", page + 1)}));
     }
     rows.push(Value::Array(nav));
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");

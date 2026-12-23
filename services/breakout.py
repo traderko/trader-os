@@ -22,6 +22,9 @@ BOB 상태 (종목 · 시간봉마다)
   20초마다 (보는 종목 × 켠 시간봉) 만큼 봉 60개씩 - 종목 2개 × 시간봉 3개면 작은 요청 6개. 텔레그램 버튼 처리와는 따로 돎
 
 설정 settings "breakout" (텔레그램 /bob 에서 바꿈): enabled · tfs · groups · alert_all
+
+🦀 Rust 서버가 맡고 있으면 (/rs/health jobs 에 "bob" · rust/server/src/bob.rs) 확인 · 알림 · 상태 파일 · 실시간 현황 줄 · /bob 은 Rust 가
+   Python 은 상태 파일을 쓰지 않고 (읽을 때마다 새로), 루프도 쉼 · Rust 가 멈추면 다시 Python 이
 """
 from __future__ import annotations
 
@@ -68,6 +71,15 @@ def save_cfg(patch: dict) -> dict:
     return cfg()
 
 
+def rust() -> bool:
+    """🦀 Rust 서버가 BOB 을 맡고 있나 (rust_server._refresh 가 15초마다 채움)"""
+    try:
+        from services import rust_server
+        return rust_server.available() and "bob" in (rust_server._jobs.get("jobs") or []) and time.time() - rust_server._jobs["at"] < 60
+    except Exception:
+        return False
+
+
 # ── 상태 파일 ──
 def _path() -> str:
     from services.settings_service import DATA_DIR
@@ -76,7 +88,7 @@ def _path() -> str:
 
 def _load() -> dict:
     global _state
-    if _state is None:
+    if _state is None or rust():                 # Rust 가 쓰는 중이면 늘 새로 읽음
         try:
             with open(_path(), encoding="utf-8") as f:
                 _state = json.load(f)
@@ -86,6 +98,8 @@ def _load() -> dict:
 
 
 def _save() -> None:
+    if rust():                                   # Rust 가 맡은 동안은 Rust 만 씀
+        return
     try:
         tmp = _path() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -284,7 +298,7 @@ def _market_line(m: dict) -> list[str]:
 
 def live_lines() -> list[str]:
     """텔레그램 실시간 현황용 - 종목마다 시간봉별 BOB 방향(▲ 상승 · ▼ 하락)과 그 BOB 봉 시각. 반대 포지션이면 ⚠️"""
-    if time.time() - _view["at"] > 120:
+    if time.time() - _view["at"] > 120 or rust():
         return []
     out = []
     for m in _view["markets"]:
@@ -297,7 +311,9 @@ async def loop() -> None:
     await asyncio.sleep(30)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("bob"):     # 물을 때 _jobs 도 새로 (rust() 가 씀)
+                await check_once()
         except Exception as e:
             print(f"[breakout] 확인 실패: {e}")
         await asyncio.sleep(LOOP_SEC)

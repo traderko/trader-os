@@ -128,7 +128,7 @@ pub fn notes(data: &Path, arg: &str) -> Option<String> {
 }
 
 /// 📖 /도움말 목차 (telegram_help.index) → (글, 버튼)
-fn help_index() -> (String, Value) {
+pub(crate) fn help_index() -> (String, Value) {
     let ps: Vec<(String, String)> = crate::guide_pages().into_iter().filter(|(n, _)| n != "README").collect();
     let mut rows: Vec<Value> = Vec::new();
     let mut row: Vec<Value> = Vec::new();

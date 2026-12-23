@@ -52,6 +52,21 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
   - 다르면 둘 다 한 번 더 물어 봄 (그 사이 잔고 등이 바뀌었을 수도) → 그래도 다르면 **그 주소만 Python 으로** (서버를 다시 켤 때까지) + 텔레그램 알림 + `logs/rust_shadow_routes.log`
 - `/update` 에 '👀 넘어온 주소 지켜보기 - 같음 · 다름 · 그 사이 바뀜'
 
+## 📈 평가금 1분 기록 (v0.18.249 ~)
+
+- `src/equity.rs` - 계좌마다 10초에 한 번 워커에게 계좌 정보 → 그 분의 마지막 · 최저 · 최고 평가금 · 증거금을 `data/equity.db` 에 (Python `services/equity_log.py` 와 같은 표 · 같은 계산)
+  - 지금 분도 10초마다 덮어 써 둠 → Python 은 최신 잔고 · 평가금을 DB 에서 읽음 (/계좌 · 비중 · 매물대 등)
+  - 잔고가 바뀌면 입출금 내역을 확인해 flows 에 적고, 새 입금 · 출금은 Python 에게 (`/internal/equity-events` → 출금 알림 · 기부 몫)
+  - 출금 실패로 되돌려 받은 돈 빼기도 같은 규칙 (`_drop_failed_withdrawals` 와 500번 맞춰 봄)
+- Rust 가 맡으면 Python 은 읽거나 쓰지 않음 · Rust 가 멈추면 Python 이 다시 · 끄려면 `data/rust_equity.off`
+- 실시간 현황을 Rust 가 만들 때 읽은 계좌 정보도 기록에 더함 · 포지션은 Python 에게도 넘겨 SL/TP 고친 때 · 종목 이름 기록을 이어 감
+
+## 📈 돌파캔들(BOB) (v0.18.249 ~)
+
+- `src/bob.rs` - 20초마다 보는 종목 × 켠 시간봉의 BOB 방향 갱신 · 새 BOB 알림 (`/internal/push` → 중요도 · 알림방 그대로) · 실시간 현황 BOB 줄 · `/돌파` `/bob` · bo: 버튼
+  - 계산 · 글 · 알림을 Python 과 맞춰 봄 (확인 120번 · 알림 40번 · /돌파 40번 모두 같음)
+  - 상태 `data/bob_state.json` 은 Rust 가 맡은 동안 Rust 만 씀 (Python 은 읽기만) · Rust 가 멈추면 Python 이 · 끄려면 `data/rust_bob.off`
+
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 
 - 1단계: **봇 메시지를 Rust 가 받음** (getUpdates · `rust/server/src/tg.rs`) → 받은 것은 Python 에게 그대로 넘김 (`/internal/tg-update` - Python 의 원래 처리)
@@ -72,5 +87,7 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
     - Python 에게 (`/internal/live-extras`): 잠금 상태 · EA 경고 · 출금 줄 · 원웨이 · BOB (Python 이 들고 있는 것)
     - 고정 메시지 고치기 · 위치 기록은 그대로 Python (상태 파일을 한 곳만 씀) · 10분에 한 번은 Python 이 직접 만들어 그림자로 맞춰 봄
     - Rust 가 실패하면 그때그때 Python 이 만듦 · `/update` '📊 실시간 현황은 Rust 가 만듦 N번'
+  - 버튼 (v0.18.249 · `src/tgbtn.rs`): 메인 대화방의 `fx:` (원화 켜기·끄기) · `al:` (/중요도 바꾸기·쪽) · `ar:` (/알림방 바꾸기·쪽) · `hp:` (/도움말 문서 - `src/help.rs`) - 긴급 알림 시험 · 그 밖의 버튼은 Python
+  - 명령 (v0.18.249): `/근거방` · `/매물대방` · `/일지방` · `/흐름방` (방 정하기 · 끄기 · 보기 - 그 방에 시험 글을 보낸 뒤 저장) · `/증거금` (보기 · 알림 단계 · 잠금 - 계좌마다 지금 사용률은 Rust 가 워커에게) · `/현황방` 은 현황을 바로 옮겨야 해서 Python
   - `/update` 에 'Rust 가 직접 답한 명령 N번'
 - 다음: 명령을 더 → 📊 실시간 현황 → 무거운 명령 · 버튼

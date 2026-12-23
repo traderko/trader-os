@@ -644,14 +644,20 @@ pub async fn build(data: &std::path::Path, http: &reqwest::Client, py: &str) -> 
     let got: Vec<Option<(Value, Value)>> = futures_join(futs).await;
     let mut allpos: Vec<Value> = vec![];
     let mut connected = vec![];
+    let mut by_acc = Map::new();
     for ((id, _, _), g) in accs.iter().zip(&got) {
-        if let Some((_, p)) = g {
+        if let Some((info, p)) = g {
             allpos.extend(p.as_array().unwrap().iter().cloned());
             connected.push(id.to_string());
+            by_acc.insert(id.to_string(), p.clone());
+            for x in p.as_array().unwrap() {
+                crate::syms::remember(&st, x["symbol"].as_str().unwrap_or(""));
+            }
+            crate::equity::observe(*id, info);
         }
     }
     let ids: Vec<i64> = accs.iter().map(|a| a.0).collect();
-    let ex: Value = http.post(format!("{py}/internal/live-extras")).json(&json!({"accounts": ids, "connected": connected, "positions": allpos}))
+    let ex: Value = http.post(format!("{py}/internal/live-extras")).json(&json!({"accounts": ids, "connected": connected, "positions": allpos, "by_account": by_acc}))
         .timeout(std::time::Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?
         .error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
     let saved = st.get("live_show").cloned().unwrap_or(Value::Null);
@@ -673,7 +679,8 @@ pub async fn build(data: &std::path::Path, http: &reqwest::Client, py: &str) -> 
     let s = t.rem_euclid(86_400);
     let inp = json!({
         "now": format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60),
-        "show": show, "accounts": accounts, "oneway": ex["oneway"], "bob": ex["bob"],
+        "show": show, "accounts": accounts, "oneway": ex["oneway"],
+        "bob": if crate::bob::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(if show["bob"] == json!(true) { crate::bob::live_lines() } else { vec![] }) } else { ex["bob"].clone() },
         "fx": {"rate": rate, "krw": truthy(disp.get("krw")), "krw_balance": truthy(disp.get("krw_balance")),
                "krw_sltp": disp.get("krw_sltp").map(|v| truthy(Some(v))).unwrap_or(true)},
         "settings": {"symbols": st.get("symbols").cloned().unwrap_or(Value::Null), "telegram": {"live_grid_button": st["telegram"].get("live_grid_button").cloned().unwrap_or(json!(false))}},

@@ -408,8 +408,12 @@ async def status_line() -> str:
             line += "\n🦀 💱 원화 환율은 Rust 가 받음 (Python 은 그 값을 씀)"
         if "backup" in (s.get("jobs") or []):
             line += "\n🦀 💾 매일 자동 백업은 Rust 가 만들고 보냄"
+        if "bob" in (s.get("jobs") or []):
+            line += "\n🦀 📈 돌파캔들(BOB) 확인 · 알림 · /돌파 는 Rust 가"
+        if "equity" in (s.get("jobs") or []):
+            line += "\n🦀 📈 평가금 1분 기록 · 입출금 확인은 Rust 가 (Python 은 DB 에서 읽기만)"
         if "telegram_poll" in (s.get("jobs") or []):
-            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부 · /되돌림 · /중요도 · /알림방 · /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /원화 · /백업 - 보기·바꾸기) · 나머지는 Python"
+            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부 · /되돌림 · /중요도 · /알림방 · /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /원화 · /백업 · /근거방 · /매물대방 · /일지방 · /흐름방 · /증거금 - 보기·바꾸기 + 버튼 원화 · 중요도 · 알림방 · 도움말) · 나머지는 Python"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
     sh = shadow_line()

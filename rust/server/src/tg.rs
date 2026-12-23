@@ -141,7 +141,37 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
             let Some(id) = u.get("update_id").and_then(|x| x.as_i64()) else { continue };
             // Rust 가 직접 처리하는 명령 (src/tgcmd.rs) - 보낸 뒤 Python 에게는 '처리했음' 으로 알림 (Python 은 기록만)
             let mut body = json!({"update": u});
-            if !main_chat.is_empty() {
+            // 버튼 (src/tgbtn.rs) - 메인 대화방 것만
+            if let Some(cb) = u.get("callback_query").filter(|_| !main_chat.is_empty()) {
+                let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("");
+                let cid = cb.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
+                let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
+                if cid == main_chat {
+                    if let Some(b) = crate::tgbtn::handle(&data, &http, &py, d, alert_ok).await {
+                        if let Some((t, kb)) = b.edit {
+                            let mut eb = json!({"chat_id": cid, "message_id": mid, "text": t, "parse_mode": "HTML", "reply_markup": kb});
+                            if b.help {
+                                eb["disable_web_page_preview"] = json!(true);
+                            }
+                            let r: Option<Value> = match tg.post(format!("{base}/bot{token}/editMessageText")).json(&eb).send().await {
+                                Ok(r) => r.json().await.ok(),
+                                Err(_) => None,
+                            };
+                            let ok = r.as_ref().and_then(|v| v.get("ok")).and_then(|x| x.as_bool()).unwrap_or(false);
+                            let nm = r.as_ref().map(|v| v.get("description").map(|d| d.to_string()).unwrap_or_default().contains("not modified")).unwrap_or(false);
+                            if b.help && !ok && !nm {
+                                send(&tg, &base, &token, &cid, &t, Some(kb.clone())).await;
+                            }
+                        }
+                        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": b.answer})).send().await;
+                        body["handled"] = json!(true);
+                        body["sent"] = json!([]);
+                        HANDLED.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+            if body.get("handled").is_none() && !main_chat.is_empty() {
                 let mut hit = crate::tgcmd::decide(&data, &u, &main_chat, alert_ok);
                 if hit.is_none() {
                     // 설정 바꾸기 명령 (src/tgset.rs) - 저장은 Python 에게 부탁

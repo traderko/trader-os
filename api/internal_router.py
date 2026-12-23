@@ -71,6 +71,8 @@ SAVERS = {
     "countertrend": ("services.countertrend", "save_cfg"),
     "alerts": ("services.alert_level", "save"), "retrace": ("services.retrace", "save_cfg"),
     "fx": ("services.fx", "save_display"), "backup": ("services.backup", "save_cfg"),
+    "room_route": ("services.rooms", "save_routes"),
+    "margin_alert": ("services.margin_alert", "save_cfg"), "breakout": ("services.breakout", "save_cfg"), "margin_lock": ("services.margin_lock", "save_cfg"),
 }
 
 
@@ -105,6 +107,13 @@ async def save_cfg(body: dict, request: Request):
         rooms.save_extras([x for x in xs if x["key"] not in gone])
         rooms.save_routes({k: None for k, v in rooms.routes().items() if v in gone})
         return {"ok": True}
+    if mod == "room_chat":                       # /근거방 · /매물대방 · /일지방 · /흐름방 <chat id> | 끄기 (Rust 가 그 방에 시험 글을 보낸 뒤)
+        from services import rooms
+        name = str(body.get("name") or "")
+        if name not in rooms.NAMES:
+            raise HTTPException(422, f"모르는 방: {name}")
+        rooms.set_chat(name, str(body.get("chat") or ""))
+        return {"ok": True}
     if mod not in SAVERS or not isinstance(patch, dict):
         raise HTTPException(422, f"모르는 설정: {mod}")
     m, fn = SAVERS[mod]
@@ -124,6 +133,14 @@ async def live_extras(body: dict, request: Request):
     from services.telegram_live import live, live_show
     ids = [int(x) for x in body.get("accounts") or []]
     show = live_show()
+    try:                                     # Python 이 직접 읽을 때 하던 기록 - SL/TP 를 언제 고쳤는지 · 브로커 종목 이름 (worker_client)
+        from services import sltp, symbols
+        for k, ps in (body.get("by_account") or {}).items():
+            sltp.observe(int(k), ps)
+            for p in ps or []:
+                symbols.remember(p.get("symbol", ""))
+    except Exception:
+        pass
     out = {"locks": {}, "ea": {}, "withdraw": {}, "oneway": [], "bob": []}
     async with AsyncSessionLocal() as db:
         accs = {a.id: a for a in [await db.get(Account, i) for i in ids] if a is not None}
@@ -153,7 +170,33 @@ async def live_extras(body: dict, request: Request):
         pass
     try:
         from services import breakout
-        out["bob"] = breakout.live_lines() if show["bob"] else []
+        out["bob"] = breakout.live_lines() if show["bob"] and not breakout.rust() else []
     except Exception:
         pass
     return out
+
+
+# 📈 Rust 가 평가금 기록 중 잡은 새 입금 · 출금 (rust/server/src/equity.rs) → 출금 알림 · 기부 몫이 꺼내 씀 (services/withdraw_notice.py)
+@router.post("/internal/equity-events")
+async def equity_events(body: dict, request: Request):
+    _local(request)
+    from services import equity_log
+    for aid, amount, ts in body.get("deposits") or []:
+        equity_log.new_deposits.append((int(aid), float(amount), int(ts)))
+    for aid, amount, ts in body.get("withdrawals") or []:
+        equity_log.new_withdrawals.append((int(aid), float(amount), int(ts)))
+    return {"ok": True}
+
+
+# 🦀 Rust 의 알림 루프가 보내는 일반 알림 (fcm_service.send 그대로 - 중요도 · 알림방 · 텔레그램 · 앱 푸시)
+#   {title, body, type, buttons?} - type 은 알림 종류 (예: breakout)
+@router.post("/internal/push")
+async def push(body: dict, request: Request):
+    _local(request)
+    import json as _json
+    title, text, kind = str(body.get("title") or ""), str(body.get("body") or ""), str(body.get("type") or "")
+    if not title or not kind or len(title) + len(text) > 4000:
+        raise HTTPException(422, "제목 · 종류가 없거나 너무 길어요")
+    from services.fcm_service import get_fcm_service
+    await asyncio.to_thread(get_fcm_service().send, title, text, _json.dumps({"type": kind}), body.get("buttons"))
+    return {"ok": True}

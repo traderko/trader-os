@@ -10,6 +10,8 @@
     1분 동안 읽은 값 중 가장 낮은/높은 평가금도 같이 → 1분 사이 잠깐 깊게 빠진 것도 잡힘
   - 10초 동안 아무도 안 읽었으면 여기서 읽음 (텔레그램을 안 써도 기록됨). MT5 요청은 계좌당 10초에 많아야 1번
   - 잔고가 바뀌면 입출금 내역을 확인해 따로 적음 - 낙폭 계산에서 입출금은 빼야 해서
+  - 🦀 Rust 서버가 맡고 있으면 (/rs/health jobs 에 "equity" · rust/server/src/equity.rs) Rust 가 읽고 · 쓰고 · 입출금을 확인함
+    → Python 은 읽거나 쓰지 않고, 최신 값은 DB 에서 (Rust 가 지금 분도 10초마다 써 둠) · Rust 가 멈추면 다시 Python 이
   - 저장: data/equity.db (SQLite, 따로 설치할 것 없음). 계좌 하나 1년 ≈ 50만 줄 · 수십 MB. 지우지 않고 다 둠
 
 평가금 기준 최대 낙폭 (drawdown)
@@ -105,8 +107,19 @@ def _flush(aid: int, b: dict) -> None:
     _last_bal[aid] = b["bal"]
 
 
+def _rust() -> bool:
+    """🦀 Rust 서버가 평가금 기록을 맡고 있나 (15초 기억 - rust_server._refresh 가 채움)"""
+    try:
+        from services import rust_server
+        return rust_server.available() and "equity" in (rust_server._jobs.get("jobs") or []) and time.time() - rust_server._jobs["at"] < 60
+    except Exception:
+        return False
+
+
 def observe(account_id: int, info: dict) -> None:
     """worker /account-info 결과를 받을 때마다 (worker_client 가 부름)"""
+    if _rust():
+        return
     try:
         bal, eq = float(info["balance"]), float(info["equity"])
     except (KeyError, TypeError, ValueError):
@@ -172,6 +185,15 @@ async def loop() -> None:
     await asyncio.sleep(15)
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("equity"):          # 🦀 Rust 가 맡음 - 들고 있던 분만 저장하고 쉼
+                for aid in list(_cur):
+                    _flush(aid, _cur.pop(aid))
+                await asyncio.sleep(POLL_SEC)
+                continue
+        except Exception:
+            pass
+        try:
             now = time.time()
             for aid in await _account_ids():
                 if now - _last_obs.get(aid, 0) >= POLL_SEC - 1 and now >= _fail_until.get(aid, 0):
@@ -196,7 +218,7 @@ async def loop() -> None:
 # ── 계산 ──
 def latest(aid: int) -> dict | None:
     """마지막으로 본 잔고 · 평가금 {balance, equity, ts} - MT5 를 끈 계좌는 마지막 기록 (ts 로 언제 것인지)"""
-    b = _cur.get(aid)
+    b = None if _rust() else _cur.get(aid)
     if b:
         return {"balance": b["bal"], "equity": b["eq"], "ts": b["ts"]}
     try:

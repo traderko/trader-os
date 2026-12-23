@@ -1,0 +1,110 @@
+//! 💬 텔레그램 버튼 중 Rust 가 직접 처리하는 것 (services/telegram_live.py handle_update 의 callback_query 와 같음)
+//!   fx:  /원화 켜기 · 끄기 버튼 (저장은 Python /internal/save)
+//!   al:  /중요도 알림마다 중요도 바꾸기 · 쪽 넘기기 (시험 al:t 는 Python)
+//!   ar:  /알림방 알림마다 방 바꾸기 · 쪽 넘기기
+//!   hp:  /도움말 문서 버튼
+//!   메인 대화방 버튼만 · 모르는 것 · 애매한 것은 None → Python 이 원래대로
+
+use serde_json::{json, Value};
+
+pub struct Btn {
+    pub answer: String,
+    pub edit: Option<(String, Value)>,
+    pub help: bool,          // 📖 도움말: 링크 미리보기 끔 · 못 고치면 새로 보냄 (telegram_help.button)
+}
+
+async fn save(http: &reqwest::Client, py: &str, body: Value) -> Option<()> {
+    let r = http.post(format!("{py}/internal/save")).json(&body).timeout(std::time::Duration::from_secs(15)).send().await.ok()?;
+    r.status().is_success().then_some(())
+}
+
+fn settings(data: &std::path::Path) -> Option<Value> {
+    match std::fs::read(data.join("settings.json")) {
+        Ok(b) => serde_json::from_slice(&b).ok(),
+        Err(_) => Some(Value::Null),
+    }
+}
+
+/// (대화방, 버튼 data) → 처리했으면 Some
+pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d: &str, alert_ok: bool) -> Option<Btn> {
+    if let Some(rest) = d.strip_prefix("fx:") {
+        let (key, on, msg) = match rest {
+            "s1" => ("krw_sltp", true, "예상 SL·TP 원화를 켰습니다"),
+            "s0" => ("krw_sltp", false, "예상 SL·TP 원화를 껐습니다"),
+            x if x.starts_with('s') => ("krw_sltp", false, "예상 SL·TP 원화를 껐습니다"),
+            "b1" => ("krw_balance", true, "잔고 원화 표시를 켰습니다"),
+            x if x.starts_with('b') => ("krw_balance", false, "잔고 원화 표시를 껐습니다"),
+            "1" => ("krw", true, "원화 표시를 켰습니다"),
+            _ => ("krw", false, "원화 표시를 껐습니다"),
+        };
+        save(http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
+        return Some(Btn { answer: msg.into(), edit: None, help: false });
+    }
+    if let Some(rest) = d.strip_prefix("al:") {
+        if !alert_ok {
+            return None;
+        }
+        let parts: Vec<&str> = rest.split(':').collect();
+        let pint = |s: &str| -> Option<i64> { let t = s.trim(); if t.is_empty() { None } else { t.parse().ok() } };
+        if parts[0] == "c" && parts.len() >= 3 {
+            let k = parts[1..parts.len() - 1].join(":");
+            let page = pint(parts[parts.len() - 1])?;
+            let st = settings(data)?;
+            let cur = crate::alerts::level_now(&st, &k)?;
+            let nxt = crate::alerts::next_level(&cur);
+            save(http, py, json!({"mod": "alerts", "patch": {"levels": {k: nxt}}})).await?;
+            let v = crate::alerts::view_page(&settings(data)?, page)?;
+            return Some(Btn { answer: crate::alerts::level_label(nxt).into(), edit: Some(v), help: false });
+        }
+        if parts[0] == "p" && parts.len() >= 2 {
+            let page = pint(parts[1])?;
+            let v = crate::alerts::view_page(&settings(data)?, page)?;
+            return Some(Btn { answer: String::new(), edit: Some(v), help: false });
+        }
+        return None;
+    }
+    if let Some(rest) = d.strip_prefix("bo:") {
+        if !crate::bob::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let p: Vec<&str> = rest.split(':').collect();
+        let mut ans = String::new();
+        if p.len() >= 2 && p[0] == "tf" && crate::bob::TFS.iter().any(|t| t.0 == p[1]) {
+            let c = crate::bob::view_cfg(data);
+            let on = !c.tfs.iter().any(|x| x.0 == p[1] && x.1);
+            save(http, py, json!({"mod": "breakout", "patch": {"tfs": {p[1]: on}}})).await?;
+            ans = format!("{} {}", crate::bob::tf_kr(p[1]), if on { "켬" } else { "끔" });
+        } else if p.len() >= 2 && p[0] == "all" {
+            save(http, py, json!({"mod": "breakout", "patch": {"alert_all": p[1] == "1"}})).await?;
+            ans = (if p[1] == "1" { "모든 BOB 알림" } else { "반대 포지션일 때만 알림" }).into();
+        } else if p.len() >= 2 && p[0] == "on" {
+            save(http, py, json!({"mod": "breakout", "patch": {"enabled": p[1] == "1"}})).await?;
+            ans = (if p[1] == "1" { "켬" } else { "끔" }).into();
+        }
+        let t = crate::bob::status_text(data, http).await?;
+        let kb = crate::bob::markup(&crate::bob::view_cfg(data));
+        return Some(Btn { answer: ans, edit: Some((t, kb)), help: true });
+    }
+    if let Some(name) = d.strip_prefix("hp:") {
+        let v = if name == "README" { crate::tgcmd::help_index() } else { crate::help::view(name) };
+        return Some(Btn { answer: String::new(), edit: Some(v), help: true });
+    }
+    if let Some(rest) = d.strip_prefix("ar:") {
+        let parts: Vec<&str> = rest.split(':').collect();
+        let pint = |s: &str| -> Option<i64> { let t = s.trim(); if t.is_empty() { None } else { t.parse().ok() } };
+        if parts[0] == "c" && parts.len() == 3 {
+            let (i, page) = (pint(parts[1])?, pint(parts[2])?);
+            let (k, val, label) = crate::alerts::rooms_cycle(&settings(data)?, i)?;
+            save(http, py, json!({"mod": "room_route", "patch": {k: val}})).await?;
+            let v = crate::alerts::rooms_view_page(&settings(data)?, page)?;
+            return Some(Btn { answer: label, edit: Some(v), help: false });
+        }
+        if parts[0] == "p" && parts.len() >= 2 {
+            let page = pint(parts[1])?;
+            let v = crate::alerts::rooms_view_page(&settings(data)?, page)?;
+            return Some(Btn { answer: String::new(), edit: Some(v), help: false });
+        }
+        return None;
+    }
+    None
+}

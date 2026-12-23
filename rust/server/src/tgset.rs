@@ -418,6 +418,114 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         let esc = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
         return Some((format!("📘 메모에 더했어요: {esc}"), None));
     }
+    if starts("/돌파", "/bob") || starts("/breakout", "/breakout") {
+        if !crate::bob::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let w = split(arg);
+        if w.len() > 1 && (w[0] == "종목" || w[0] == "groups") {
+            let st = settings(c.data)?;
+            let ok: Vec<String> = w[1..].iter().filter(|x| crate::syms::is_group(&st, x)).cloned().collect();
+            if !ok.is_empty() {
+                save(c, json!({"mod": "breakout", "patch": {"groups": ok}})).await?;
+            }
+        }
+        let t = crate::bob::status_text(c.data, c.http).await?;
+        let kb = crate::bob::markup(&crate::bob::view_cfg(c.data));
+        return Some((t, Some(kb)));
+    }
+    if starts("/증거금", "/margin") {
+        // services/margin_alert.py cmd
+        let a2 = arg.replace(',', " ").replace('%', " ");
+        let mut words: Vec<String> = split(&a2);
+        if words.iter().any(|w| !w.is_ascii()) && words.first().map(|w| w != "잠금" && w != "알림").unwrap_or(false) {
+            return None;
+        }
+        let pf = |w: &str| -> Option<Option<f64>> {
+            if !w.is_ascii() {
+                return None;                          // 유니코드 숫자 등은 Python 이
+            }
+            match crate::pyfmt::float(&Value::String(w.to_string()))? { Ok(x) => Some(Some(x)), Err(()) => Some(None) }
+        };
+        if matches!(words.first().map(|x| x.as_str()), Some("잠금") | Some("lock")) {
+            let v = words.get(1).cloned().unwrap_or_default();
+            let patch = if v == "끄기" || v == "off" { Some(json!({"enabled": false})) }
+                else if v == "켜기" || v == "on" { Some(json!({"enabled": true})) }
+                else { pf(&v)?.map(|x| json!({"pct": x, "enabled": true})) };
+            if let Some(p) = patch {
+                save(c, json!({"mod": "margin_lock", "patch": p})).await?;
+            }
+            words.clear();
+        }
+        if matches!(words.first().map(|x| x.as_str()), Some("알림") | Some("alert")) {
+            let rest = &words[1..];
+            if matches!(rest.first().map(|x| x.as_str()), Some("끄기") | Some("off")) {
+                save(c, json!({"mod": "margin_alert", "patch": {"enabled": false}})).await?;
+            } else if matches!(rest.first().map(|x| x.as_str()), Some("켜기") | Some("on")) {
+                save(c, json!({"mod": "margin_alert", "patch": {"enabled": true}})).await?;
+            } else if !rest.is_empty() {
+                let mut nums: Vec<f64> = vec![];
+                for w in rest {
+                    if let Some(x) = pf(w)? {
+                        if x > 0.0 && x <= 100.0 && !nums.contains(&x) {
+                            nums.push(x);
+                        }
+                    }
+                }
+                nums.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                nums.truncate(6);
+                if !nums.is_empty() {
+                    save(c, json!({"mod": "margin_alert", "patch": {"levels": nums, "enabled": true}})).await?;
+                }
+            }
+        }
+        let st = settings(c.data)?;
+        let t = crate::margin::view(&st, c.data, c.http).await?;
+        return Some((t, None));
+    }
+    // 📝 근거방 · 📍 매물대방 · 📒 일지방 · 📈 흐름방 정하기 (services/rooms.py cmd) - 📊 현황방은 현황을 바로 옮겨야 해서 Python
+    let room = if starts("/매물대방", "/zoneroom") || starts("/트뷰방", "/tvroom") { Some("tv") }
+        else if starts("/흐름방", "/flowroom") { Some("flow") }
+        else if starts("/일지방", "/journalroom") { Some("journal") }
+        else if starts("/근거방", "/reasonroom") { Some("reason") }
+        else { None };
+    if let Some(name) = room {
+        const NAMES: [(&str, &str, &str); 5] = [
+            ("reason", "📝 근거방", "진입 · 청산할 때 근거만 짧게 (체결 알림은 메인방 그대로)"),
+            ("tv", "📍 매물대방", "매물대 지지 · 저항 도착 · 익절 자리 (서버 계산 · 트뷰 웹훅)"),
+            ("journal", "📒 일지방", "매매일지 그림 (묶음이 끝나면 자동)"),
+            ("live", "📊 현황방", "실시간 현황 (메인방엔 더 안 올라옴)"),
+            ("flow", "📈 흐름방", "원웨이 · 장 성격 · 우위표 · 쌍봉 · 120이평 터치 · 되돌림 · 시나리오 · 예측 · KTR 브리핑 · 지표 예정"),
+        ];
+        let (_, label, desc) = NAMES.iter().find(|x| x.0 == name).unwrap();
+        let cmd = match name { "reason" => "/근거방", "tv" => "/매물대방", "journal" => "/일지방", _ => "/흐름방" };
+        let w = split(arg);
+        let v = w.first().cloned().unwrap_or_default();
+        if v == "끄기" || v == "off" {
+            save(c, json!({"mod": "room_chat", "name": name, "chat": ""})).await?;
+            return Some((format!("{label}을 껐어요. 이 알림은 다시 메인방으로 와요."), None));
+        }
+        if !v.is_empty() {
+            let text: String = format!("{label}이 됐어요 - 여기로 {desc} 알림이 와요.").chars().take(4000).collect();
+            let r = c.tg.post(format!("{}/bot{}/sendMessage", c.base, c.token))
+                .json(&json!({"chat_id": v, "text": text, "disable_web_page_preview": true})).send().await;
+            let ok = match r { Ok(r) => r.json::<Value>().await.ok().and_then(|x| x.get("ok").and_then(|o| o.as_bool())).unwrap_or(false), Err(_) => false };
+            if !ok {
+                return Some((format!("❌ {v} 로 보내지 못했어요. 봇을 그 그룹에 넣었는지, 그 그룹에서 /id 로 받은 숫자(보통 -100…)인지 확인해 주세요."), None));
+            }
+            save(c, json!({"mod": "room_chat", "name": name, "chat": v})).await?;
+            return Some((format!("✅ {label} 설정 완료 ({v})"), None));
+        }
+        let st = settings(c.data)?;
+        let mut lines = vec!["<b>알림 전용 방</b>".to_string()];
+        for (n, lb, d) in NAMES {
+            let sect = if n == "reason" { st.get("reason_room").and_then(|r| r.get("chat_id")) } else { st.get("rooms").and_then(|r| r.get(n)) };
+            let ch = crate::alerts::or_empty_pub(sect)?;
+            lines.push(format!("{lb}: {}  <i>({d})</i>", if ch.is_empty() { "없음".to_string() } else { ch }));
+        }
+        lines.push(format!("\n<i>만들기: 텔레그램에서 그룹을 만들고 이 봇을 넣기 → 그 그룹에서 /id → 여기서 {cmd} -100…\n끄기: {cmd} 끄기</i>"));
+        return Some((lines.join("\n"), None));
+    }
     if starts("/알림방", "/alertroom") {
         if !alert_ok {
             return None;
