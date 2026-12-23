@@ -354,7 +354,9 @@ async def loop() -> None:
     await asyncio.sleep(30)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("double_pattern"):   # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/dbl.rs)
+                await check_once()
         except asyncio.CancelledError:
             raise
         except Exception as e:

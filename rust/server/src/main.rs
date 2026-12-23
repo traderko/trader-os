@@ -55,6 +55,7 @@ mod views;
 mod matouch;
 mod weather;
 mod ktrbrief;
+mod dbl;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -509,6 +510,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if ktrbrief::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("ktr_brief");
+    }
+    if dbl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
+        j.push("double_pattern");
     }
     if notify::URGENT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("urgent");
@@ -1639,6 +1643,16 @@ fn app(state: Shared) -> Router {
             ktrbrief::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0)).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/debug/double", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            if v["reset"].as_bool().unwrap_or(false) {
+                dbl::reset();
+            }
+            let n = dbl::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"sent": n})).into_response()
+        }))
         .route("/rs/debug/chart", axum::routing::post(|Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1711,6 +1725,8 @@ async fn main() {
         tokio::spawn(weather::run(data.clone(), http.clone(), py.clone()));
         // 📏 장 시작 KTR 브리핑 (src/ktrbrief.rs) - data/rust_ktr_brief.off 가 있으면 안 함
         tokio::spawn(ktrbrief::run(data.clone(), http.clone(), py.clone()));
+        // 📉📈 더블탑 · 더블바텀 (src/dbl.rs) - data/rust_double.off 가 있으면 안 함
+        tokio::spawn(dbl::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));
