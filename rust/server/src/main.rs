@@ -1142,7 +1142,8 @@ fn arg(name: &str) -> Option<String> {
 async fn main() {
     let port: u16 = arg("--port").and_then(|p| p.parse().ok()).unwrap_or(8200);
     let data = PathBuf::from(arg("--data").unwrap_or_else(|| "data".into()));
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().expect("http client");
+    // 연결을 다시 쓰지 않음 - Python 이 오류(500) 답 뒤 닫은 연결로 다음 부탁(알림 · 저장)이 끊기던 것 (이 PC 안이라 새로 잇는 비용은 거의 없음)
+    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).pool_max_idle_per_host(0).build().expect("http client");
     // 5단계: 스스로 도는 일 - ↩️ 1시간봉 되돌림 알림 (--py 가 있을 때만: 알림은 Python 서버로 넘김)
     if let Some(py) = arg("--py") {
         tokio::spawn(retrace::run(retrace::Job::new(data.clone(), http.clone(), py.clone())));

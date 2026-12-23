@@ -24,6 +24,10 @@ fn py_split(s: &str) -> Vec<&str> {
 }
 
 /// Python html.escape (quote=True)
+pub(crate) fn esc_pub(s: &str) -> String {
+    esc(s)
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }

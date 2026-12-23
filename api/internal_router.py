@@ -73,6 +73,7 @@ SAVERS = {
     "fx": ("services.fx", "save_display"), "backup": ("services.backup", "save_cfg"),
     "room_route": ("services.rooms", "save_routes"),
     "margin_alert": ("services.margin_alert", "save_cfg"), "breakout": ("services.breakout", "save_cfg"), "margin_lock": ("services.margin_lock", "save_cfg"),
+    "size_rule": ("services.size_rule", "save_cfg"), "float_loss": ("services.float_loss", "save_cfg"),
 }
 
 

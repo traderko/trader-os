@@ -89,6 +89,11 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 상태 `data/wallets_state.json` 은 같은 모양 · `/잔고` 명령 · 은행 조회 · 오래된 은행 잔액 알림은 그대로 Python
 - 끄기: `data/rust_wallets.off`
 
+## ⚖️ /비중 · 📉 /손실률 (`src/tgset.rs`)
+
+- 보기 · 바꾸기를 Rust 가 (저장은 Python - 설정 확인 규칙 그대로) · /비중 잔고는 평가금 기록(equity.db) · /손실률 평가손익은 워커에게 바로
+- Rust → Python 부탁(알림 · 저장 · 봇 메시지)은 연결을 다시 쓰지 않음 - Python 이 오류로 답한 뒤 닫은 연결로 다음 부탁이 끊기던 것
+
 ## 🚪 정문 (다음 배포 ~)
 
 - EA(`http://127.0.0.1:8000`) · nginx · 웹 · 앱이 닿는 8000 을 Rust 가 받음 (`src/front.rs`) → 지금은 모두 그대로 Python(127.0.0.1:8001)에게 넘김

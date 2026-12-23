@@ -1,7 +1,7 @@
 //! 💬 텔레그램 설정 명령 (인자 있는 것) - Rust 가 인자를 읽어 바꿀 값을 정하고, 저장은 Python 에게 부탁 (POST /internal/save)
 //!   settings.json 은 Python 혼자 씀 (두 프로그램이 같이 쓰면 바꾼 것이 덮일 수 있어서) · 저장 규칙도 Python 모듈 그대로
 //!   그 뒤 보이는 글은 Rust 가 (src/alerts.rs 보기 글과 같음)
-//!   /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /알림방 (추가 · 지우기)
+//!   /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /알림방 (추가 · 지우기) · /비중 · /손실률
 //! 조금이라도 애매하면 None → Python 이 원래대로
 
 use std::path::Path;
@@ -302,6 +302,153 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         }
         return Some((crate::alerts::countertrend_view(c.data)?, None));
     }
+    if starts("/비중", "/size") {
+        // services/size_rule.py cmd - 잔고는 평가금 기록(equity.db, Rust 가 쓰는 중일 때만)
+        if !crate::equity::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let w: Vec<String> = split(arg).into_iter().map(|x| x.trim_end_matches('%').to_string()).collect();
+        let patch = match w.first().map(|x| x.as_str()) {
+            Some("켜기") | Some("on") => Some(json!({"enabled": true})),
+            Some("끄기") | Some("off") => Some(json!({"enabled": false})),
+            Some("기준") | Some("pct") if w.len() > 1 => match fl(&w[1])? { Ok(x) => Some(json!({"pct": x})), Err(()) => None },
+            _ => None,
+        };
+        if let Some(p) = patch {
+            save(c, json!({"mod": "size_rule", "patch": p})).await?;
+        }
+        let st = settings(c.data)?;
+        let raw = st.get("size_rule").filter(|v| truthy_v(v)).cloned().unwrap_or(json!({}));
+        let pct = match raw.get("pct") {
+            None => 1.0,
+            Some(Value::Number(n)) => n.as_f64()?,
+            Some(Value::Bool(b)) => if *b { 1.0 } else { 0.0 },
+            Some(Value::String(x)) => match fl(x)? { Ok(v) => v, Err(()) => 1.0 },
+            Some(Value::Null) | Some(Value::Array(_)) | Some(Value::Object(_)) => 1.0,
+        };
+        if !pct.is_finite() {
+            return None;
+        }
+        let pct = 10f64.min(0.1f64.max(pct));
+        let en = raw.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+        let g = crate::pyfmt::g(pct);
+        let mut lines = vec![format!("⚖️ <b>비중 {g}% 규칙 {}</b>", if en { "켜짐" } else { "꺼짐" }),
+                             format!("{g}% = 한 칸(골드 10 · 나스닥 100 · 오일 1포인트)이 반대로 가면 잔고의 {g}% 를 잃는 크기"),
+                             "진입 알림에 '이번 진입이 기준의 몇 배인지 · 한 칸 밀리면 잔고 몇 %' 가 붙어요 (1.5배 넘으면 ⚠️)".into(), String::new()];
+        let eq = rusqlite::Connection::open_with_flags(c.data.join("equity.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+        for (id, num, archived) in accounts(c.data)? {
+            if archived {
+                continue;
+            }
+            let b: Option<f64> = eq.as_ref().and_then(|e| e.query_row("SELECT balance FROM equity WHERE account_id = ? ORDER BY ts DESC LIMIT 1", [id], |r| r.get::<_, Option<f64>>(0)).ok().flatten());
+            let Some(b) = b.filter(|b| *b != 0.0) else { continue };
+            lines.push(format!("• {num}: 잔고 ${} → 골드 {:.3}lot · 나스닥 {:.2}lot", crate::live::fc(b, 0, false), b * pct / 100.0 / 1000.0, b * pct / 100.0 / 100.0));
+        }
+        lines.extend(["".to_string(), "손절 10%(묶음 전체)는 <code>/자동손절 묶음 10</code>".into(), "<i>바꾸기: /비중 켜기 · 끄기 · /비중 기준 1</i>".into()]);
+        return Some((lines.join("\n"), None));
+    }
+    if starts("/손실률", "/lossrate") {
+        // services/float_loss.py cmd
+        let a = arg.replace(',', " ").replace('%', " ");
+        let words = split(&a);
+        let patch = match words.first().map(|x| x.as_str()) {
+            Some("끄기") | Some("off") => Some(json!({"enabled": false})),
+            Some("켜기") | Some("on") => Some(json!({"enabled": true})),
+            Some("다시") | Some("repeat") => match words.get(1) {
+                None => None,
+                Some(x) => match fl(x)? { Ok(v) => Some(json!({"repeat": (v.trunc() as i64).clamp(0, 240)})), Err(()) => None },
+            },
+            Some(_) => {
+                let mut nums: Vec<f64> = vec![];
+                for x in &words {
+                    if let Ok(v) = fl(x)? {
+                        if (0.5..=100.0).contains(&v) && !nums.contains(&v) {
+                            nums.push(v);
+                        }
+                    }
+                }
+                nums.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                nums.truncate(6);
+                if nums.is_empty() { None } else { Some(json!({"levels": nums, "enabled": true})) }
+            }
+            None => None,
+        };
+        if let Some(p) = patch {
+            save(c, json!({"mod": "float_loss", "patch": p})).await?;
+        }
+        let st = settings(c.data)?;
+        let g0 = st.get("guidelines").filter(|v| truthy_v(v)).cloned().unwrap_or(json!({}));
+        let r = g0.get("rules").filter(|v| truthy_v(v)).and_then(|x| x.get("float_loss")).filter(|v| truthy_v(v)).cloned().unwrap_or(json!({}));
+        let rule_on = r.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+        let all_on = g0.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+        let src: Vec<Value> = match r.get("levels").filter(|v| truthy_v(v)) {
+            Some(Value::Array(a)) => a.clone(),
+            Some(_) => return None,
+            None => vec![json!(5), json!(10), json!(20)],
+        };
+        let mut lv: Vec<f64> = vec![];
+        for v in src {
+            let f = match v {
+                Value::Number(n) => n.as_f64()?,
+                Value::Bool(b) => if b { 1.0 } else { 0.0 },
+                Value::String(x) => match fl(&x)? { Ok(f) => f, Err(()) => continue },
+                _ => continue,
+            };
+            if !f.is_finite() {
+                return None;
+            }
+            if 0.0 < f && f <= 100.0 && !lv.contains(&f) {
+                lv.push(f);
+            }
+        }
+        lv.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        lv.truncate(6);
+        if lv.is_empty() {
+            lv = vec![5.0, 10.0, 20.0];
+        }
+        let repeat: i64 = match r.get("repeat") {
+            None | Some(Value::Null) => 0,
+            Some(Value::Bool(b)) => *b as i64,
+            Some(Value::Number(n)) => match n.as_i64() { Some(i) => i, None => { let f = n.as_f64()?; if !f.is_finite() { return None } f.trunc() as i64 } },
+            Some(Value::String(x)) if x.is_empty() => 0,
+            Some(_) => return None,      // 글자 숫자 등 - Python 이 (int("5") 는 되고 int("5.5") 는 오류)
+        };
+        let levels: Vec<String> = lv.iter().map(|v| format!("{}%", crate::pyfmt::g(*v))).collect();
+        let mut lines = vec![format!("📉 평가손실 경고 <b>{}</b> · 잔고의 {} 넘으면 알림 (청산은 안 함){}{}",
+            if rule_on && all_on { "켜짐" } else { "꺼짐" }, levels.join(" · "),
+            if repeat != 0 { format!(" · 그 위에 있는 동안 {repeat}분마다 다시") } else { " · 단계마다 한 번".into() },
+            if all_on { "" } else { "\n(지침 알림 전체가 꺼져 있어 안 옴 - 관리 화면 지침 탭)" })];
+        for (id, num) in lock_accounts(c.data)? {
+            let url = format!("http://127.0.0.1:{}/account-info", crate::WORKER_PORT_BASE + id);
+            let info = async {
+                let r = c.http.get(&url).timeout(std::time::Duration::from_secs(5)).send().await.ok()?;
+                if r.status().as_u16() != 200 {
+                    return None;
+                }
+                r.json::<Value>().await.ok()
+            }.await;
+            let numf = |v: Option<&Value>| -> Option<f64> {
+                match v {
+                    None | Some(Value::Null) => Some(0.0),
+                    Some(Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
+                    Some(Value::Number(n)) => n.as_f64(),
+                    Some(Value::String(x)) if x.is_empty() => Some(0.0),
+                    Some(Value::String(x)) => x.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+                    _ => None,
+                }
+            };
+            let e = crate::tgcmd::esc_pub(&num);
+            match info.as_ref().filter(|i| i.is_object()).and_then(|i| Some((numf(i.get("balance"))?, numf(i.get("equity"))?))) {
+                Some((bal, eqv)) => {
+                    let f = eqv - bal;
+                    lines.push(format!("{e}: 지금 평가손익 {}{}", crate::live::fc(f, 2, true), if bal > 0.0 { format!(" (잔고의 {:+.1}%)", f / bal * 100.0) } else { String::new() }));
+                }
+                None => lines.push(format!("{e}: MT5 연결 안 됨")),
+            }
+        }
+        lines.push("<i>바꾸기: /손실률 5 10 20 · /손실률 끄기 · 켜기 · /손실률 다시 10 (분, 0 = 한 번만)</i>".into());
+        return Some((lines.join("\n"), None));
+    }
     if starts("/백업", "/backup") {
         if !crate::backup::claimed() {
             return None;
@@ -562,6 +709,22 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         return Some((t, Some(kb)));
     }
     None
+}
+
+/// Python `x or {}` - 비었거나 거짓이면 기본값
+fn truthy_v(v: &Value) -> bool {
+    crate::pyfmt::truthy(Some(v))
+}
+
+/// 잠금을 켠 계좌 (services/withdraw_notice._accounts - id 순)
+fn lock_accounts(data: &Path) -> Option<Vec<(i64, String)>> {
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let mut q = c.prepare("SELECT id, account_number FROM accounts WHERE lock_enabled = 1 ORDER BY id").ok()?;
+    let v = q.query_map([], |r| {
+        let n: rusqlite::types::Value = r.get(1)?;
+        Ok((r.get::<_, i64>(0)?, match n { rusqlite::types::Value::Integer(i) => i.to_string(), rusqlite::types::Value::Text(t) => t, _ => "None".into() }))
+    }).ok()?.collect::<rusqlite::Result<Vec<_>>>().ok()?;
+    Some(v)
 }
 
 fn accounts(data: &Path) -> Option<Vec<(i64, String, bool)>> {
