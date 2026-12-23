@@ -698,6 +698,8 @@ from api import backtest_router as _backtest_router  # 🧪 백테스트 결과 
 app.include_router(_backtest_router.router)
 from api import rs_router as _rs_router  # 🦀 /rs/… → Rust 서버 (services/rust_server.py)
 app.include_router(_rs_router.router)
+from api import internal_router as _internal_router  # 🔒 /internal/notify - Rust 서버가 알림을 부탁 (이 PC 안에서만)
+app.include_router(_internal_router.router)
 
 
 # 개인용 기능 (파일이 있을 때만 - 공개판에는 없음)

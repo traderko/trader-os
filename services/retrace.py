@@ -293,6 +293,12 @@ async def check_once() -> None:
         if not new or (c["big_only"] and not r["big"]):
             continue
         top = max(new)
+        try:                                         # 🦀 Rust 서버가 이 알림을 맡고 있으면 계산(기억)만 하고 안 보냄 - 두 번 안 가게
+            from services import rust_server
+            if await rust_server.handles("retrace"):
+                continue
+        except Exception:
+            pass
         head = (f"↩️ <b>{html.escape(r['label'])}</b> 1시간봉 " + ("<b>다 되돌림 (100%)</b>" if top >= 100 else f"되돌림 <b>{_lvtxt(top)}</b> 도달"))
         await asyncio.to_thread(_tg, text_of(r, head) + "\n<i>/되돌림</i>")
         print(f"[retrace] {g} {_hm(r['bar']['t'])} 봉 {_lvtxt(top)} 알림")

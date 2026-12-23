@@ -14,6 +14,7 @@ import time
 
 PORT = 8200
 BASE = f"http://127.0.0.1:{PORT}"
+PY_BASE = "http://127.0.0.1:8000"   # Rust 가 알림을 부탁하는 곳 (POST /internal/notify - api/internal_router.py)
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(_ROOT, "native", "traderos_server.exe" if os.name == "nt" else "traderos_server")
 _proc: subprocess.Popen | None = None
@@ -44,7 +45,7 @@ def start() -> bool:
     log = open(os.path.join(log_dir, "rust_server.log"), "a", encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        _proc = subprocess.Popen([EXE, "--port", str(PORT), "--data", DATA_DIR], stdout=log, stderr=log,
+        _proc = subprocess.Popen([EXE, "--port", str(PORT), "--data", DATA_DIR, "--py", PY_BASE], stdout=log, stderr=log,
                                  cwd=_ROOT, creationflags=flags)
     except Exception as e:
         print(f"[rust] 🦀 Rust 서버 못 켬: {e}")
@@ -82,6 +83,26 @@ async def watch() -> None:
             print(f"[rust] 확인 실패: {e}")
 
 
+_jobs: dict = {"at": 0.0, "jobs": []}
+
+
+async def handles(job: str) -> bool:
+    """Rust 서버가 지금 그 일을 맡아 하고 있나 (/rs/health 의 "jobs" · 15초 기억)
+      5단계: "retrace" (↩️ 1시간봉 되돌림 알림) - 맡고 있으면 Python 은 계산만 하고 안 보냄 (두 번 안 가게)
+      Rust 가 꺼져 있거나 대답이 없으면 False → Python 이 그대로 보냄"""
+    if not available():
+        return False
+    if time.time() - _jobs["at"] > 15:
+        try:
+            from services.worker_client import shared_client
+            r = await shared_client().get(BASE + "/rs/health", timeout=2)
+            _jobs["jobs"] = list(r.json().get("jobs") or [])
+        except Exception:
+            _jobs["jobs"] = []
+        _jobs["at"] = time.time()
+    return job in _jobs["jobs"]
+
+
 async def status() -> dict:
     """{"on": bool, "version", "uptime_s", "why"} - /update 등에 보여 줌"""
     if not available():
@@ -90,7 +111,7 @@ async def status() -> dict:
         from services.worker_client import shared_client
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
-        return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "starts": _starts}
+        return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [], "starts": _starts}
     except Exception as e:
         return {"on": False, "why": f"응답 없음 ({type(e).__name__})", "starts": _starts}
 
@@ -102,6 +123,8 @@ async def status_line() -> str:
         up = int(s.get("uptime_s") or 0)
         t = f"{up // 3600}시간 {up % 3600 // 60}분" if up >= 3600 else f"{up // 60}분"
         line = f"🦀 Rust 서버 v{s['version']} 켜짐 · {t}째"
+        if "retrace" in (s.get("jobs") or []):
+            line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
     m = native.rs()

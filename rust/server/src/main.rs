@@ -10,9 +10,14 @@
 //!
 //!   PUT /rs/trade-tags/{id} {"name", "type"}  근거 이름 바꾸기 → 바뀐 근거 (api/trade_tag.py update_tag 와 같음, 4단계 - 처음 쓰기)
 //!
+//!   (스스로 도는 일) ↩️ 1시간봉 되돌림 알림 - src/retrace.rs (5단계) · /rs/health 의 "jobs" 에 "retrace"
+//!   POST /rs/debug/retrace  {cs, now, price, min_ratio, label, stats, top} → 계산 · 글 (Python 과 맞춰 보기용)
+//!
 //! DB (data/traderos.db): 읽기는 읽기 전용으로 엶 · 쓰기는 근거 이름 바꾸기만 (트랜잭션 하나로, Python 과 같이 써도 WAL · 기다리기 5초)
 //!
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
+
+mod retrace;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -45,6 +50,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_s": s.started.elapsed().as_secs(),
         "pid": std::process::id(),
+        "jobs": if retrace::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(["retrace"]) } else { json!([]) },
     }))
 }
 
@@ -228,7 +234,7 @@ async fn trade_tags_usage(State(s): State<Shared>) -> Response {
 
 // ── MT5 워커에게 묻기 (3단계) ──
 
-const WORKER_PORT_BASE: i64 = 9000; // services/worker_client.py 와 같음 - 워커 포트 = 9000 + 계좌 id
+pub(crate) const WORKER_PORT_BASE: i64 = 9000; // services/worker_client.py 와 같음 - 워커 포트 = 9000 + 계좌 id
 
 /// 계좌번호 → 계좌 id (DB accounts 표)
 async fn account_id(s: &Shared, number: String) -> Result<i64, Response> {
@@ -260,7 +266,7 @@ async fn worker_get(s: &Shared, id: i64, path: &str, query: &[(&str, &str)]) -> 
 }
 
 /// 유닉스 초 → "2026-12-23T01:02:03Z" (Python pydantic 이 UTC 시각을 쓰는 모양과 같게)
-fn utc_iso(secs: i64) -> String {
+pub(crate) fn utc_iso(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // 1970-01-01 부터 days 일 뒤의 날짜 (Howard Hinnant 의 civil_from_days)
@@ -330,6 +336,23 @@ async fn backtest_one(State(s): State<Shared>, Path(key): Path<String>) -> Respo
     }
 }
 
+/// 맞춰 보기용 - Python retrace.compute · text_of 와 같은 입력을 받아 Rust 결과를 돌려줌
+async fn debug_retrace(body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    let nz = |x: Option<&Value>| x.and_then(|y| y.as_f64()).filter(|y| *y != 0.0);
+    let cs: Vec<retrace::Bar> = v["cs"].as_array().map(|a| a.iter().map(|r| retrace::Bar {
+        t: r["t"].as_f64().unwrap_or(0.0) as i64, h: r["h"].as_f64().unwrap_or(0.0), l: r["l"].as_f64().unwrap_or(0.0), o: nz(r.get("o")), c: nz(r.get("c")),
+    }).collect()).unwrap_or_default();
+    match retrace::compute(&cs, v["now"].as_f64().unwrap_or(0.0), v["price"].as_f64(), v["min_ratio"].as_f64().unwrap_or(1.0)) {
+        None => Json(json!(null)).into_response(),
+        Some(r) => {
+            let label = v["label"].as_str().unwrap_or("");
+            let head = v["top"].as_f64().map(|t| retrace::head(label, t)).unwrap_or_default();
+            Json(json!({"max_pct": r.max_pct, "close_pct": r.close_pct, "big": r.big, "text": retrace::text_of(&r, label, &v["stats"], &head)})).into_response()
+        }
+    }
+}
+
 fn app(state: Shared) -> Router {
     Router::new()
         .route("/rs/health", get(health))
@@ -339,6 +362,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-tags/usage", get(trade_tags_usage))
         .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename))
         .route("/rs/accounts/{number}/positions", get(positions))
+        .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .with_state(state)
 }
 
@@ -352,6 +376,10 @@ async fn main() {
     let port: u16 = arg("--port").and_then(|p| p.parse().ok()).unwrap_or(8200);
     let data = PathBuf::from(arg("--data").unwrap_or_else(|| "data".into()));
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().expect("http client");
+    // 5단계: 스스로 도는 일 - ↩️ 1시간봉 되돌림 알림 (--py 가 있을 때만: 알림은 Python 서버로 넘김)
+    if let Some(py) = arg("--py") {
+        tokio::spawn(retrace::run(retrace::Job::new(data.clone(), http.clone(), py)));
+    }
     let state = Arc::new(AppState { data, started: Instant::now(), http });
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(addr).await {

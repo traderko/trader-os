@@ -1,5 +1,6 @@
 # 🦀 TraderOS Rust 서버 (axum) - Python 서버(FastAPI)가 같이 켜고 끄는 작은 서버 · 127.0.0.1:8200
 #   지금 맡은 것: /rs/health · /rs/backtest · /rs/backtest/{key} · /rs/trade-tags · /rs/trade-tags/usage  (웹 → FastAPI /rs/… → 여기)
+#   스스로 도는 일: ↩️ 1시간봉 되돌림 알림 (src/retrace.rs · --py 로 Python 서버 주소를 주면 켜짐)
 #   PUT /rs/trade-tags/{id} - 근거 이름 바꾸기 (DB 쓰기)
 #   /rs/accounts/{계좌번호}/positions - MT5 워커(127.0.0.1:9000+계좌id)에게 묻기 (reqwest)
 #   DB: data/traderos.db (rusqlite, SQLite 를 같이 넣어 빌드) - 읽기는 읽기 전용으로, 쓰기는 근거 이름 바꾸기 하나만 (4단계)
@@ -8,12 +9,12 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 
 [dependencies]
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time", "sync"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
