@@ -10,6 +10,7 @@
              목록은 settings "wallets.list" = [{network, address, label}] (예전 "wallets.bsc" 도 읽음)
   환산     : 코인 → USDT 는 바이낸스 공개 시세, USDT → 원화는 업비트 공개 시세 (키 필요 없음)
   알림     : 5분마다 - 바이낸스 새 입금(완료), 개인 지갑 잔고가 늘면 텔레그램 (settings "wallets.notify")
+             🦀 Rust 서버가 있으면 Rust 가 맡음 (rust/server/src/wallets.rs · 상태 data/wallets_state.json 같은 모양)
 """
 from __future__ import annotations
 
@@ -506,9 +507,12 @@ async def loop(live, client) -> None:
     while True:
         try:
             c = cfg()
-            if c["binance"] or c["list"]:
+            from services import banks, rust_server
+            if await rust_server.handles("wallets"):   # 🦀 Rust 가 입금 알림을 맡음 (rust/server/src/wallets.rs) - 은행 자동 조회만 예전처럼 1시간마다
+                await banks.refresh_codef(False)
+            elif c["binance"] or c["list"]:
                 await check_once(send)
-            from services import banks                 # 직접 입력한 은행 잔액이 14일 넘게 그대로면 한 번 알림
+            # 직접 입력한 은행 잔액이 14일 넘게 그대로면 한 번 알림
             await banks.stale_reminders(send)
         except Exception as e:
             print(f"[wallets] 확인 실패: {e}")

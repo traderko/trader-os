@@ -82,6 +82,13 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 새 입금 알림 · 기부 몫 · `/출금` 명령은 아직 Python · 끄려면 `data/rust_withdraw.off`
 - 장 성격 알림은 지금 꺼져 있어(설정 기본) 옮기지 않음 - 켜면 그때 옮기기
 
+## 📥 지갑 입금 알림 (`src/wallets.rs`)
+
+- 5분마다 - 바이낸스 새 입금(완료) · 개인 지갑(BSC · Ethereum · TRON · Polygon · Arbitrum · Base · Optimism · Avalanche · Solana · Bitcoin) 잔고가 늘면 알림 (`/잔고 알림 끄기` 그대로)
+- 바이낸스 키: 관리 화면에서 넣은 키(암호화)를 Python 과 같은 암호 키(.env `FERNET_KEY` → `data/secret.key`)로 풀어 메모리에서만 씀 · 입금 내역만 물음 (읽기)
+- 상태 `data/wallets_state.json` 은 같은 모양 · `/잔고` 명령 · 은행 조회 · 오래된 은행 잔액 알림은 그대로 Python
+- 끄기: `data/rust_wallets.off`
+
 ## 🚪 정문 (다음 배포 ~)
 
 - EA(`http://127.0.0.1:8000`) · nginx · 웹 · 앱이 닿는 8000 을 Rust 가 받음 (`src/front.rs`) → 지금은 모두 그대로 Python(127.0.0.1:8001)에게 넘김

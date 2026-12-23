@@ -39,6 +39,7 @@ mod bob;
 mod sess;
 mod ow;
 mod withdraw;
+mod wallets;
 mod front;
 mod alerts;
 mod pyfmt;
@@ -436,6 +437,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if withdraw::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("withdraw");
+    }
+    if wallets::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("wallets");
     }
     j
 }
@@ -1097,6 +1101,13 @@ fn app(state: Shared) -> Router {
             withdraw::check_once(&s.data, &s.http, &py_base()).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/debug/wallets", axum::routing::post(|State(s): State<Shared>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();   // 시험용 - 평소엔 없음
+            }
+            wallets::check_once(&s.data, &s.http, &py_base()).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/debug/equity-flows", axum::routing::post(|Json(v): Json<Value>| async move { Json(equity::debug(&v)) }))
         .route("/rs/live/build", get(|State(s): State<Shared>| async move {
             match live::build(&s.data, &s.http, &py_base()).await {
@@ -1143,6 +1154,8 @@ async fn main() {
         tokio::spawn(ow::run(data.clone(), http.clone(), py.clone()));
         // 💸 출금 알림 (src/withdraw.rs) - data/rust_withdraw.off 가 있으면 안 함
         tokio::spawn(withdraw::run(data.clone(), http.clone(), py.clone()));
+        // 📥 지갑 입금 알림 (src/wallets.rs) - data/rust_wallets.off 가 있으면 안 함
+        tokio::spawn(wallets::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

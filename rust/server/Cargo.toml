@@ -9,7 +9,7 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.27.0"
+version = "0.28.0"
 edition = "2021"
 
 [dependencies]
@@ -20,6 +20,11 @@ rusqlite = { version = "0.32", features = ["bundled", "backup"] }   # backup: /�
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }   # rustls: 텔레그램(https)에 직접 물을 때
 zip = { version = "2", default-features = false, features = ["deflate"] }   # 💾 /백업 zip
 regex = "1"   # 텔레그램 노트 글 꾸미기 (services/notes.py _tg 와 같은 바꾸기)
+aes = "0.8"      # 📥 지갑: 관리 화면에서 넣은 바이낸스 키 풀기 (Fernet = AES-128-CBC + HMAC - services/crypto.py 와 같은 키)
+cbc = { version = "0.1", features = ["alloc"] }
+hmac = "0.12"    # 바이낸스 서명 · Fernet 확인
+sha2 = "0.10"
+base64 = "0.22"
 
 [profile.release]
 opt-level = 3
