@@ -41,6 +41,7 @@ mod ow;
 mod withdraw;
 mod wallets;
 mod front;
+mod tshadow;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -81,6 +82,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "jobs": jobs(),
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         "lock_fallbacks": front::FALLBACKS.load(std::sync::atomic::Ordering::SeqCst),
+        "trades_shadow": {"same": tshadow::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": tshadow::DIFF.load(std::sync::atomic::Ordering::SeqCst), "skip": tshadow::SKIP.load(std::sync::atomic::Ordering::SeqCst)},
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES.iter().chain(WATCH.iter()).collect::<Vec<_>>(),
         "watch": WATCH,

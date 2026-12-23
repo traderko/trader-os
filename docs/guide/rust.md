@@ -99,7 +99,10 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 🔒 Python 이 다시 켜지는 동안(업데이트 · 재시작) EA 잠금 확인(이 PC 에서 온 `GET /lock/status`)은 Rust 가 대신 답함
   - 잠금 판단은 Rust 것(Python 과 늘 맞춰 보는 그 판단) · 설정은 Python 이 마지막으로 보낸 것(10분 안) · 일일 손실 · 수동 잠금 종류는 Python 의 마지막 답
   - 바깥에서 온 요청 · nginx 를 거친 요청은 대신 안 함 (로그인 규칙은 Python) · `/update` 에 대신 답한 수
-- 다음: 체결 보고(`POST /trades`) 를 정문에서 Rust 가 바로 처리
+- Python 이 오류로 답한 뒤 닫은 연결로 다음 요청이 끊기면(보내자마자 끊김 - Python 은 받지 못함) 한 번 더 보냄
+- 🧾 체결 보고 그림자 (`src/tshadow.rs`): EA 의 `POST /trades` 를 넘기기 전에 Python 이 거래 기록을 어떻게 바꿀지 Rust 가 계산 → Python 이 저장한 뒤 맞춰 봄 (Rust 는 안 씀)
+  - `/update` 에 같음 · 다름 · 다르면 `logs/rust_trades_shadow.log` · 끄기 `data/rust_trades_shadow.off`
+  - 오래 같으면 다음: Rust 가 받아 저장하고 EA 에 답함 → 알림 · 판단은 Python 에게 넘김 (Python 이 없으면 모아 뒀다가)
 
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 

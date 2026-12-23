@@ -439,7 +439,7 @@ async def status() -> dict:
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
         return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [],
-                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "starts": _starts}
+                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "trades_shadow": j.get("trades_shadow"), "starts": _starts}
     except Exception as e:
         return {"on": False, "why": f"응답 없음 ({type(e).__name__})", "starts": _starts}
 
@@ -485,6 +485,10 @@ async def status_line() -> str:
         line += "\n" + fl
         if s.get("lock_fallbacks"):
             line += f" · Python 이 다시 켜지는 동안 EA 잠금 확인에 Rust 가 대신 답한 수 {s['lock_fallbacks']}번"
+        ts = s.get("trades_shadow") or {}
+        if ts.get("same") or ts.get("diff"):
+            line += (f"\n🧾 체결 보고 그림자 (Rust 가 미리 계산한 거래 기록 ↔ Python 이 저장한 것): 같음 {ts.get('same', 0)} · 다름 {ts.get('diff', 0)}"
+                     + (" - logs\\rust_trades_shadow.log" if ts.get("diff") else ""))
     if FIRST["rust"] or FIRST["python"]:
         line += f"\n🦀 Rust 먼저 (웹 주소 {len(_jobs['routes'])}개): Rust 가 {FIRST['rust']}번 답함 · Python 이 {FIRST['python']}번 대신 답함"
     try:

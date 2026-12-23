@@ -125,7 +125,27 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
         Ok(b) => b,
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "요청이 너무 커요").into_response(),
     };
-    let r = match f.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await {
+    // 🧾 체결 보고 그림자 (src/tshadow.rs) - Python 이 받기 전 DB 로 할 일을 계산해 둠 (Rust 는 안 씀)
+    let shadow = if parts.method == axum::http::Method::POST && parts.uri.path() == "/trades" && !f.data.join("rust_trades_shadow.off").exists() {
+        match crate::tshadow::parse(&bytes) {
+            Some(d) => {
+                let dd = f.data.clone();
+                tokio::task::spawn_blocking(move || crate::tshadow::before(&dd, d)).await.ok().flatten()
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    // 쉬던 연결을 Python 이 이미 닫았으면(오류 답 뒤 등) 보내자마자 끊김 - Python 은 받지 못한 것이라 한 번 더 보냄
+    let mut sent = f.http.request(parts.method.clone(), &url).headers(headers.clone()).body(bytes.clone()).send().await;
+    if let Err(e) = &sent {
+        let d = format!("{e:?}");
+        if !e.is_timeout() && !e.is_connect() && ["ConnectionReset", "IncompleteMessage", "ConnectionAborted", "BrokenPipe", "ChannelClosed"].iter().any(|k| d.contains(k)) {
+            sent = f.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await;
+        }
+    }
+    let r = match sent {
         Ok(r) => r,
         Err(e) => {
             if let Some(num) = lock_num.as_deref() {
@@ -151,6 +171,16 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
             continue;
         }
         out = out.header(k, v);
+    }
+    if let Some(p) = shadow {
+        let st = r.status().as_u16();
+        let b = match r.bytes().await {
+            Ok(b) => b,
+            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        };
+        let (dd, bb) = (f.data.clone(), b.clone());
+        tokio::task::spawn_blocking(move || crate::tshadow::after(&dd, p, st, &bb));
+        return out.body(Body::from(b)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
     }
     if let (Some(num), true) = (lock_num, r.status().is_success()) {
         // 잠금 상태는 작음 - 받아 두고 그대로 돌려줌 (일일 손실 · 수동 잠금 종류를 Python 없을 때 빌려 씀)

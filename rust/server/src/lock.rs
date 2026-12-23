@@ -78,6 +78,11 @@ fn from_wall(wall: i64) -> i64 {
     wall - broker_off(wall)
 }
 
+/// api/trade.py 체결 시각 (브로커 시계 → UTC) - 마이크로초
+pub(crate) fn from_wall_pub(wall: i64) -> i64 {
+    from_wall(wall)
+}
+
 pub(crate) fn last_sunday(year: i64, month: i64) -> i64 {
     let next = if month == 12 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, month + 1, 1) };
     let last = next - 1;

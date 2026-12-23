@@ -1,0 +1,279 @@
+//! 🧾 체결 보고(EA → POST /trades) 그림자 - 1단계: Rust 는 아무것도 안 쓰고, Python 이 거래 기록을 어떻게 바꿀지 미리 계산해 두었다가
+//!   Python 이 답한 뒤 DB 를 다시 읽어 맞춰 봄 (api/trade.py create_trade 의 기록 부분)
+//!   같음 · 다름 수는 /update · 다르면 logs/rust_trades_shadow.log (앞으로 Rust 가 받아 저장하기 전에 오래 맞춰 봄)
+//!   맞춰 보는 칸: ticket · symbol · position · volume · price_open · open_time · price_close · profit · close_time · commission · magic · account_id
+//!   (SL/TP · 청산 이유 · 청산 직전 잔고 · 손실회피 · 묶음은 Python 이 뒤에서 따로 씀 - 안 봄)
+
+use rusqlite::types::Value as Sv;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+pub static SAME: AtomicU64 = AtomicU64::new(0);
+pub static DIFF: AtomicU64 = AtomicU64::new(0);
+pub static SKIP: AtomicU64 = AtomicU64::new(0);
+static SEEN: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
+const RECENT_SEC: f64 = 3600.0;
+const COLS: &str = "ticket, symbol, position, volume, price_open, open_time, price_close, profit, close_time, commission, magic, account_id";
+
+#[derive(Clone)]
+pub struct Data {
+    ticket: i64,
+    position: String,
+    symbol: String,
+    volume: f64,
+    price: f64,
+    profit: f64,
+    entry: String,
+    time: i64,
+    commission: f64,
+    account_number: i64,
+    broker_server: String,
+    magic: i64,
+    deal: i64,
+}
+
+fn int(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn flt(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// TradeCreate 처럼 읽기 - 모양이 다르면 None (Python 은 422 → 그림자는 안 봄)
+pub fn parse(b: &[u8]) -> Option<Data> {
+    let v: Value = serde_json::from_slice(b).ok()?;
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(|x| x.to_string());
+    Some(Data {
+        ticket: int(v.get("ticket")?)?,
+        position: s("position")?,
+        symbol: s("symbol")?,
+        volume: flt(v.get("volume")?)?,
+        price: flt(v.get("price")?)?,
+        profit: flt(v.get("profit")?)?,
+        entry: s("entry_type")?,
+        time: int(v.get("time")?)?,
+        commission: flt(v.get("commission")?)?,
+        account_number: int(v.get("account_number")?)?,
+        broker_server: s("broker_server")?,
+        magic: match v.get("magic") { None => 0, Some(x) => int(x)? },
+        deal: match v.get("deal") { None => 0, Some(x) => int(x)? },
+    })
+}
+
+fn raw_key(d: &Data) -> String {
+    format!("raw|{}|{}|{}|{}|{:.5}|{:.2}", d.account_number, d.ticket, d.entry, d.time, d.price, d.volume)
+}
+
+fn now_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn seen(d: &Data) -> bool {
+    let now = now_s();
+    let Ok(mut g) = SEEN.lock() else { return false };
+    let m = g.get_or_insert_with(HashMap::new);
+    m.retain(|_, t| now - *t <= RECENT_SEC);
+    let key = if d.deal != 0 { format!("deal|{}|{}", d.account_number, d.deal) } else { raw_key(d) };
+    m.contains_key(&key) || m.contains_key(&raw_key(d))
+}
+
+fn mark(d: &Data) {
+    let now = now_s();
+    if let Ok(mut g) = SEEN.lock() {
+        let m = g.get_or_insert_with(HashMap::new);
+        m.insert(raw_key(d), now);
+        if d.deal != 0 {
+            m.insert(format!("deal|{}|{}", d.account_number, d.deal), now);
+        }
+    }
+}
+
+/// 미리 계산한 결과
+pub enum Expect {
+    Dup,
+    Fail(String),
+    Row(Vec<Sv>),
+}
+
+pub struct Pending {
+    pub data: Data,
+    pub expect: Expect,
+    pub before: Option<Vec<Sv>>,
+}
+
+/// SQLAlchemy(SQLite) 가 쓰는 날짜 모양 - UTC, 마이크로초 6자리
+fn db_dt(utc_us: i64) -> String {
+    let s = utc_us.div_euclid(1_000_000);
+    let us = utc_us.rem_euclid(1_000_000);
+    let (y, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
+    let r = s.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{us:06}", r / 3600, r % 3600 / 60, r % 60)
+}
+
+fn row(c: &rusqlite::Connection, ticket: i64) -> rusqlite::Result<Vec<Vec<Sv>>> {
+    let mut q = c.prepare(&format!("SELECT {COLS} FROM trades WHERE ticket = ?"))?;
+    let n = COLS.split(',').count();
+    let rows = q.query_map([ticket], |r| (0..n).map(|i| r.get::<_, Sv>(i)).collect::<rusqlite::Result<Vec<Sv>>>())?;
+    rows.collect()
+}
+
+fn one_id(c: &rusqlite::Connection, sql: &str, p: &str) -> Result<i64, String> {
+    let mut q = c.prepare(sql).map_err(|e| e.to_string())?;
+    let ids: Vec<i64> = q.query_map([p], |r| r.get(0)).map_err(|e| e.to_string())?.filter_map(|x| x.ok()).collect();
+    match ids.len() {
+        1 => Ok(ids[0]),
+        0 => Err("없음".into()),
+        _ => Err("여러 개".into()),
+    }
+}
+
+fn opt_int(v: i64) -> Sv {
+    if v == 0 { Sv::Null } else { Sv::Integer(v) }
+}
+
+/// Python 이 받기 전에 - 지금 DB 로 Python 이 할 일을 계산
+pub fn before(data_dir: &Path, d: Data) -> Option<Pending> {
+    if seen(&d) {
+        return Some(Pending { data: d, expect: Expect::Dup, before: None });
+    }
+    let c = rusqlite::Connection::open_with_flags(data_dir.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    c.busy_timeout(std::time::Duration::from_secs(2)).ok()?;
+    let fail = |w: String, d: Data| Some(Pending { data: d, expect: Expect::Fail(w), before: None });
+    if let Err(e) = one_id(&c, "SELECT id FROM brokers WHERE server = ?", &d.broker_server) {
+        return fail(format!("broker {e}"), d);
+    }
+    let aid = match one_id(&c, "SELECT id FROM accounts WHERE account_number = ?", &d.account_number.to_string()) {
+        Ok(a) => a,
+        Err(e) => return fail(format!("account {e}"), d),
+    };
+    let rows = row(&c, d.ticket).ok()?;
+    if rows.len() > 1 {
+        return fail("ticket 여러 개".into(), d);
+    }
+    let cur = rows.into_iter().next();
+    let utc = crate::lock::from_wall_pub(d.time * 1_000_000);
+    let t = Sv::Text(db_dt(utc));
+    // 칸 순서: ticket symbol position volume price_open open_time price_close profit close_time commission magic account_id
+    let exp = match (d.entry.as_str(), &cur) {
+        ("OPEN", None) => Some(vec![Sv::Integer(d.ticket), Sv::Text(d.symbol.clone()), Sv::Text(d.position.clone()), Sv::Real(d.volume),
+                                    Sv::Real(d.price), t, Sv::Null, Sv::Null, Sv::Null, Sv::Real(d.commission), opt_int(d.magic), Sv::Integer(aid)]),
+        ("OPEN", Some(r)) => {
+            let mut r = r.clone();
+            if d.magic != 0 && matches!(r[10], Sv::Null | Sv::Integer(0)) {
+                r[10] = Sv::Integer(d.magic);
+            }
+            Some(r)
+        }
+        ("CLOSE", None) => Some(vec![Sv::Integer(d.ticket), Sv::Text(d.symbol.clone()), Sv::Text(d.position.clone()), Sv::Real(d.volume),
+                                     Sv::Null, Sv::Null, Sv::Real(d.price), Sv::Real(d.profit), t, Sv::Real(d.commission), Sv::Null, Sv::Integer(aid)]),
+        ("CLOSE", Some(r)) => {
+            let mut r = r.clone();
+            let old = match r[9] {
+                Sv::Real(x) => x,
+                Sv::Integer(i) => i as f64,
+                _ => return fail("commission 없음 (None + float)".into(), d),
+            };
+            r[6] = Sv::Real(d.price);
+            r[7] = Sv::Real(d.profit);
+            r[8] = t;
+            r[9] = Sv::Real(old + d.commission);
+            Some(r)
+        }
+        _ => None,      // OPEN · CLOSE 말고는 기록을 안 바꿈
+    };
+    let expect = match exp {
+        Some(r) => Expect::Row(r),
+        None => match &cur {
+            Some(r) => Expect::Row(r.clone()),
+            None => Expect::Row(vec![]),
+        },
+    };
+    Some(Pending { data: d, expect, before: cur })
+}
+
+fn show(r: &[Sv]) -> String {
+    let names: Vec<&str> = COLS.split(", ").collect();
+    r.iter().enumerate().map(|(i, v)| format!("{}={}", names.get(i).unwrap_or(&"?"), match v {
+        Sv::Null => "None".to_string(),
+        Sv::Integer(x) => x.to_string(),
+        Sv::Real(x) => format!("{x:?}"),
+        Sv::Text(s) => format!("{s:?}"),
+        Sv::Blob(_) => "blob".into(),
+    })).collect::<Vec<_>>().join(" ")
+}
+
+fn same_val(a: &Sv, b: &Sv) -> bool {
+    match (a, b) {
+        (Sv::Real(x), Sv::Integer(y)) | (Sv::Integer(y), Sv::Real(x)) => *x == *y as f64,
+        _ => a == b,
+    }
+}
+
+fn log(logs: &Path, msg: &str) {
+    let _ = std::fs::create_dir_all(logs);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("rust_trades_shadow.log")) {
+        let t = crate::lock::kst_iso(crate::tshadow::now_us());
+        let _ = writeln!(f, "[{}] {msg}", &t[..19.min(t.len())]);
+    }
+}
+
+pub fn now_us() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0)
+}
+
+/// Python 이 답한 뒤 - status · 답 본문 · 지금 DB 로 맞춰 봄
+pub fn after(data_dir: &Path, p: Pending, status: u16, body: &[u8]) {
+    let logs: PathBuf = data_dir.parent().unwrap_or(data_dir).join("logs");
+    let ok = (200..300).contains(&status);
+    let dup = serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("duplicate").and_then(|x| x.as_bool())).unwrap_or(false);
+    let d = &p.data;
+    let what = format!("#{} {} {} {}", d.ticket, d.entry, d.symbol, d.account_number);
+    let res: Result<(), String> = match &p.expect {
+        Expect::Dup => if ok && dup { Ok(()) } else { Err(format!("Rust=중복 · Python={status}{}", if dup { " 중복" } else { "" })) },
+        Expect::Fail(w) => if !ok { Ok(()) } else { Err(format!("Rust=실패({w}) · Python={status}{}", if dup { " 중복" } else { "" })) },
+        Expect::Row(exp) => {
+            if !ok {
+                Err(format!("Rust=저장 · Python={status}"))
+            } else if dup {
+                Err("Rust=저장 · Python=중복 (서버가 다시 켜져 기억이 다를 수 있음)".into())
+            } else {
+                let now = rusqlite::Connection::open_with_flags(data_dir.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
+                    .ok().and_then(|c| { let _ = c.busy_timeout(std::time::Duration::from_secs(3)); row(&c, d.ticket).ok() });
+                match now {
+                    None => { SKIP.fetch_add(1, Ordering::SeqCst); return; }
+                    Some(rows) => {
+                        let got = rows.into_iter().next().unwrap_or_default();
+                        if got.len() == exp.len() && got.iter().zip(exp.iter()).all(|(a, b)| same_val(a, b)) {
+                            Ok(())
+                        } else {
+                            Err(format!("기록이 다름\n  전   {}\n  Rust {}\n  Py   {}", p.before.as_deref().map(show).unwrap_or("(없음)".into()), show(exp), show(&got)))
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if ok && !dup {
+        mark(d);
+    }
+    match res {
+        Ok(()) => { SAME.fetch_add(1, Ordering::SeqCst); }
+        Err(e) => {
+            DIFF.fetch_add(1, Ordering::SeqCst);
+            log(&logs, &format!("{what}: {e}"));
+        }
+    }
+}
