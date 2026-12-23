@@ -570,7 +570,7 @@ class _RustFirst:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("method") not in ("GET", "PUT"):
+        if scope["type"] != "http" or scope.get("method") not in ("GET", "PUT", "POST", "DELETE"):
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
         root = scope.get("root_path") or ""
@@ -602,7 +602,7 @@ class _RustFirst:
         if not hit:
             return await self.app(scope, receive, send)
         body = b""
-        if scope["method"] == "PUT":
+        if scope["method"] in ("PUT", "POST", "DELETE"):
             more = True
             while more:
                 m = await receive()
@@ -613,8 +613,8 @@ class _RustFirst:
             from services.worker_client import shared_client
             qs = scope.get("query_string", b"").decode("latin-1")
             r = await shared_client().request(scope["method"], f"{rust_server.BASE}/rs{path}" + (f"?{qs}" if qs else ""),
-                                              content=body if scope["method"] == "PUT" else None,
-                                              headers={"Content-Type": "application/json"} if scope["method"] == "PUT" else None,
+                                              content=body if scope["method"] in ("PUT", "POST") else None,
+                                              headers={"Content-Type": "application/json"} if scope["method"] in ("PUT", "POST") else None,
                                               timeout=8)
             if not (200 <= r.status_code < 300):
                 r = None
@@ -647,7 +647,7 @@ class _RustFirst:
                 sent = True
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
-        return await self.app(scope, replay if scope["method"] == "PUT" else receive, send)
+        return await self.app(scope, replay if scope["method"] in ("PUT", "POST", "DELETE") else receive, send)
 
 
 app.add_middleware(_RustFirst)   # 맨 먼저 추가 = 가장 안쪽 (로그인 검사 · CORS 다음)

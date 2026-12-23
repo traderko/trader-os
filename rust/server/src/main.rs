@@ -483,7 +483,7 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 24] = [
+const ROUTES: [&str; 30] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
@@ -496,11 +496,188 @@ const ROUTES: [&str; 24] = [
     "GET /accounts/{account_number}/grid/list", "GET /rates",
     // 파일 · 워커 그대로
     "GET /notes/img/{name}", "GET /accounts/lots",
+    // 근거 붙이기 · 빼기 · 지우기 (DB 만)
+    "POST /trade-tags/apply", "DELETE /trade-tags/{tag_id}",
+    "POST /trade-groups", "POST /trade-groups/remove", "POST /trade-groups/loss-aversion", "DELETE /trade-groups/{group_id}",
 ];
 
 /// JSON 정수만 (Python pydantic 은 "5" · 5.0 도 받지만 그런 건 Python 에게)
 fn strict_int(v: Option<&Value>) -> Option<i64> {
     v.and_then(|x| if x.is_i64() { x.as_i64() } else { None })
+}
+
+fn id_list(v: Option<&Value>) -> Option<Vec<i64>> {
+    match v {
+        None | Some(Value::Null) => Some(vec![]),
+        Some(Value::Array(a)) => a.iter().map(|x| strict_int(Some(x))).collect(),
+        _ => None,
+    }
+}
+
+fn in_list(ids: &[i64]) -> String {
+    if ids.is_empty() { "(NULL)".into() } else { format!("({})", ids.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")) }
+}
+
+/// 🏷 POST /rs/trade-tags/apply {trade_ids, tag_ids, remove_ids} - 여러 거래에 근거 더하기 · 빼기 (api/trade_tag.py apply_tags)
+async fn trade_tags_apply(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(v)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Some(tr), Some(tg), Some(rm)) = (id_list(v.get("trade_ids")), id_list(v.get("tag_ids")), id_list(v.get("remove_ids"))) else {
+        return err(StatusCode::CONFLICT, "모양이 애매해요 - Python 이 저장");
+    };
+    let r = with_db_write(&s, move |tx| {
+        if !rm.is_empty() {
+            tx.execute(&format!("DELETE FROM trade_tag_map WHERE trade_id IN {} AND tag_id IN {}", in_list(&tr), in_list(&rm)), [])?;
+        }
+        let have: std::collections::HashSet<(i64, i64)> = {
+            let mut q = tx.prepare(&format!("SELECT trade_id, tag_id FROM trade_tag_map WHERE trade_id IN {} AND tag_id IN {}", in_list(&tr), in_list(&tg)))?;
+            let v = q.query_map([], |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(-1), r.get::<_, Option<i64>>(1)?.unwrap_or(-1))))?.collect::<rusqlite::Result<_>>()?;
+            v
+        };
+        if !have.is_empty() {
+            tx.execute(&format!("UPDATE trade_tag_map SET auto = NULL WHERE trade_id IN {} AND tag_id IN {}", in_list(&tr), in_list(&tg)), [])?;
+        }
+        let mut added = 0;
+        for t in &tr {
+            for g in &tg {
+                if !have.contains(&(*t, *g)) {
+                    tx.execute("INSERT INTO trade_tag_map (trade_id, tag_id, auto) VALUES (?, ?, NULL)", [*t, *g])?;
+                    added += 1;
+                }
+            }
+        }
+        Ok(Ok(json!({"ok": true, "added": added, "removed": !rm.is_empty()})))
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
+fn group_ids_of(tx: &rusqlite::Transaction, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
+    let mut q = tx.prepare(&format!("SELECT group_id FROM trades WHERE id IN {}", in_list(ids)))?;
+    let v = q.query_map([], |r| r.get::<_, Option<i64>>(0))?.collect::<rusqlite::Result<Vec<Option<i64>>>>()?;
+    Ok(v.into_iter().flatten().filter(|g| *g != 0).collect())
+}
+
+/// api/trade_group.group_members - 거래들 + 그 묶음의 다른 거래
+fn group_members(tx: &rusqlite::Transaction, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
+    let gids = group_ids_of(tx, ids)?;
+    if gids.is_empty() {
+        return Ok(ids.to_vec());
+    }
+    let mut q = tx.prepare(&format!("SELECT id FROM trades WHERE group_id IN {}", in_list(&gids)))?;
+    let more: Vec<i64> = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let all: std::collections::BTreeSet<i64> = ids.iter().copied().chain(more).collect();
+    Ok(all.into_iter().collect())
+}
+
+/// 📦 POST /rs/trade-groups {trade_ids} - 묶기 (api/trade_group.make_group)
+async fn group_make(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(v)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(raw) = id_list(v.get("trade_ids")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let ids: Vec<i64> = raw.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if ids.len() < 2 {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let r = with_db_write(&s, move |tx| {
+        let members = group_members(tx, &ids)?;
+        let gid = *members.iter().min().unwrap_or(&0);
+        let old: std::collections::BTreeSet<i64> = group_ids_of(tx, &members)?.into_iter().collect();
+        tx.execute(&format!("UPDATE trades SET group_id = ? WHERE id IN {}", in_list(&members)), [gid])?;
+        Ok(Ok(json!({"ok": true, "group_id": gid, "trade_ids": members, "merged": old.iter().filter(|g| **g != gid).count()})))
+    }).await;
+    match r { Ok(v) => Json(v).into_response(), Err(r) => r }
+}
+
+/// 📦 POST /rs/trade-groups/remove {trade_ids} - 묶음에서 빼기 (1건만 남은 묶음은 풂)
+async fn group_remove(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(v)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(ids) = id_list(v.get("trade_ids")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let r = with_db_write(&s, move |tx| {
+        let gids: std::collections::BTreeSet<i64> = group_ids_of(tx, &ids)?.into_iter().collect();
+        tx.execute(&format!("UPDATE trades SET group_id = NULL WHERE id IN {}", in_list(&ids)), [])?;
+        for g in gids {
+            let n: i64 = tx.query_row("SELECT COUNT(*) FROM trades WHERE group_id = ?", [g], |r| r.get(0))?;
+            if n < 2 {
+                tx.execute("UPDATE trades SET group_id = NULL WHERE group_id = ?", [g])?;
+            }
+        }
+        Ok(Ok(json!({"ok": true})))
+    }).await;
+    match r { Ok(v) => Json(v).into_response(), Err(r) => r }
+}
+
+/// 🧠 POST /rs/trade-groups/loss-aversion {trade_ids, value} - yes · no · null (묶음이면 묶음 전체)
+async fn group_loss_aversion(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(v)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let val: Option<String> = match v.get("value") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(x)) if x == "yes" || x == "no" => Some(x.clone()),
+        _ => return err(StatusCode::CONFLICT, "Python 이"),
+    };
+    let Some(raw) = id_list(v.get("trade_ids")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let r = with_db_write(&s, move |tx| {
+        let ids = group_members(tx, &raw)?;
+        if ids.is_empty() {
+            return Ok(Err((StatusCode::CONFLICT, "Python 이".to_string())));
+        }
+        tx.execute(&format!("UPDATE trades SET loss_aversion = ? WHERE id IN {}", in_list(&ids)), [val])?;
+        Ok(Ok(json!({"ok": true, "trades": ids.len()})))
+    }).await;
+    match r { Ok(v) => Json(v).into_response(), Err(r) => r }
+}
+
+/// 📦 DELETE /rs/trade-groups/{group_id} - 묶음 풀기
+async fn group_delete(State(s): State<Shared>, Path(gid): Path<i64>) -> Response {
+    let r = with_db_write(&s, move |tx| {
+        let n = tx.execute("UPDATE trades SET group_id = NULL WHERE group_id = ?", [gid])?;
+        Ok(Ok(json!({"ok": true, "trades": n})))
+    }).await;
+    match r { Ok(v) => Json(v).into_response(), Err(r) => r }
+}
+
+/// 🗑 DELETE /rs/trade-tags/{id}?merge_into= - 근거 지우기 (붙은 거래는 merge_into 로 옮김 · api/trade_tag.py remove_tag)
+async fn trade_tag_delete(State(s): State<Shared>, Path(id): Path<i64>, axum::extract::Query(q): Q) -> Response {
+    let merge: Option<i64> = match q.get("merge_into") {
+        None => None,
+        Some(x) => match x.trim().parse::<i64>() { Ok(v) => Some(v), Err(_) => return err(StatusCode::CONFLICT, "Python 이") },
+    };
+    let r = with_db_write(&s, move |tx| {
+        let tids: Vec<i64> = {
+            let mut q = tx.prepare("SELECT trade_id FROM trade_tag_map WHERE tag_id = ?")?;
+            let v = q.query_map([id], |r| r.get::<_, Option<i64>>(0))?.collect::<rusqlite::Result<Vec<Option<i64>>>>()?;
+            if v.iter().any(|x| x.is_none()) {
+                return Ok(Err((StatusCode::CONFLICT, "Python 이".to_string())));
+            }
+            v.into_iter().flatten().collect()
+        };
+        let uniq: std::collections::BTreeSet<i64> = tids.iter().copied().collect();
+        if let Some(m) = merge.filter(|m| *m != 0 && *m != id) {
+            let exists: bool = tx.query_row("SELECT COUNT(*) FROM trade_tags WHERE id = ?", [m], |r| r.get::<_, i64>(0))? > 0;
+            if !exists {
+                return Ok(Err((StatusCode::CONFLICT, "Python 이".to_string())));   // 404 는 Python 이 같은 말로
+            }
+            let have: std::collections::HashSet<i64> = {
+                let mut q = tx.prepare(&format!("SELECT trade_id FROM trade_tag_map WHERE tag_id = ? AND trade_id IN {}", in_list(&tids)))?;
+                let v = q.query_map([m], |r| r.get::<_, Option<i64>>(0))?.collect::<rusqlite::Result<Vec<Option<i64>>>>()?;
+                v.into_iter().flatten().collect()
+            };
+            for t in &uniq {
+                if !have.contains(t) {
+                    tx.execute("INSERT INTO trade_tag_map (trade_id, tag_id, auto) VALUES (?, ?, NULL)", [*t, m])?;
+                }
+            }
+        }
+        tx.execute("DELETE FROM trade_tag_map WHERE tag_id = ?", [id])?;
+        tx.execute("DELETE FROM trade_tags WHERE id = ?", [id])?;
+        Ok(Ok(json!({"ok": true, "trades": uniq.len(), "merged": merge.map(|m| m != 0).unwrap_or(false)})))
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
 }
 
 /// 🏷 PUT /rs/trade-tags {trade_id, tag_ids} - 그 거래의 근거를 통째로 바꿈 (api/trade_tag.py update_trade_tags)
@@ -1252,7 +1429,11 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-tags", get(trade_tags).put(trade_tags_replace))
         .route("/rs/trade-tags/usage", get(trade_tags_usage))
         .route("/rs/trade-notes", axum::routing::put(trade_note_update))
-        .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename))
+        .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename).delete(trade_tag_delete))
+        .route("/rs/trade-tags/apply", axum::routing::post(trade_tags_apply))
+        .route("/rs/trade-groups", axum::routing::post(group_make))
+        .route("/rs/trade-groups/remove", axum::routing::post(group_remove))
+        .route("/rs/trade-groups/loss-aversion", axum::routing::post(group_loss_aversion))
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
@@ -1282,7 +1463,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/notes", get(notes_get).put(notes_put))
         .route("/rs/notes/img/{name}", get(notes_img))
         .route("/rs/accounts/lots", get(accounts_lots))
-        .route("/rs/trade-groups/{group_id}", get(trade_group))
+        .route("/rs/trade-groups/{group_id}", get(trade_group).delete(group_delete))
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
         .route("/rs/fx", get(|| async { Json(fx::info()) }))
