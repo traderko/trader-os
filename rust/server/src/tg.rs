@@ -190,6 +190,22 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         }
                     }
                 }
+                if hit.is_none() {
+                    // 시세를 물어 계산하는 보기 명령 (src/tgx.rs) - 여러 메시지
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                        if let Some(msgs) = crate::tgx::handle(&data, &http, &text, &arg, None).await {
+                            let mut sent = vec![];
+                            for (t, kb) in msgs {
+                                if let Some(m) = send(&tg, &base, &token, &cid, &t, kb).await {
+                                    sent.push(json!([cid, m]));
+                                }
+                            }
+                            body["handled"] = json!(true);
+                            body["sent"] = json!(sent);
+                            HANDLED.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
                 if let Some((cid, text, kb)) = hit {
                     let sent = send(&tg, &base, &token, &cid, &text, kb).await;
                     body["handled"] = json!(true);

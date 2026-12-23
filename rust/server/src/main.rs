@@ -70,6 +70,8 @@ mod rr;
 mod gd;
 mod ad;
 mod ev;
+mod tgev;
+mod tgx;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -1886,6 +1888,39 @@ fn app(state: Shared) -> Router {
             ad::RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
             ad::tick(&s.data, &s.http, &py_base()).await;
             Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/decide", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            let u = json!({"update_id": 1, "message": {"message_id": 1, "chat": {"id": 777}, "text": v["text"]}});
+            match tgcmd::decide(&s.data, &u, "777", true) {
+                Some((c, t, kb)) => Json(json!({"chat": c, "text": t, "markup": kb})).into_response(),
+                None => Json(Value::Null).into_response(),
+            }
+        }))
+        .route("/rs/debug/tgx", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            if v["reset"].as_bool().unwrap_or(false) {
+                et::reset();
+                zn::reset();
+            }
+            match tgx::handle(&s.data, &s.http, v["text"].as_str().unwrap_or(""), v["arg"].as_str().unwrap_or(""), v["now"].as_f64()).await {
+                Some(m) => Json(json!(m.into_iter().map(|(t, k)| json!([t, k])).collect::<Vec<_>>())).into_response(),
+                None => Json(Value::Null).into_response(),
+            }
+        }))
+        .route("/rs/debug/tgev", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            let bad: Vec<&str> = v["bad"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            match tgev::view_test(&s.data, v["key_only"].as_bool().unwrap_or(false), v["now"].as_f64().unwrap_or(0.0), &bad) {
+                Some((t, kb)) => Json(json!({"text": t, "markup": kb})).into_response(),
+                None => Json(Value::Null).into_response(),
+            }
         }))
         .route("/rs/econ/health", get(|| async move { Json(ev::health()) }))
         .route("/rs/debug/econ", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {

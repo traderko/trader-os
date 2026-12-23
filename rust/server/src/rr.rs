@@ -168,13 +168,19 @@ fn period(hours: f64) -> String {
 
 /// telegram_tags.untagged_message → (글자 그대로의 글, 버튼 줄들) · 없으면 None
 fn message(data: &Path, hours: f64, now: f64) -> Option<Option<(String, Value)>> {
+    message_as(data, hours, now, false)
+}
+
+/// html = true 면 /근거 답장 모양 (제목 굵게 · 종목 이름 html.escape)
+fn message_as(data: &Path, hours: f64, now: f64, html: bool) -> Option<Option<(String, Value)>> {
     let groups = untagged(data, hours, now)?;
     if groups.is_empty() {
         return Some(None);
     }
     let limit = 10;
     let n: usize = groups.iter().map(|g| g.ids.len()).sum();
-    let mut lines = vec![format!("🏷 근거 없는 거래 · {} · {n}건 ({}묶음)", period(hours), groups.len())];
+    let mut lines = vec![if html { format!("🏷 <b>근거 없는 거래</b> · {} · {n}건 ({}묶음)", period(hours), groups.len()) }
+                         else { format!("🏷 근거 없는 거래 · {} · {n}건 ({}묶음)", period(hours), groups.len()) }];
     let mut kb = vec![];
     let tail = &groups[groups.len().saturating_sub(limit)..];
     for (i, g) in tail.iter().rev().enumerate() {
@@ -185,7 +191,7 @@ fn message(data: &Path, hours: f64, now: f64) -> Option<Option<(String, Value)>>
         let miss = [if g.open.is_empty() { String::new() } else { format!("진입 {}", g.open.len()) }, if g.close.is_empty() { String::new() } else { format!("청산 {}", g.close.len()) }]
             .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
         lines.push(format!("{i}. {}{m:02}/{d:02} {:02}:{:02} {} {} {}lot{}{}\n    빠진 근거: {miss}", if g.grouped { "📦 " } else { "" }, r / 3600, r % 3600 / 60,
-                           g.symbol.clone().unwrap_or_default(), g.side.clone().unwrap_or_else(|| "None".into()), crate::pyfmt::g(g.vol),
+                           { let sy = g.symbol.clone().unwrap_or_default(); if html { crate::et::esc(&sy) } else { sy } }, g.side.clone().unwrap_or_else(|| "None".into()), crate::pyfmt::g(g.vol),
                            if g.ids.len() > 1 { format!(" ({}건)", g.ids.len()) } else { String::new() },
                            if g.closed != 0 { format!(" · {}", crate::live::fc(g.net, 2, true)) } else { " · 보유 중".into() }));
         let mut row = vec![];
@@ -201,6 +207,30 @@ fn message(data: &Path, hours: f64, now: f64) -> Option<Option<(String, Value)>>
         lines.push(format!("\n외 {}묶음 - 웹 거래내역 [🏷 근거 없음] 에서 한꺼번에 달 수 있습니다.", groups.len() - limit));
     }
     Some(Some((lines.join("\n"), Value::Array(kb))))
+}
+
+/// telegram_tags._hours_arg
+fn hours_arg(args: &str, default: f64) -> f64 {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"(\d+(?:\.\d+)?)\s*(일|d|시간|h)?").unwrap());
+    let Some(m) = re.captures(args) else { return default };
+    let Ok(v) = m[1].parse::<f64>() else { return default };
+    if matches!(m.get(2).map(|x| x.as_str()).unwrap_or("일"), "일" | "d") { v * 24.0 } else { v }
+}
+
+/// 텔레그램 /근거 [12시간|3일] (telegram_tags.cmd_reasons) → (HTML 글, 버튼)
+pub fn cmd_view(data: &Path, args: &str, now: f64) -> Option<(String, Option<Value>)> {
+    let st = crate::settings::get(data).ok()?;
+    let rr = st["telegram"].get("reason_remind").filter(|v| v.is_object()).cloned().unwrap_or(json!({}));
+    let dflt = match rr.get("lookback_hours") { Some(v) if crate::pyfmt::truthy(Some(v)) => match crate::pyfmt::float(v) { Some(Ok(f)) => f, _ => return None }, _ => 24.0 };
+    if !args.is_ascii() && args.chars().any(|c| c.is_numeric() && !c.is_ascii_digit()) {
+        return None;                                   // 다른 나라 숫자 글자 - Python 에게
+    }
+    let hours = hours_arg(args, dflt);
+    match message_as(data, hours, now, true)? {
+        None => Some((format!("✅ {} 근거 없는 거래가 없습니다.", period(hours)), None)),
+        Some((t, kb)) => Some((t, Some(json!({"inline_keyboard": kb})))),
+    }
 }
 
 pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64) {

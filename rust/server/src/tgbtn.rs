@@ -40,6 +40,12 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
         save(http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
         return Some(Btn { answer: msg.into(), edit: None, help: false });
     }
+    if d.starts_with("ev:") {
+        // 📅 /지표 주요만 · 전체 · 새로고침 (src/tgev.rs)
+        let key_only = d == "ev:key";
+        let v = crate::tgev::view(data, key_only, crate::tgev::now_s())?;
+        return Some(Btn { answer: (if key_only { "주요 지표만" } else { "전체" }).into(), edit: Some(v), help: true });
+    }
     if let Some(rest) = d.strip_prefix("al:") {
         if !alert_ok {
             return None;
