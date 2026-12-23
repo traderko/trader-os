@@ -823,11 +823,16 @@ fn guide_title(text: &str, n: &str) -> String {
     text.lines().find(|l| l.starts_with("# ")).map(|l| l[2..].trim().to_string()).unwrap_or_else(|| n.to_string())
 }
 
-const GITHUB_GUIDE: &str = "https://github.com/traderko/trader-os/blob/main/docs/guide/";
+pub(crate) const GITHUB_GUIDE: &str = "https://github.com/traderko/trader-os/blob/main/docs/guide/";
 
 /// 📖 GET /rs/guide - 목차 (api/guide_router.py pages)
 async fn guide_list() -> Response {
-    let Ok(rd) = std::fs::read_dir(std::path::Path::new("docs").join("guide")) else { return Json(json!({"pages": [], "github": GITHUB_GUIDE})).into_response() };
+    Json(json!({"pages": guide_pages().into_iter().map(|(n, t)| json!({"name": n, "title": t})).collect::<Vec<_>>(), "github": GITHUB_GUIDE})).into_response()
+}
+
+/// 가이드 목차 [(이름, 제목)] - README 처음 화면 · README 에 링크된 순서 · 나머지 이름순
+pub(crate) fn guide_pages() -> Vec<(String, String)> {
+    let Ok(rd) = std::fs::read_dir(std::path::Path::new("docs").join("guide")) else { return vec![] };
     let mut files: Vec<String> = rd.filter_map(|e| e.ok()).filter_map(|e| e.file_name().into_string().ok()).filter(|f| f.ends_with(".md")).map(|f| f[..f.len() - 3].to_string()).collect();
     files.sort();
     let idx = guide_read("README").unwrap_or_default();
@@ -847,13 +852,13 @@ async fn guide_list() -> Response {
     }
     let mut out = Vec::new();
     if files.iter().any(|f| f == "README") {
-        out.push(json!({"name": "README", "title": "가이드 처음 화면"}));
+        out.push(("README".to_string(), "가이드 처음 화면".to_string()));
     }
     for n in order {
         let t = guide_title(&guide_read(&n).unwrap_or_default(), &n);
-        out.push(json!({"name": n, "title": t}));
+        out.push((n, t));
     }
-    Json(json!({"pages": out, "github": GITHUB_GUIDE})).into_response()
+    out
 }
 
 /// 📖 GET /rs/guide/{name}
@@ -871,18 +876,26 @@ fn round2(x: f64) -> f64 {
 
 /// 💝 GET /rs/donations - {rows (최근 순), now, total {month, year, all}, count} (services/donation.py)
 async fn donations(State(s): State<Shared>) -> Response {
-    let rows: Vec<Value> = match std::fs::read(s.data.join("donations.json")) {
+    match donations_value(&s.data) {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "파일이 애매함 - Python 이 답함"),
+    }
+}
+
+/// 기부 기록 계산 (웹 · 텔레그램 /기부 같이 씀) - 애매하면 None
+pub(crate) fn donations_value(data: &std::path::Path) -> Option<Value> {
+    let rows: Vec<Value> = match std::fs::read(data.join("donations.json")) {
         Err(_) => vec![],
         Ok(b) => match serde_json::from_slice::<Value>(&b) {
             Ok(Value::Array(a)) => a,
             Ok(_) => vec![],
-            Err(_) => return err(StatusCode::CONFLICT, "파일이 애매함 - Python 이 답함"),
+            Err(_) => return None,
         },
     };
     // 모든 줄이 {at: 글자, cur: 글자, amount: 숫자} 일 때만 (아니면 Python 이 - 오류 모양까지 같게)
     for r in &rows {
         if !(r.get("at").map(|v| v.is_string()).unwrap_or(false) && r.get("cur").map(|v| v.is_string()).unwrap_or(false) && r.get("amount").map(|v| v.is_number()).unwrap_or(false)) {
-            return err(StatusCode::CONFLICT, "모양이 애매한 기록 - Python 이 답함");
+            return None;
         }
     }
     let mut sorted = rows.clone();
@@ -903,7 +916,7 @@ async fn donations(State(s): State<Shared>) -> Response {
         Value::Object(out)
     };
     let total = json!({"month": sums(&format!("{y:04}-{m:02}")), "year": sums(&format!("{y:04}")), "all": sums("")});
-    Json(json!({"rows": sorted, "now": now_s, "total": total, "count": rows.len()})).into_response()
+    Some(json!({"rows": sorted, "now": now_s, "total": total, "count": rows.len()}))
 }
 
 /// FastAPI bool 과 같게 (true/1/yes/on/t/y · false/0/no/off/f/n)

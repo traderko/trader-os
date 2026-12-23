@@ -151,7 +151,7 @@ pub fn compute(cs: &[Bar], now_ts: f64, price: Option<f64>, min_ratio: f64) -> O
 }
 
 /// 천 단위 쉼표 (Python f"{v:,.{d}f}")
-fn comma(v: f64, d: usize) -> String {
+pub(crate) fn comma(v: f64, d: usize) -> String {
     let s = format!("{:.*}", d, v.abs());
     let (int, frac) = match s.find('.') { Some(i) => (&s[..i], &s[i..]), None => (&s[..], "") };
     let mut out = String::new();

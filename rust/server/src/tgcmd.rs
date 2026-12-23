@@ -1,5 +1,7 @@
 //! 💬 Rust 가 직접 처리하는 텔레그램 명령 (텔레그램 2단계 - 가벼운 것부터)
 //!   /노트 · /notes (보기만 - /노트 추가 · 도움말은 Python) : services/notes.py cmd · _tg 와 같은 글
+//!   /도움말 · /help (목차만 - 찾기 · 문서 보기는 Python) : services/telegram_help.py index
+//!   /기부 · /donate (보기만 - 넣기 · 지우기 · 기부 몫은 Python) : services/donation.py board
 //! 조금이라도 애매하면 None → Python 에게 넘김 (원래 처리 그대로)
 
 use std::path::Path;
@@ -125,8 +127,89 @@ pub fn notes(data: &Path, arg: &str) -> Option<String> {
     Some(out)
 }
 
-/// 이 메시지를 Rust 가 처리할지 - (보낼 글) · 메인 대화방의 /노트 만
-pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String)> {
+/// 📖 /도움말 목차 (telegram_help.index) → (글, 버튼)
+fn help_index() -> (String, Value) {
+    let ps: Vec<(String, String)> = crate::guide_pages().into_iter().filter(|(n, _)| n != "README").collect();
+    let mut rows: Vec<Value> = Vec::new();
+    let mut row: Vec<Value> = Vec::new();
+    for (n, t) in ps {
+        row.push(serde_json::json!({"text": t.chars().take(28).collect::<String>(), "callback_data": format!("hp:{n}")}));
+        if row.len() == 2 {
+            rows.push(Value::Array(std::mem::take(&mut row)));
+        }
+    }
+    if !row.is_empty() {
+        rows.push(Value::Array(row));
+    }
+    rows.push(serde_json::json!([{"text": "🌐 GitHub 에서 보기 (카페 공유용)", "url": format!("{}README.md", crate::GITHUB_GUIDE)}]));
+    let text = "📖 <b>TraderOS 가이드</b>\n기능마다 무엇인지 · 켜고 끄는 법 · 실제 알림 예시를 적었어요.\n\
+처음이라면 <b>처음 시작하기 → 거래 잠금 → 실시간 현황</b> 순서로 보세요.\n\n\
+<i>명령 뒤에 '도움말'을 붙이면 그 기능 설명이 바로 나와요. 예: /증거금 도움말</i>".to_string();
+    (text, serde_json::json!({"inline_keyboard": rows}))
+}
+
+const DONATE_HELP: &str = "기록 넣기: <code>/기부 30000 굿네이버스</code> (지금 시각) · <code>/기부 12/16 21:10 3만원 메모</code> · <code>/기부 $5</code>\n\
+지우기: <code>/기부 지우기 번호</code> · 웹 📅 손익 탭 아래 🤝 기부 에서 고치기도 돼요\n\
+기부 몫(출금한 돈의 %): <code>/기부 했음</code> · <code>/기부 켜기</code> · <code>끄기</code> · <code>/기부 비율 10</code>";
+
+fn money(v: f64, cur: &str) -> String {
+    if cur == "USD" { format!("${}", crate::retrace::comma(v, 2)) } else { format!("{}원", crate::retrace::comma(v, 0)) }
+}
+
+fn sum_txt(o: &Value) -> String {
+    let parts: Vec<String> = ["KRW", "USD"].iter().filter_map(|c| o.get(*c).and_then(|v| v.as_f64()).map(|v| money(v, c))).collect();
+    if parts.is_empty() { "0원".into() } else { parts.join(" + ") }
+}
+
+/// 🤝 /기부 보기 (donation.board) - 기부 몫을 켜 두었으면 Python (출금 기록 · 원화 계산이 섞임)
+fn donation_board(data: &Path) -> Option<String> {
+    let st: Value = match std::fs::read(data.join("settings.json")) {
+        Ok(b) => serde_json::from_slice(&b).ok()?,
+        Err(_) => Value::Null,
+    };
+    match st.get("pnl").and_then(|p| p.get("donate_enabled")) {
+        None | Some(Value::Bool(false)) | Some(Value::Null) => {}
+        _ => return None,
+    }
+    let v = crate::donations_value(data)?;
+    let rows = v["rows"].as_array()?;
+    let t = &v["total"];
+    let mut l = vec![
+        "🤝 <b>기부 기록</b>".to_string(),
+        format!("이번 달 <b>{}</b> · 올해 <b>{}</b> · 전체 <b>{}</b> ({}번)", sum_txt(&t["month"]), sum_txt(&t["year"]), sum_txt(&t["all"]), rows.len()),
+    ];
+    if rows.is_empty() {
+        l.push("\n아직 기록이 없어요.".into());
+    } else {
+        l.push(String::new());
+        for (n, r) in rows.iter().take(10).enumerate() {
+            let at = r["at"].as_str()?;
+            let (d, tm) = at.split_once('T')?;
+            if tm.contains('T') {
+                return None;
+            }
+            let ymd: Vec<&str> = d.split('-').collect();
+            if ymd.len() != 3 {
+                return None;
+            }
+            let memo = match r.get("memo") {
+                Some(Value::String(m)) if !m.is_empty() => format!(" · {}", esc(m)),
+                None | Some(Value::Null) | Some(Value::String(_)) => String::new(),
+                _ => return None,
+            };
+            l.push(format!("{}. {}. {}. {} {} · <b>{}</b>{}", n + 1, ymd[0], ymd[1], ymd[2], tm, money(r["amount"].as_f64()?, r["cur"].as_str()?), memo));
+        }
+        if rows.len() > 10 {
+            l.push(format!("… 나머지 {}개는 웹 📅 손익 탭 아래", rows.len() - 10));
+        }
+    }
+    l.push(String::new());
+    l.push(DONATE_HELP.into());
+    Some(l.join("\n"))
+}
+
+/// 이 메시지를 Rust 가 처리할지 - (방, 보낼 글, 버튼) · 메인 대화방의 /노트 · /도움말(목차) · /기부(보기)
+pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String, Option<Value>)> {
     let msg = u.get("message")?;
     let chat = msg.get("chat")?;
     let cid = match chat.get("id")? {
@@ -139,10 +222,24 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String
     }
     let raw = py_strip(msg.get("text")?.as_str()?);
     let text = raw.to_lowercase();
+    let w = py_split(raw);
+    // Python 명령 고르는 순서에서 이 셋보다 앞서 잡히는 것이 없는지: /묶기 · /batch 만 /노트 앞 (겹치지 않음)
+    if text.starts_with("/도움말") || text.starts_with("/help") {
+        if w.len() != 1 {
+            return None;                               // 찾기 · 문서 보기는 Python
+        }
+        let (t, kb) = help_index();
+        return Some((cid, t, Some(kb)));
+    }
+    if text.starts_with("/기부") || text.starts_with("/donate") {
+        if w.len() != 1 {
+            return None;                               // 넣기 · 지우기 · 기부 몫은 Python
+        }
+        return Some((cid, donation_board(data)?, None));
+    }
     if !(text.starts_with("/노트") || text.starts_with("/notes")) {
         return None;
     }
-    let w = py_split(raw);
     if w.len() >= 2 && ["도움말", "help"].contains(&w[1].to_lowercase().as_str()) {
         return None;                                   // '/노트 도움말' - Python (가이드)
     }
@@ -154,7 +251,7 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String
         Some(i) => raw[i..].trim_start_matches(py_space).to_string(),
         None => String::new(),
     };
-    Some((cid, notes(data, &arg)?))
+    Some((cid, notes(data, &arg)?, None))
 }
 
 #[cfg(test)]

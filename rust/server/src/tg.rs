@@ -40,9 +40,13 @@ async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64, Stri
 }
 
 /// 보내기 (Python live._send 와 같게: HTML · 링크 미리보기 끔) → 보낸 메시지 번호
-async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str) -> Option<i64> {
+async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str, kb: Option<Value>) -> Option<i64> {
+    let mut body = json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
+    if let Some(kb) = kb {
+        body["reply_markup"] = kb;
+    }
     let r = tg.post(format!("{base}/bot{token}/sendMessage"))
-        .json(&json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true}))
+        .json(&body)
         .send().await.ok()?;
     let v: Value = r.json().await.ok()?;
     if v.get("ok") != Some(&Value::Bool(true)) {
@@ -133,8 +137,8 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
             // Rust 가 직접 처리하는 명령 (src/tgcmd.rs) - 보낸 뒤 Python 에게는 '처리했음' 으로 알림 (Python 은 기록만)
             let mut body = json!({"update": u});
             if !main_chat.is_empty() {
-                if let Some((cid, text)) = crate::tgcmd::decide(&data, &u, &main_chat) {
-                    let sent = send(&tg, &base, &token, &cid, &text).await;
+                if let Some((cid, text, kb)) = crate::tgcmd::decide(&data, &u, &main_chat) {
+                    let sent = send(&tg, &base, &token, &cid, &text, kb).await;
                     body["handled"] = json!(true);
                     body["sent"] = json!(sent.map(|m| vec![json!([cid, m])]).unwrap_or_default());
                     HANDLED.fetch_add(1, Ordering::SeqCst);
