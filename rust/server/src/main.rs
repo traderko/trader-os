@@ -13,6 +13,7 @@
 //!   (스스로 도는 일) ↩️ 1시간봉 되돌림 알림 - src/retrace.rs (5단계) · /rs/health 의 "jobs" 에 "retrace"
 //!   POST /rs/debug/retrace  {cs, now, price, min_ratio, label, stats, top} → 계산 · 글 (Python 과 맞춰 보기용)
 //!
+//!   GET /rs/trades?year&month&account_number  그 달 거래 목록 (api/trade.py get_trades 와 같음 - src/trades.rs)
 //!   POST /rs/lock/state {account_id, now_us, cfg, highlight} → 잠금 판단 (6단계 그림자 - Python 이 맞춰 보기만 · src/lock.rs)
 //!
 //! DB (data/traderos.db): 읽기는 읽기 전용으로 엶 · 쓰기는 근거 이름 바꾸기만 (트랜잭션 하나로, Python 과 같이 써도 WAL · 기다리기 5초)
@@ -20,6 +21,7 @@
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
 mod lock;
+mod trades;
 mod retrace;
 
 use std::net::SocketAddr;
@@ -137,6 +139,10 @@ async fn with_db_write<T: Send + 'static>(
 
 /// SQLite 에 UTC 로 저장된 시각 "2026-10-22 04:12:04.368494" → Python isoformat 과 같은 "2026-10-22T04:12:04.368494+00:00"
 /// (db/types.py TZDateTime - 마이크로초가 0 이면 소수점 없이)
+pub(crate) fn iso_utc_pub(v: Option<String>) -> Value {
+    iso_utc(v)
+}
+
 fn iso_utc(v: Option<String>) -> Value {
     match v {
         None => Value::Null,
@@ -374,10 +380,24 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 6] = [
+const ROUTES: [&str; 7] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
+    "GET /trades",
 ];
+
+/// 📒 GET /rs/trades?year&month&account_number - 그 달 거래 목록 (src/trades.rs)
+async fn trades_list(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).and_then(|v| v.trim().parse::<i64>().ok());
+    let (Some(y), Some(m), Some(n)) = (g("year"), g("month"), g("account_number")) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "year · month · account_number 가 필요해요");
+    };
+    match with_db(&s, move |c| trades::list(c, y, m, n)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => err(StatusCode::NOT_FOUND, &e),
+        Err(r) => r,
+    }
+}
 
 fn app(state: Shared) -> Router {
     Router::new()
@@ -390,6 +410,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
+        .route("/rs/trades", get(trades_list))
         .with_state(state)
 }
 
