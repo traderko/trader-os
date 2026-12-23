@@ -50,6 +50,7 @@ mod pyfmt;
 mod tg;
 mod tgcmd;
 mod tgset;
+mod sv;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -1575,6 +1576,10 @@ fn arg(name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
+    // 🧭 지킴이 (start.bat) - Rust 서버 · Python · 워커를 켜고 지켜봄 (src/sv.rs)
+    if std::env::args().any(|a| a == "--supervise") {
+        std::process::exit(sv::main().await);
+    }
     let port: u16 = arg("--port").and_then(|p| p.parse().ok()).unwrap_or(8200);
     let data = PathBuf::from(arg("--data").unwrap_or_else(|| "data".into()));
     // 연결을 다시 쓰지 않음 - Python 이 오류(500) 답 뒤 닫은 연결로 다음 부탁(알림 · 저장)이 끊기던 것 (이 PC 안이라 새로 잇는 비용은 거의 없음)

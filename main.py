@@ -206,6 +206,12 @@ from util import log_files
 
 
 def _spawn_worker(account_id: int, cfg: dict) -> subprocess.Popen:
+    # 🧭 지킴이(Rust)로 켰으면 워커도 지킴이가 켜고 지켜봄 - Python 이 다시 켜져도 워커는 그대로 (services/rust_procs.py)
+    from services import rust_procs
+    p = rust_procs.spawn_worker(account_id, [sys.executable, WORKER_SCRIPT, "--account-id", str(account_id),
+                                             "--port", str(cfg["worker_port"]), "--terminal-path", cfg["terminal_path"]])
+    if p is not None:
+        return p
     # 크래시 트레이스백 등 워커가 print 한 것 전부. 파일이 커지면 .prev.log 로 넘기고 새로 씀 (서버가 켜진 동안에도)
     log_path = os.path.join(LOG_DIR, f"worker_{account_id}_stdout.log")
     log = log_files.get(log_path)

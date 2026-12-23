@@ -25,6 +25,8 @@ FRONT_STATE = {"fallback": False, "since": None, "fails": 0}
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(_ROOT, "native", "traderos_server.exe" if os.name == "nt" else "traderos_server")
 _proc: subprocess.Popen | None = None
+# 🧭 지킴이(start.bat → traderos_server --supervise)가 Rust 서버를 켜고 지켜봄 → Python 은 켜지도 끄지도 않음
+SUPERVISED = bool(os.getenv("TRADEROS_SUPERVISOR"))
 _started_at = 0.0
 _starts = 0
 
@@ -43,6 +45,8 @@ def start() -> bool:
     global _proc, _started_at, _starts
     if not available():
         return False
+    if SUPERVISED:
+        return True                    # 지킴이가 켬 (여기서 traderos_server.exe 를 끄면 지킴이까지 꺼짐)
     if _proc and _proc.poll() is None:
         return True
     _kill_leftover()
@@ -68,6 +72,8 @@ def start() -> bool:
 
 def stop() -> None:
     global _proc
+    if SUPERVISED:
+        return
     if _proc and _proc.poll() is None:
         try:
             _proc.terminate()
@@ -81,7 +87,9 @@ def stop() -> None:
 
 
 async def watch() -> None:
-    """죽으면 다시 켬 (1분마다 확인)"""
+    """죽으면 다시 켬 (1분마다 확인) - 지킴이가 있으면 지킴이가 함"""
+    if SUPERVISED:
+        return
     while True:
         await asyncio.sleep(60)
         try:
@@ -476,6 +484,13 @@ async def status_line() -> str:
             line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부 · /되돌림 · /중요도 · /알림방 · /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /원화 · /백업 · /근거방 · /매물대방 · /일지방 · /흐름방 · /증거금 · /비중 · /손실률 - 보기·바꾸기 + 버튼 원화 · 중요도 · 알림방 · 도움말) · 나머지는 Python"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
+    try:
+        from services import rust_procs
+        pl = await asyncio.to_thread(rust_procs.status_line)
+        if pl:
+            line += "\n" + pl
+    except Exception:
+        pass
     sh = shadow_line()
     if sh:
         line += "\n" + sh
