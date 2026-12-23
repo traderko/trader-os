@@ -624,7 +624,8 @@ class _RustFirst:
             rust_server.FIRST["rust"] += 1
             await send({"type": "http.response.start", "status": r.status_code,
                         "headers": [(b"content-type", r.headers.get("content-type", "application/json").encode()),
-                                    (b"content-length", str(len(r.content)).encode()), (b"x-served-by", b"rust")]})
+                                    (b"content-length", str(len(r.content)).encode()), (b"x-served-by", b"rust")]
+                                   + ([(b"cache-control", r.headers["cache-control"].encode())] if r.headers.get("cache-control") else [])})
             await send({"type": "http.response.body", "body": r.content})
             # 👀 그림자에서 넘어온 주소 - 답은 이미 보냈고, 뒤에서 Python 답과 맞춰 봄 (30초에 한 번)
             if scope["method"] == "GET" and r.status_code == 200:

@@ -483,7 +483,7 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 22] = [
+const ROUTES: [&str; 24] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
@@ -494,6 +494,8 @@ const ROUTES: [&str; 22] = [
     "PUT /trade-tags", "PUT /trade-notes",
     // MT5 워커에게 그대로 묻는 것 (값이 계속 바뀌어 그림자로 맞춰 볼 수 없음 - 그대로 전달만)
     "GET /accounts/{account_number}/grid/list", "GET /rates",
+    // 파일 · 워커 그대로
+    "GET /notes/img/{name}", "GET /accounts/lots",
 ];
 
 /// JSON 정수만 (Python pydantic 은 "5" · 5.0 도 받지만 그런 건 Python 에게)
@@ -597,6 +599,47 @@ async fn live_drawings_put(State(s): State<Shared>, Path(group): Path<String>, b
 }
 
 /// ✏️ PUT /rs/notes?book=… {text} → 저장한 뒤 GET /notes 와 같은 답
+/// 🖼 노트 사진 (api/notes_router.get_img) - data/notes_img/<이름>
+async fn notes_img(State(s): State<Shared>, Path(name): Path<String>) -> Response {
+    let ok = !name.is_empty() && name.len() <= 80 && name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && !name.contains("..");
+    let p = s.data.join("notes_img").join(&name);
+    if !ok || !p.is_file() {
+        return err(StatusCode::NOT_FOUND, "사진이 없어요");
+    }
+    let ct = match name.rsplit('.').next().map(|e| e.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => return err(StatusCode::CONFLICT, "Python 이"),
+    };
+    match tokio::fs::read(&p).await {
+        Ok(b) => ([(axum::http::header::CONTENT_TYPE, ct), (axum::http::header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
+        Err(_) => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📏 가격 사이 랏 (api/account_router.get_lots) - 워커 /lots 의 total_lots
+async fn accounts_lots(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let Some(n) = q.get("account_number").and_then(|v| v.trim().parse::<i64>().ok()) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let f = |k: &str| -> Option<String> {
+        match q.get(k) {
+            None => Some("0.0".into()),
+            Some(v) => v.trim().parse::<f64>().ok().filter(|x| x.is_finite()).map(backup::py_float),
+        }
+    };
+    let (Some(a), Some(b)) = (f("start_price"), f("end_price")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let sym = q.get("symbol").cloned().unwrap_or_else(|| "XAUUSD+".into());
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
+    match worker_get(&s, id, "/lots", &[("symbol", sym.as_str()), ("start_price", a.as_str()), ("end_price", b.as_str())]).await {
+        Ok(v) => match v.get("total_lots") {
+            Some(t) => Json(t.clone()).into_response(),
+            None => err(StatusCode::CONFLICT, "Python 이"),
+        },
+        Err(_) => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
 async fn notes_put(State(s): State<Shared>, q: axum::extract::Query<std::collections::HashMap<String, String>>, body: axum::body::Bytes) -> Response {
     let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
     {
@@ -689,8 +732,8 @@ const SHADOW: [&str; 0] = [];
 
 /// 그림자에서 0 차이로 넘어온 주소 (v0.18.248) - Rust 가 먼저 답하고, Python 이 30초에 한 번 뒤에서 같은 답을 내 맞춰 봄
 ///   다르면(다시 물어도 다르면) 그 주소만 Python 으로 돌아감 + 텔레그램 알림 (services/rust_server.py watch_check)
-const WATCH: [&str; 12] = [
-    "GET /accounts/{account_number}/withdraw-rule",
+const WATCH: [&str; 14] = [
+    "GET /accounts/{account_number}/withdraw-rule", "GET /accounts", "GET /accounts/{account_number}/equity-drawdown",
     "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
     "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
     "GET /accounts/balance", "GET /accounts/balances",
@@ -766,6 +809,113 @@ fn year_month(q: &std::collections::HashMap<String, String>) -> Option<(i64, i64
 }
 
 /// 💰 GET /rs/accounts/balance?account_number&year&month - 그 달이 끝나기 직전 잔고 (워커 /balance-at)
+/// 🧾 계좌 목록 (api/account_router.get_accounts) - 마지막 잔고는 평가금 기록(equity.db, Rust 가 쓸 때만)
+async fn accounts_list(State(s): State<Shared>) -> Response {
+    if !equity::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        return err(StatusCode::CONFLICT, "Python 이");     // 평가금을 Python 이 들고 있음
+    }
+    let data = s.data.clone();
+    let r = with_db(&s, move |c| {
+        let eq = rusqlite::Connection::open_with_flags(data.join("equity.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+        let mut q = c.prepare("SELECT a.id, a.account_number, a.broker_id, a.is_default, a.lock_enabled, a.archived, a.label, b.id, b.name, b.server
+                               FROM accounts a LEFT JOIN brokers b ON b.id = a.broker_id ORDER BY a.archived, a.id")?;
+        let b = |v: Option<i64>| v.map(|x| json!(x != 0)).unwrap_or(Value::Null);
+        let rows = q.query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let last = eq.as_ref().and_then(|e| e.query_row("SELECT balance, equity, ts FROM equity WHERE account_id = ? ORDER BY ts DESC LIMIT 1", [id], |x| {
+                Ok(json!({"balance": x.get::<_, rusqlite::types::Value>(0).map(sql_json)?, "equity": x.get::<_, rusqlite::types::Value>(1).map(sql_json)?, "ts": x.get::<_, rusqlite::types::Value>(2).map(sql_json)?}))
+            }).ok()).unwrap_or(Value::Null);
+            let bid: Option<i64> = r.get(7)?;
+            Ok(json!({"id": id, "account_number": r.get::<_, rusqlite::types::Value>(1).map(sql_json)?, "broker_id": r.get::<_, Option<i64>>(2)?,
+                      "is_default": b(r.get(3)?), "lock_enabled": b(r.get(4)?), "archived": r.get::<_, Option<i64>>(5)?.unwrap_or(0) != 0,
+                      "label": r.get::<_, Option<String>>(6)?, "last": last,
+                      "broker": match bid { Some(i) => json!({"id": i, "name": r.get::<_, Option<String>>(8)?, "server": r.get::<_, Option<String>>(9)?}), None => Value::Null }}))
+        })?.collect::<rusqlite::Result<Vec<Value>>>()?;
+        Ok(rows)
+    }).await;
+    match r {
+        Ok(v) => Json(Value::Array(v)).into_response(),
+        Err(e) => e,
+    }
+}
+
+/// 📉 평가금 기준 최대 낙폭 (services/equity_log.drawdown) - 기록이 없으면 null
+async fn equity_drawdown(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let (Ok(n), Some(f), Some(t)) = (n.trim().parse::<i64>(), q.get("from_ts").and_then(|v| v.trim().parse::<i64>().ok()), q.get("to_ts").and_then(|v| v.trim().parse::<i64>().ok())) else {
+        return err(StatusCode::CONFLICT, "Python 이");
+    };
+    let aid = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
+    let p = s.data.join("equity.db");
+    let r = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let c = rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        c.busy_timeout(std::time::Duration::from_secs(3)).ok()?;
+        let mut q1 = c.prepare("SELECT ts, balance, equity, equity_min, equity_max FROM equity WHERE account_id=? AND ts>=? AND ts<? ORDER BY ts").ok()?;
+        let rows: Vec<(i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>)> = q1.query_map(rusqlite::params![aid, f, t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
+        if rows.is_empty() {
+            return Some(Value::Null);
+        }
+        let mut q2 = c.prepare("SELECT ts, amount FROM flows WHERE account_id=? AND ts>=? AND ts<? ORDER BY ts").ok()?;
+        let flows: Vec<(i64, Option<f64>)> = q2.query_map(rusqlite::params![aid, rows[0].0, t], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
+        let (mut fi, mut cum) = (0usize, 0.0f64);
+        let mut skip_until = -1i64;
+        let (mut peak, mut peak_raw, mut peak_at): (Option<f64>, Option<f64>, Option<i64>) = (None, None, None);
+        let mut worst: Option<(f64, Option<f64>, Option<f64>, f64, Option<i64>, i64)> = None;
+        let (mut fl_min, mut fl_at, mut fl_pct): (f64, Option<i64>, Option<f64>) = (0.0, None, None);
+        for (ts, bal, eq, lo, hi) in &rows {
+            while fi < flows.len() && flows[fi].0 < ts + 60 {
+                cum += flows[fi].1?;
+                fi += 1;
+                skip_until = ts + 60;
+            }
+            if *ts <= skip_until {
+                continue;
+            }
+            let (bal, eq) = ((*bal)?, (*eq)?);
+            let lo = lo.unwrap_or(eq);
+            let hi = hi.unwrap_or(eq);
+            if lo - bal < fl_min {
+                fl_min = lo - bal;
+                fl_at = Some(*ts);
+                fl_pct = if bal != 0.0 && bal > 0.0 { Some((lo - bal) / bal) } else { None };
+            }
+            let (a_hi, a_lo) = (hi - cum, lo - cum);
+            if peak.is_none() || a_hi > peak.unwrap() {
+                peak = Some(a_hi);
+                peak_raw = Some(hi);
+                peak_at = Some(*ts);
+            }
+            let d = peak.unwrap() - a_lo;
+            if d > 0.0 && worst.map(|w| d > w.0).unwrap_or(true) {
+                let base = peak_raw.filter(|b| *b != 0.0 && *b > 0.0);
+                worst = Some((d, base.map(|b| d / b), peak_raw, lo, peak_at, *ts));
+            }
+        }
+        let mut out = json!({"since": rows[0].0, "minutes": rows.len(), "float_min": fl_min, "float_min_at": fl_at, "float_min_pct": fl_pct});
+        let w = match worst {
+            Some((a, p, pk, tr, pa, ta)) => json!({"amount": a, "pct": p, "peak": pk, "trough": tr, "peak_at": pa, "trough_at": ta}),
+            None => json!({"amount": 0.0, "pct": 0.0, "peak": null, "trough": null, "peak_at": null, "trough_at": null}),
+        };
+        for (k, v) in w.as_object()?.clone() {
+            out[k] = v;
+        }
+        Some(out)
+    }).await;
+    match r {
+        Ok(Some(v)) => Json(v).into_response(),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+fn sql_json(v: rusqlite::types::Value) -> Value {
+    match v {
+        rusqlite::types::Value::Null => Value::Null,
+        rusqlite::types::Value::Integer(i) => json!(i),
+        rusqlite::types::Value::Real(f) => json!(f),
+        rusqlite::types::Value::Text(t) => json!(t),
+        rusqlite::types::Value::Blob(_) => Value::Null,
+    }
+}
+
 /// 💸 출금 규칙 (api/account_router.get_withdraw_rule - 계산은 src/withdraw.rs rule) · 못 하면 409 → Python
 async fn withdraw_rule_route(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
     let Ok(n) = n.trim().parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
@@ -1118,6 +1268,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/donations", get(donations))
         .route("/rs/accounts/balance", get(account_balance))
         .route("/rs/accounts/{number}/withdraw-rule", get(withdraw_rule_route))
+        .route("/rs/accounts", get(accounts_list))
+        .route("/rs/accounts/{number}/equity-drawdown", get(equity_drawdown))
         .route("/rs/accounts/balances", get(account_balances))
         .route("/rs/accounts/{number}/grid/list", get(grid_list))
         .route("/rs/rates", get(rates))
@@ -1128,6 +1280,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/live/prefs", get(live_prefs).put(live_prefs_put))
         .route("/rs/live/drawings/{group}", get(live_drawings).put(live_drawings_put))
         .route("/rs/notes", get(notes_get).put(notes_put))
+        .route("/rs/notes/img/{name}", get(notes_img))
+        .route("/rs/accounts/lots", get(accounts_lots))
         .route("/rs/trade-groups/{group_id}", get(trade_group))
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
