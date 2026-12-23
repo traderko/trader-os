@@ -613,7 +613,9 @@ async def loop() -> None:
     await _aio.sleep(60)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("regime"):        # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/rg.rs) - 과거 통계는 계속 여기서
+                await check_once()
         except Exception as e:
             print(f"[regime] 확인 실패: {e}")
         await _aio.sleep(LOOP_SEC)

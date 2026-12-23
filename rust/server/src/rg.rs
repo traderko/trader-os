@@ -1,0 +1,523 @@
+//! 🧭 장 성격 알림 (services/regime.py check_once 와 같은 계산 · 같은 글)
+//!   1분마다 (설정 regime.enabled · mode 가 상태판만이 아니면): 지금 장 · 5분 · 10분 · 1시간 끝난 봉으로 성격 (추세 · 횡보 · 확대 · 응축 · 혼조)
+//!   신호: 성격이 바뀌면 (20분에 한 번까지) · 브리핑: 장 시작 1시간 뒤 (5분봉 12~18봉) 한 번
+//!   과거 통계(data/regime_stats.json)는 지금처럼 Python 이 하루 한 번 만듦 · /장성격 · 웹 상태판은 Python
+//!   data/rust_regime.off 가 있으면 안 함
+
+use crate::sess;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+pub static RUNNING: AtomicBool = AtomicBool::new(false);
+const TFS: [&str; 3] = ["5m", "10m", "1h"];
+const ONEWAY_K: f64 = 3.0;
+const LOOP_SEC: u64 = 60;
+const SIG_GAP: f64 = 20.0 * 60.0;
+static LAST: Mutex<Option<HashMap<(String, String), (String, f64)>>> = Mutex::new(None);
+static BRIEF_DONE: Mutex<Option<HashSet<(String, String)>>> = Mutex::new(None);
+
+fn tf_kr(tf: &str) -> &'static str {
+    match tf { "5m" => "5분", "10m" => "10분", _ => "1시간" }
+}
+
+fn look(tf: &str) -> usize {
+    match tf { "5m" => 12, "10m" => 9, _ => 6 }
+}
+
+fn now_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+#[derive(Clone, Copy)]
+struct Sens {
+    er: f64,
+    net: f64,
+    pb: f64,
+    hold: i64,
+    confirm: i64,
+}
+
+fn sens_of(name: &str, custom: Sens) -> Sens {
+    match name {
+        "fast" => Sens { er: 0.40, net: 1.2, pb: 1.0, hold: 1, confirm: 1 },
+        "acc" => Sens { er: 0.60, net: 2.5, pb: 0.6, hold: 3, confirm: 3 },
+        "custom" => custom,
+        _ => Sens { er: 0.50, net: 1.8, pb: 0.8, hold: 2, confirm: 2 },
+    }
+}
+
+fn sens_kr(name: &str) -> &'static str {
+    match name { "fast" => "빠르게", "acc" => "정확하게", "custom" => "직접 설정", _ => "균형" }
+}
+
+struct Cfg {
+    enabled: bool,
+    mode: String,
+    groups: Vec<String>,
+    tfs: Vec<String>,
+    sens: String,
+    custom: Sens,
+}
+
+fn cfg(st: &Value) -> Option<Cfg> {
+    let raw = match st.get("regime") {
+        Some(v) if crate::pyfmt::truthy(Some(v)) => v.as_object()?.clone(),
+        _ => Map::new(),
+    };
+    let mut c = Cfg { enabled: raw.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(false), mode: "both".into(),
+                      groups: vec!["nasdaq".into(), "gold".into()], tfs: vec!["10m".into(), "1h".into()], sens: "bal".into(),
+                      custom: Sens { er: 0.5, net: 1.8, pb: 0.8, hold: 2, confirm: 2 } };
+    if let Some(Value::Array(a)) = raw.get("groups") {
+        c.groups = a.iter().map(crate::settings::py_str).collect();
+    }
+    if let Some(Value::Array(a)) = raw.get("tfs") {
+        c.tfs = a.iter().filter_map(|x| x.as_str()).filter(|x| TFS.contains(x)).map(String::from).collect();
+    }
+    if let Some(Value::String(s)) = raw.get("sens") {
+        if ["fast", "bal", "acc", "custom"].contains(&s.as_str()) {
+            c.sens = s.clone();
+        }
+    }
+    if let Some(Value::String(s)) = raw.get("mode") {
+        if ["board", "signal", "brief", "both"].contains(&s.as_str()) {
+            c.mode = s.clone();
+        }
+    }
+    let cu = match raw.get("custom") {
+        Some(v) if crate::pyfmt::truthy(Some(v)) => v.as_object()?.clone(),
+        _ => Map::new(),
+    };
+    let f = |k: &str| -> Option<Option<f64>> {
+        match cu.get(k) {
+            None => Some(None),
+            Some(Value::Number(n)) => Some(n.as_f64()),
+            Some(Value::Bool(b)) => Some(Some(*b as i64 as f64)),
+            Some(Value::String(_)) => None,            // float("...") - 애매하면 이번엔 쉼
+            Some(_) => Some(None),                     // TypeError → 그대로
+        }
+    };
+    if let Some(v) = f("er")? { c.custom.er = v.clamp(0.05, 1.0); }
+    if let Some(v) = f("net")? { c.custom.net = v.clamp(0.2, 20.0); }
+    if let Some(v) = f("pb")? { c.custom.pb = v.clamp(0.1, 10.0); }
+    if let Some(v) = f("hold")? { c.custom.hold = (v.trunc() as i64).clamp(0, 20); }
+    if let Some(v) = f("confirm")? { c.custom.confirm = (v.trunc() as i64).clamp(1, 10); }
+    Some(c)
+}
+
+// ── 계산 ──
+#[derive(Clone, Copy)]
+struct C {
+    t: i64,
+    h: f64,
+    l: f64,
+    c: f64,
+    o: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct M {
+    er: f64,
+    net: f64,
+    pb: f64,
+    hold_up: i64,
+    hold_dn: i64,
+    inside: bool,
+    bbr: f64,
+    from_open: f64,
+}
+
+fn psum(xs: impl IntoIterator<Item = f64>) -> f64 {
+    let mut s = 0.0;
+    for x in xs {
+        s += x;
+    }
+    s
+}
+
+fn bbw(cl: &[f64], i: usize) -> Option<f64> {
+    if i < 19 {
+        return None;
+    }
+    let w = &cl[i - 19..=i];
+    let m = psum(w.iter().copied()) / 20.0;
+    if m == 0.0 {
+        return None;
+    }
+    let sd = (psum(w.iter().map(|x| (x - m) * (x - m))) / 20.0).powf(0.5);
+    Some(4.0 * sd / m)
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = s.len();
+    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+fn metrics(cs: &[C], i: usize, tf: &str, k: f64, bx: Option<(f64, f64)>, s_open: Option<f64>) -> Option<M> {
+    let n = look(tf);
+    if i < n || !(k > 0.0) {
+        return None;
+    }
+    let cl: Vec<f64> = cs.iter().map(|x| x.c).collect();
+    let net = cl[i] - cl[i - n];
+    let p0 = psum((i - n + 1..=i).map(|j| (cl[j] - cl[j - 1]).abs()));
+    let path = if p0 != 0.0 { p0 } else { 1e-12 };
+    let er = net.abs() / path;
+    let up = net >= 0.0;
+    let win = &cs[i - n + 1..=i];
+    let pb = (if up { win.iter().map(|x| x.h).fold(f64::NEG_INFINITY, f64::max) - cl[i] } else { cl[i] - win.iter().map(|x| x.l).fold(f64::INFINITY, f64::min) }) / k;
+    let (mut hold_up, mut hold_dn, mut inside) = (0, 0, true);
+    if let Some((lo, hi)) = bx {
+        let stop = (i as i64 - n as i64).max(-1);
+        let mut j = i as i64;
+        while j > stop {
+            if cl[j as usize] > hi + 0.25 * k { hold_up += 1; } else { break; }
+            j -= 1;
+        }
+        let mut j = i as i64;
+        while j > stop {
+            if cl[j as usize] < lo - 0.25 * k { hold_dn += 1; } else { break; }
+            j -= 1;
+        }
+        inside = win.iter().all(|x| lo - k <= x.l && x.h <= hi + k);
+    }
+    let from = 19.max(i as i64 - 99) as usize;
+    let bw: Vec<f64> = (from..=i).filter_map(|j| bbw(&cl, j)).filter(|x| *x != 0.0).collect();
+    let bbr = if bw.len() >= 20 && median(&bw) != 0.0 { bw.last().unwrap() / median(&bw) } else { 1.0 };
+    let from_open = match s_open { Some(s) if s != 0.0 => (cl[i] - s) / k, _ => 0.0 };
+    Some(M { er, net: net / k, pb, hold_up, hold_dn, inside, bbr, from_open })
+}
+
+fn classify(m: Option<&M>, p: Sens) -> &'static str {
+    let Some(m) = m else { return "mixed" };
+    for (d, sgn, hold) in [("up", 1.0, m.hold_up), ("down", -1.0, m.hold_dn)] {
+        if sgn * m.net >= p.net && m.er >= p.er && m.pb <= p.pb && (hold >= p.hold || sgn * m.net >= p.net + 1.0) {
+            return d;
+        }
+    }
+    if m.bbr >= 1.6 && m.er < p.er {
+        return "vol";
+    }
+    if m.er < 0.3 && m.bbr < 1.2 && m.inside {
+        return "range";
+    }
+    if m.bbr < 0.7 {
+        return "quiet";
+    }
+    "mixed"
+}
+
+struct Row {
+    raw: &'static str,
+    state: &'static str,
+    m: Option<M>,
+}
+
+fn run_states(cs: &[C], tf: &str, k: f64, bx: Option<(f64, f64)>, so: Option<f64>, p: Sens, start: usize) -> Vec<Row> {
+    let mut out = vec![];
+    let (mut state, mut cand, mut cnt): (&'static str, Option<&'static str>, i64) = ("mixed", None, 0);
+    for i in start..cs.len() {
+        let m = metrics(cs, i, tf, k, bx, so);
+        let raw = classify(m.as_ref(), p);
+        if raw == state {
+            cand = None;
+            cnt = 0;
+        } else if Some(raw) == cand {
+            cnt += 1;
+        } else {
+            cand = Some(raw);
+            cnt = 1;
+        }
+        if let Some(cd) = cand {
+            if cnt >= p.confirm {
+                state = cd;
+                cand = None;
+                cnt = 0;
+            }
+        }
+        out.push(Row { raw, state, m });
+    }
+    out
+}
+
+fn state_name(st: &str) -> (&'static str, &'static str) {
+    match st {
+        "up" => ("↗", "상승 추세"), "down" => ("↘", "하락 추세"), "vol" => ("⚡", "변동성 확대"),
+        "range" => ("↔", "횡보"), "quiet" => ("💤", "응축"), _ => ("·", "혼조"),
+    }
+}
+
+fn describe(st: &str, m: Option<&M>) -> (String, String) {
+    let (icon, mut name) = (state_name(st).0, state_name(st).1.to_string());
+    if (st == "up" || st == "down") && m.is_some() {
+        let stage = if m.unwrap().from_open.abs() < ONEWAY_K { "초입" } else { "진행 중" };
+        name = format!("{name} {stage}");
+    }
+    let Some(m) = m else { return (format!("{icon} {name}"), "봉이 아직 모자라요".into()) };
+    let mut why = vec![format!("효율 {:.2}", m.er), format!("순이동 {:+.1}K", m.net), format!("되돌림 {:.1}K", m.pb), format!("BB 폭 ×{:.1}", m.bbr),
+                       format!("장 시작가 대비 {:+.1}K", m.from_open)];
+    if m.hold_up != 0 {
+        why.push(format!("시가박스 위 {}봉", m.hold_up));
+    } else if m.hold_dn != 0 {
+        why.push(format!("시가박스 아래 {}봉", m.hold_dn));
+    }
+    (format!("{icon} {name}"), why.join(" · "))
+}
+
+struct TfRes {
+    state: Option<&'static str>,
+    name: String,
+    why: String,
+    m: Option<M>,
+    elapsed: Option<i64>,
+}
+
+struct GRes {
+    opened: String,
+    session: &'static str,
+    tfs: Vec<(String, TfRes)>,
+}
+
+fn kst_iso(t: i64) -> String {
+    let x = t + 9 * 3600;
+    let (y, m, d) = crate::lock::civil_from_days(x.div_euclid(86400));
+    let r = x.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+09:00", r / 3600, r % 3600 / 60, r % 60)
+}
+
+async fn measure(http: &reqwest::Client, aid: i64, group: &str, p: Sens, now: f64) -> Option<GRes> {
+    let sid = sess::current_session(now)?;
+    let opened = sess::session_open(sid, now)?;
+    let ks = crate::ow::ktrs(http, aid, group, sid, opened, now).await;
+    let mut out = GRes { opened: kst_iso(opened), session: sess::session_name(sid), tfs: vec![] };
+    for tf in TFS {
+        let Some(k) = ks.iter().find(|x| x.0 == tf).map(|x| x.1).filter(|x| *x != 0.0) else {
+            out.tfs.push((tf.into(), TfRes { state: None, name: "장 시작 봉 대기".into(), why: "이 장의 KTR 이 아직 안 정해졌어요".into(), m: None, elapsed: None }));
+            continue;
+        };
+        let sec = sess::tf_min(tf) * 60;
+        let raw = match sess::candles(http, aid, group, tf, (opened - sec * 130) as f64, now).await {
+            Ok(v) => v,
+            Err(e) => {
+                out.tfs.push((tf.into(), TfRes { state: None, name: "봉 못 받음".into(), why: format!("MT5 봉을 받지 못했습니다: {e}"), m: None, elapsed: None }));
+                continue;
+            }
+        };
+        let cs: Vec<C> = raw.iter().filter(|x| x.c.is_some() && ((x.t + sec) as f64) <= now).map(|x| C { t: x.t, h: x.h, l: x.l, c: x.c.unwrap(), o: x.o }).collect();
+        let i0 = (0..cs.len()).rev().find(|&i| cs[i].t <= opened && opened < cs[i].t + sec).or_else(|| cs.iter().position(|x| x.t >= opened));
+        let Some(i0) = i0 else {
+            out.tfs.push((tf.into(), TfRes { state: None, name: "봉 대기".into(), why: "장 시작 봉이 아직 없어요".into(), m: None, elapsed: None }));
+            continue;
+        };
+        let used: Vec<&C> = if sid == "asia" && i0 > 0 { cs[i0 - 1..=i0].iter().collect() } else { vec![&cs[i0]] };
+        let bx = (used.iter().map(|x| x.l).fold(f64::INFINITY, f64::min), used.iter().map(|x| x.h).fold(f64::NEG_INFINITY, f64::max));
+        let so = if i0 > 0 { Some(cs[i0 - 1].c) } else { Some(cs[i0].o.filter(|x| *x != 0.0).unwrap_or(cs[i0].c)) };
+        let tr = run_states(&cs, tf, k, Some(bx), so, p, i0);
+        let last = tr.last();
+        let st = last.map(|r| r.state).unwrap_or("mixed");
+        let (name, why) = describe(st, last.and_then(|r| r.m.as_ref()));
+        let _ = last.map(|r| r.raw);
+        out.tfs.push((tf.into(), TfRes { state: Some(st), name, why, m: last.and_then(|r| r.m), elapsed: Some(cs.len() as i64 - 1 - i0 as i64) }));
+    }
+    Some(out)
+}
+
+fn load_json(p: &Path) -> Value {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null)
+}
+
+fn r100(x: f64) -> i64 {
+    crate::fx::py_round(x * 100.0)
+}
+
+fn pyv(v: &Value) -> String {
+    match v {
+        Value::Number(n) if n.is_f64() => crate::backup::py_float(n.as_f64().unwrap()),
+        _ => crate::settings::py_str(v),
+    }
+}
+
+/// stat_line - 그 성격이 과거에 어땠는지
+fn stat_line(st: &Value, g: &str, tf: &str, sens: &str, state: Option<&str>) -> Option<String> {
+    let Some(state) = state else { return Some(String::new()) };
+    let a = &st["sig"][format!("{g}|{tf}|{sens}|{state}")];
+    if !crate::pyfmt::truthy(Some(a)) || !crate::pyfmt::truthy(a.get("n")) {
+        return Some(String::new());
+    }
+    let n = pyv(&a["n"]);
+    let rng = match a.get("rng_med") { Some(v) if !v.is_null() => format!(" · 남은 장 폭 {}K", pyv(v)), _ => String::new() };
+    let ok = a["ok"].as_f64();
+    let bad = a["bad"].as_f64();
+    if state == "up" || state == "down" {
+        let (ok, bad) = (ok?, bad?);
+        let k = ok + bad;
+        return Some(format!("과거 {n}번: 그 방향 1K 먼저 {}% · 반대 1K 먼저 {}%{rng}", if k != 0.0 { r100(ok / k) } else { 0 }, if k != 0.0 { r100(bad / k) } else { 0 }));
+    }
+    if state == "range" {
+        let (ok, bad) = (ok?, bad?);
+        let k = ok + bad;
+        return Some(format!("과거 {n}번: 다음 {}봉 ±1.5K 안 {}%{rng}", look(tf), if k != 0.0 { r100(ok / k) } else { 0 }));
+    }
+    Some(match a.get("rng_med") { Some(v) if !v.is_null() => format!("과거 {n}번: 남은 장 폭 {}K", pyv(v)), _ => String::new() })
+}
+
+fn brief_keys(m: &M) -> [&'static str; 3] {
+    let er = if m.er >= 0.5 { "er:hi" } else if m.er >= 0.3 { "er:mid" } else { "er:lo" };
+    let fo = m.from_open.abs();
+    let fo = if fo >= 3.0 { "fo:3+" } else if fo >= 2.0 { "fo:2" } else if fo >= 1.0 { "fo:1" } else { "fo:0" };
+    let bb = if m.bbr < 0.8 { "bb:sq" } else if m.bbr >= 1.8 { "bb:wide" } else { "bb:mid" };
+    [er, fo, bb]
+}
+
+fn brief_kr(k: &str) -> &'static str {
+    match k {
+        "er:hi" => "한쪽으로 깔끔하게 (효율 0.5 이상)", "er:mid" => "조금 한쪽 (효율 0.3~0.5)", "er:lo" => "지그재그 (효율 0.3 미만)",
+        "fo:3+" => "장 시작가에서 3K 넘게", "fo:2" => "장 시작가에서 2~3K", "fo:1" => "장 시작가에서 1~2K", "fo:0" => "장 시작가 근처 (1K 안)",
+        "bb:sq" => "BB 폭 응축", "bb:mid" => "BB 폭 보통", _ => "BB 폭 이미 확대",
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
+}
+
+fn glabel(st: &Value, g: &str) -> String {
+    crate::views::glabel_pub(st, g).map(|v| crate::settings::py_str(&v)).unwrap_or_else(|| g.to_string())
+}
+
+fn brief_text(stg: &Value, g: &str, r: &GRes, stats: &Value) -> Option<String> {
+    let m = r.tfs.iter().find(|x| x.0 == "5m").and_then(|x| x.1.m);
+    let mut l = vec![format!("🧭 <b>{} {} 1시간 뒤 장 성격</b>", esc(&glabel(stg, g)), r.session)];
+    for tf in TFS {
+        let name = r.tfs.iter().find(|x| x.0 == tf).map(|x| x.1.name.clone()).unwrap_or_else(|| "-".into());
+        l.push(format!("· {}: <b>{}</b>", tf_kr(tf), esc(&name)));
+    }
+    if let Some(m) = m {
+        l.push(String::new());
+        l.push("<b>과거 이런 1시간 뒤엔</b> (남은 장 폭 중간값 · 4K 이상 간 비율 · 지금 방향으로 장 끝까지 평균)".into());
+        for key in brief_keys(&m) {
+            let b = &stats["brief"][format!("{g}|{key}")];
+            if crate::pyfmt::truthy(Some(b)) && b["n"].as_f64()? >= 8.0 {
+                l.push(format!("· {}: {}K · {}% · {:+.2}K (n={})", brief_kr(key), pyv(&b["rng_med"]), pyv(&b["big"]), b["cont"].as_f64()?, pyv(&b["n"])));
+            }
+        }
+    }
+    l.push("\n<i>방향 예측이 아니라 장의 모습이에요 - /장성격</i>".into());
+    Some(l.join("\n"))
+}
+
+fn manual_name(s: &str) -> String {
+    match s {
+        "up" => "↗ 상승 추세", "down" => "↘ 하락 추세", "range" => "↔ 횡보", "vol" => "⚡ 변동성 확대", "quiet" => "💤 응축", "none" => "판단 지우기",
+        o => return o.to_string(),
+    }.to_string()
+}
+
+async fn send(nc: &crate::notify::Ctx<'_>, st: &Value, token: &str, main: &str, text: &str) {
+    let Some(lv) = crate::notify::level_of(st, Some("regime")) else { return };
+    let text = match lv.as_str() {
+        "urgent" => {
+            let (first, rest) = match text.split_once('\n') { Some((a, b)) => (a, Some(b)), None => (text, None) };
+            format!("<b>🔴🔴🔴 긴급 🔴🔴🔴</b>\n{first}\n━━━━━━━━━━━━━━{}", rest.map(|r| format!("\n{r}")).unwrap_or_default())
+        }
+        "high" => format!("🟠 <b>중요</b> · {text}"),
+        "off" => return,
+        _ => text.to_string(),
+    };
+    if token.is_empty() || main.is_empty() {
+        return;
+    }
+    let Some(cid) = crate::notify::rooms_to(st, "regime", main) else { return };
+    let mut body = json!({"chat_id": cid, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
+    if lv == "quiet" {
+        body["disable_notification"] = json!(true);
+    }
+    crate::notify::call(nc, token, "sendMessage", &body).await;
+}
+
+fn first_lock_account(data: &Path) -> Option<i64> {
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    c.query_row("SELECT id FROM accounts WHERE lock_enabled = 1 ORDER BY id LIMIT 1", [], |r| r.get::<_, i64>(0)).ok()
+}
+
+pub fn reset() {
+    *LAST.lock().unwrap() = None;
+    *BRIEF_DONE.lock().unwrap() = None;
+}
+
+pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
+    let nc = crate::notify::Ctx { data, http, py };
+    let Some((st, token, main)) = crate::notify::tg(&nc) else { return };
+    let Some(c) = cfg(&st) else { return };
+    if !c.enabled || c.mode == "board" {
+        return;
+    }
+    let p = sens_of(&c.sens, c.custom);
+    let groups = if c.groups.is_empty() { vec!["nasdaq".to_string(), "gold".to_string()] } else { c.groups.clone() };
+    let Some(aid) = first_lock_account(data) else { return };
+    let stats = match load_json(&data.join("regime_stats.json")) { v @ Value::Object(_) => v, _ => json!({}) };
+    let man = match load_json(&data.join("regime_manual.json")) { Value::Object(m) => m.get("current").cloned().unwrap_or(json!({})), _ => json!({}) };
+    for g in &groups {
+        let Ok(Some(r)) = tokio::time::timeout(std::time::Duration::from_secs(25), measure(http, aid, g, p, now)).await else { continue };
+        if c.mode == "signal" || c.mode == "both" {
+            for tf in &c.tfs {
+                let Some(x) = r.tfs.iter().find(|y| &y.0 == tf).map(|y| &y.1) else { continue };
+                let Some(s_) = x.state.filter(|s| *s != "mixed") else { continue };
+                let key = (g.clone(), tf.clone());
+                let old = LAST.lock().unwrap().get_or_insert_with(HashMap::new).get(&key).cloned();
+                let Some(old) = old else {
+                    LAST.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (s_.to_string(), wall));
+                    continue;
+                };
+                if old.0 == s_ || wall - old.1 < SIG_GAP {
+                    if old.0 != s_ {
+                        LAST.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (s_.to_string(), old.1));
+                    }
+                    continue;
+                }
+                LAST.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (s_.to_string(), wall));
+                let Some(stat) = stat_line(&stats, g, tf, &c.sens, Some(s_)) else { continue };
+                let m = &man[g.as_str()];
+                let man_line = if crate::pyfmt::truthy(Some(m)) {
+                    format!("\n✍️ 내 판단: {}", esc(&manual_name(&crate::settings::py_str(&m["state"]))))
+                } else { String::new() };
+                let text = format!("🧭 <b>{} {}: {}</b>\n{}{}{}\n<i>민감도 {} · 방향 예측이 아니라 지금까지의 모습이에요</i>",
+                    esc(&glabel(&st, g)), tf_kr(tf), esc(&x.name), esc(&x.why),
+                    if stat.is_empty() { String::new() } else { format!("\n📊 {}", esc(&stat)) }, man_line, sens_kr(&c.sens));
+                send(&nc, &st, &token, &main, &text).await;
+            }
+        }
+        if c.mode == "brief" || c.mode == "both" {
+            let el = r.tfs.iter().find(|y| y.0 == "5m").and_then(|y| y.1.elapsed).unwrap_or(0);
+            let key = (g.clone(), r.opened.clone());
+            let done = BRIEF_DONE.lock().unwrap().get_or_insert_with(HashSet::new).contains(&key);
+            if !done && el >= 12 {
+                BRIEF_DONE.lock().unwrap().get_or_insert_with(HashSet::new).insert(key);
+                if el <= 18 {
+                    if let Some(t) = brief_text(&st, g, &r, &stats) {
+                        send(&nc, &st, &token, &main, &t).await;
+                    }
+                }
+            }
+        }
+    }
+    let old = kst_iso(now as i64 - 2 * 86400);
+    BRIEF_DONE.lock().unwrap().get_or_insert_with(HashSet::new).retain(|k| k.1.as_str() >= old.as_str());
+}
+
+pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
+    if data.join("rust_regime.off").exists() {
+        return;
+    }
+    RUNNING.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_secs(std::env::var("TRADEROS_RG_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(60))).await;
+    loop {
+        let n = now_s();
+        check_once(&data, &http, &py, n, n).await;
+        tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
+    }
+}

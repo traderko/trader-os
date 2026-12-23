@@ -181,7 +181,12 @@ fn now_s() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-async fn ktrs(http: &reqwest::Client, aid: i64, group: &str, sid: &str, opened: i64, now: f64) -> Vec<(String, f64)> {
+/// 시험용 - 기억한 KTR 지우기
+pub fn reset_ktr_cache() {
+    *KTR_CACHE.lock().unwrap() = None;
+}
+
+pub(crate) async fn ktrs(http: &reqwest::Client, aid: i64, group: &str, sid: &str, opened: i64, now: f64) -> Vec<(String, f64)> {
     let mut out = vec![];
     for tf in TFS {
         let key = (group.to_string(), sid.to_string(), opened, tf.to_string());

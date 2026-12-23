@@ -57,6 +57,7 @@ mod weather;
 mod ktrbrief;
 mod dbl;
 mod fc;
+mod rg;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -514,6 +515,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if fc::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("forecast");
+    }
+    if rg::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("regime");
     }
     if dbl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
         j.push("double_pattern");
@@ -1664,6 +1668,17 @@ fn app(state: Shared) -> Router {
             fc::check_once(&s.data, &s.http, &py_base()).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/debug/regime", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            if v["reset"].as_bool().unwrap_or(false) {
+                rg::reset();
+                ow::reset_ktr_cache();
+            }
+            rg::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0), v["wall"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/debug/chart", axum::routing::post(|Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1740,6 +1755,8 @@ async fn main() {
         tokio::spawn(dbl::run(data.clone(), http.clone(), py.clone()));
         // 🔮 오늘 장 예측 계산 · 채점 · 아침 메시지 (src/fc.rs) - data/rust_forecast.off 가 있으면 안 함
         tokio::spawn(fc::run(data.clone(), http.clone(), py.clone()));
+        // 🧭 장 성격 신호 · 브리핑 (src/rg.rs) - data/rust_regime.off 가 있으면 안 함
+        tokio::spawn(rg::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));
