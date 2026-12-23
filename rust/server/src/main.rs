@@ -29,6 +29,7 @@ mod writes;
 mod retrace;
 mod fx;
 mod backup;
+mod live;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -69,7 +70,8 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "jobs": jobs(),
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
-        "routes": ROUTES,
+        "routes": ROUTES.iter().chain(WATCH.iter()).collect::<Vec<_>>(),
+        "watch": WATCH,
         "shadow": SHADOW,
     }))
 }
@@ -619,7 +621,11 @@ async fn trade_group(State(s): State<Shared>, Path(gid): Path<String>) -> Respon
 
 /// 🌒 그림자 - Python 이 답하고, 같은 요청을 Rust 도 받아 두 답이 같은지만 맞춰 봄 (main.py _RustFirst · 다르면 logs/rust_shadow_routes.log)
 ///   며칠 동안 다름 0 이면 ROUTES 로 옮김
-const SHADOW: [&str; 11] = [
+const SHADOW: [&str; 0] = [];
+
+/// 그림자에서 0 차이로 넘어온 주소 (v0.18.248) - Rust 가 먼저 답하고, Python 이 30초에 한 번 뒤에서 같은 답을 내 맞춰 봄
+///   다르면(다시 물어도 다르면) 그 주소만 Python 으로 돌아감 + 텔레그램 알림 (services/rust_server.py watch_check)
+const WATCH: [&str; 11] = [
     "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
     "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
     "GET /accounts/balance", "GET /accounts/balances",
@@ -1048,7 +1054,24 @@ fn app(state: Shared) -> Router {
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
         .route("/rs/fx", get(|| async { Json(fx::info()) }))
+        .route("/rs/live/build", get(|State(s): State<Shared>| async move {
+            match live::build(&s.data, &s.http, &py_base()).await {
+                Ok(v) => Json(v).into_response(),
+                Err(e) => (axum::http::StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
+            }
+        }))
+        .route("/rs/live/render", axum::routing::post(|body: axum::body::Bytes| async move {
+            match serde_json::from_slice::<Value>(&body) {
+                Ok(v) => { let (t, kb) = live::render(&v); Json(json!({"text": t, "markup": kb})).into_response() }
+                Err(e) => (axum::http::StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+            }
+        }))
         .with_state(state)
+}
+
+/// Python 서버 주소 (--py · 없으면 기본 8000)
+fn py_base() -> String {
+    arg("--py").unwrap_or_else(|| "http://127.0.0.1:8000".into())
 }
 
 fn arg(name: &str) -> Option<String> {

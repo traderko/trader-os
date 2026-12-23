@@ -65,7 +65,7 @@ pub async fn run(http: reqwest::Client) {
 }
 
 /// Python round (반올림 - 딱 반이면 짝수로)
-fn py_round(x: f64) -> i64 {
+pub(crate) fn py_round(x: f64) -> i64 {
     let r = x.round();
     if (x - x.trunc()).abs() == 0.5 {
         (2.0 * (x / 2.0).round()) as i64

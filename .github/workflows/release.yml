@@ -12,23 +12,31 @@ permissions:
   contents: write
 
 jobs:
-  # 🦀 서버용 Rust (Windows) - 실패해도 릴리스는 그대로 (서버는 Python 으로)
+  # 🦀 서버용 Rust (Windows) - 빌드가 실패하면 릴리스를 안 만듦 (Rust 없이 반쪽 배포가 되지 않게)
   #   rust/native → native/traderos_rs.pyd (Python 에서 import 하는 계산 모듈)
   #   rust/server → native/traderos_server.exe (Python 서버 옆에서 도는 Rust 웹 서버, services/rust_server.py)
+  #   빌드 캐시 (rust-cache): 라이브러리 빌드 결과를 남겨 두어 다음부터는 바뀐 코드만 빌드
   native:
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust/native -> target
+            rust/server -> target
       - name: Build traderos_rs
         shell: bash
         run: |
+          set -e
           mkdir -p out
-          cargo build --release --manifest-path rust/native/Cargo.toml && cp rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd || echo "traderos_rs 빌드 실패"
-          cargo build --release --manifest-path rust/server/Cargo.toml && cp rust/server/target/release/traderos_server.exe out/traderos_server.exe || echo "traderos_server 빌드 실패"
+          cargo build --release --manifest-path rust/native/Cargo.toml
+          cp rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd
+          cargo build --release --manifest-path rust/server/Cargo.toml
+          cp rust/server/target/release/traderos_server.exe out/traderos_server.exe
           ls -l out
       - uses: actions/upload-artifact@v4
         with:
@@ -37,7 +45,6 @@ jobs:
 
   release:
     needs: native
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,10 +67,13 @@ jobs:
           cat notes.md
 
       # 🦀 Rust → 웹어셈블리: 웹 💹 복리 계산기 계산 (rust/compound → web_ui/compound.wasm)
-      # 실패해도 릴리스는 그대로 (웹은 wasm 이 없으면 JS 로 계산)
+      # 실패하면 릴리스를 안 만듦
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/compound -> target
       - name: Build Rust wasm
-        continue-on-error: true
         run: |
+          set -e
           rustup target add wasm32-unknown-unknown
           cargo build --release --target wasm32-unknown-unknown --manifest-path rust/compound/Cargo.toml
           mkdir -p stage/TraderOS/web_ui
@@ -72,10 +82,15 @@ jobs:
 
       - name: Get Rust server module
         uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
           name: native
           path: stage/TraderOS/native
+
+      - name: Check Rust files
+        run: |
+          for f in native/traderos_rs.pyd native/traderos_server.exe web_ui/compound.wasm; do
+            test -s "stage/TraderOS/$f" || { echo "❌ $f 가 없어요 - 릴리스를 만들지 않아요"; exit 1; }
+          done
 
       - name: Make zip
         run: |

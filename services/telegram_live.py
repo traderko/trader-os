@@ -56,6 +56,7 @@ _REASON = {"restricted_window": "정기 재확인", "consec_loss": "연속 손�
 _MANUAL_KR = {"loss_limit": "일일 손실 한도 잠금", "margin": "증거금 잠금", "whipsaw": "양방향 손절 잠금"}
 
 recent_chats: list[dict] = []      # 관리 화면 [chat id 찾기] 용
+_bg_tasks: set = set()
 # 대화방별로 마지막에 올라온 메시지 번호 - "맨 아래 유지" 방식에서 현황이 위로 밀렸는지 판단
 latest_message: dict[str, int] = {}
 
@@ -428,9 +429,13 @@ class TelegramLive:
                     locks[a.id] = None
 
         show = live_show()
+        recs: dict[int, dict] = {}            # 🦀 Rust 그림자용 재료 (services/rust_server.py live_check)
+        order: list[int] = []
 
         async def one(a: Account) -> list[str]:
             from services.account import acc_name
+            rec = recs[a.id] = {"id": a.id, "number": a.account_number, "name": acc_name(a), "lock": locks.get(a.id),
+                                "ea": None, "info": None, "positions": [], "withdraw": None}
             lines = [f"<b>{html.escape(acc_name(a))}</b>  {_lock_line(locks.get(a.id))}"]
             try:                               # EA 가 예전 버전이면 한 줄 (서버를 다시 켜면 새로 컴파일·설치)
                 if not show["ea"]:
@@ -439,9 +444,11 @@ class TelegramLive:
                 vi = ea_status.version_info(a.id)
                 if vi.get("dup"):
                     lines.append(f"⚠️ EA 가 두 개 돌고 있음 (새 v{html.escape(vi['latest'])} + 예전 것) · 다른 차트나 다른 PC 의 MT5 에서 예전 EA 를 빼세요")
+                    rec["ea"] = lines[-1]
                 elif vi["outdated"]:
                     lines.append(f"⚠️ EA {'v' + html.escape(vi['version']) if vi['version'] else '예전 버전'} → 최신 v{html.escape(vi['latest'])}"
                                  " · <b>MT5를 재시작하세요</b> (아래 🔁 MT5 버튼)")
+                    rec["ea"] = lines[-1]
             except Exception:
                 pass
             try:
@@ -452,6 +459,7 @@ class TelegramLive:
             except Exception:
                 lines.append("MT5 연결 안 됨 (워커가 꺼져 있거나 시작 중)")
                 return lines
+            rec["info"], rec["positions"] = info, positions
             eq, margin = info.get("equity") or 0, info.get("margin") or 0
             util = (margin / eq * 100) if eq > 0 else 0
             bal = info.get("balance") or 0
@@ -467,6 +475,7 @@ class TelegramLive:
             if show["margin"]:
                 lines.append(_margin_line(util, info))
             wd = await self._withdraw_line(a) if show["withdraw"] else ""
+            rec["withdraw"] = wd or None
             if wd:
                 lines.append(wd)
             try:                               # 강제청산까지 몇 포인트 (차트에서 바로 보게)
@@ -496,6 +505,7 @@ class TelegramLive:
                 # SL/TP 가 포지션마다 다르거나 빠진 게 있으면 [📋 맞추기] (가장 많이 걸린 SL/TP 로 전부)
                 _, _, nsl, ntp = ref_levels(ps, 10 ** 18) if len(ps) > 1 else (0, 0, [], [])
                 groups.append((a.id, a.account_number, sym, typ, ps[0]["ticket"], len(ps), bool(nsl or ntp)))
+            order.append(a.id)
             return lines
 
         self.locked = [(a.id, a.account_number) for a in accounts
@@ -506,6 +516,7 @@ class TelegramLive:
         self.pos_groups = groups if show["buttons"] else []
         SEP = "\n━━━━━━━━━━━━━━\n"
         body = SEP.join("\n".join(b) for b in blocks) or "잠금을 켠 계좌가 없습니다."
+        ow, bob = [], []
         try:                                   # 원웨이 진행 중이면 맨 위에 (알림이 다른 알림에 묻혀도 여기서 보이게)
             from services import oneway
             ow = oneway.live_lines(allpos) if show["oneway"] else []
@@ -520,7 +531,19 @@ class TelegramLive:
                 body = "<b>돌파캔들(BOB)</b>\n" + "\n".join(bob) + "\n" + SEP + body
         except Exception:
             pass
-        return f"<b>TraderOS 실시간</b> · {datetime.now().strftime('%H:%M:%S')}\n\n{body}"
+        now = datetime.now().strftime('%H:%M:%S')
+        try:
+            from services import fx
+            from services.settings_service import get_settings
+            st = get_settings()
+            self._live_inp = {"now": now, "show": show, "accounts": [recs[a.id] for a in accounts if a.id in recs],
+                              "oneway": ow or [], "bob": bob or [], "group_order": order,
+                              "fx": {"rate": fx.rate(), "krw": fx.on(), "krw_balance": fx.bal_on(),
+                                     "krw_sltp": bool((st.get("display") or {}).get("krw_sltp", True))},
+                              "settings": {"symbols": st.get("symbols"), "telegram": {"live_grid_button": telegram_cfg().get("live_grid_button", False)}}}
+        except Exception:
+            self._live_inp = None
+        return f"<b>TraderOS 실시간</b> · {now}\n\n{body}"
 
     # ── 고정 메시지 갱신 ──
     async def update(self, client: httpx.AsyncClient, token: str, chat_id: str, force: bool = False,
@@ -535,7 +558,20 @@ class TelegramLive:
             await self._call(client, token, "deleteMessage", chat_id=old_cid, message_id=old_mid)
             self.state.update(chat_id=str(chat_id), message_id=None, pinned=False)
             self._save()
-        text = await self.build_text()
+        text = rs_markup = None
+        try:                                   # 🦀 그림자에서 충분히 같았으면 Rust 가 재료를 모아 글 · 버튼을 만듦 (10분에 한 번은 Python 이 직접)
+            from services import rust_server
+            if rust_server.live_ready() and time.time() - getattr(self, "_py_built_at", 0) < 600:
+                r = await rust_server.live_build()
+                if r:
+                    text, rs_markup = r["text"], r["markup"]
+                    self.locked = [(int(x[0]), x[1]) for x in r.get("locked") or []]
+        except Exception:
+            text = rs_markup = None
+        if text is None:
+            text = await self.build_text()
+            self._py_built_at = time.time()
+            self._shadow_live(text)
         core = text.split("\n", 1)[1] if "\n" in text else text      # 시각 줄을 뺀 내용
         mid = self.state.get("message_id") if self.state.get("chat_id") == chat_id else None
         # 방식을 바꿨으면 내용이 그대로여도 고정 상태부터 맞춤
@@ -549,7 +585,7 @@ class TelegramLive:
         pushed_up = position == "bottom" and mid and latest_message.get(chat_id, 0) > mid
         if not force and not pushed_up and core == self.last_text and time.time() - self.last_edit < FORCE_EDIT_SEC:
             return
-        markup = self._markup()
+        markup = rs_markup or self._markup()
 
         if pushed_up:
             # 밀려난 예전 현황은 지움 (48시간 지난 메시지는 못 지우는데, 그럴 땐 그냥 둠)
@@ -579,6 +615,22 @@ class TelegramLive:
         if position == "top":
             await self._pin(client, token, chat_id, mid)
         # bottom 은 고정하지 않음 - 고정하면 '고정했습니다' 안내 줄이 현황 아래에 생겨 맨 아래가 아니게 됨
+
+    def _shadow_live(self, text: str) -> None:
+        """🦀 1분에 한 번 - 같은 재료로 Rust 가 만든 글 · 버튼이 Python 것과 같은지 (services/rust_server.py live_check)"""
+        inp = getattr(self, "_live_inp", None)
+        if not inp or time.time() - getattr(self, "_live_shadow_at", 0) < 60:
+            return
+        self._live_shadow_at = time.time()
+        try:
+            from services import rust_server
+            if not rust_server.available():
+                return
+            t = asyncio.create_task(rust_server.live_check(inp, text, self._markup()))
+            _bg_tasks.add(t)
+            t.add_done_callback(_bg_tasks.discard)
+        except Exception:
+            pass
 
     def _markup(self) -> dict:
         rows = [[{"text": f"🔓 {num} 잠금 풀기", "callback_data": f"unlock:{aid}"}] for aid, num in self.locked]

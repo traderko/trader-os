@@ -556,6 +556,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(root_path="/trading-api", lifespan=lifespan)
 
 
+_watch_tasks: set = set()
+
+
 class _RustFirst:
     """🦀 Rust 먼저 · Python 보조 - Rust 서버가 '내가 받는다'고 한 주소(/rs/health 의 routes)는 Rust 에게 먼저 넘김
     Rust 가 성공(2xx)하면 그 답을 그대로, 실패(꺼짐 · 시간 초과 · 오류 · 4xx 포함 모든 그 밖)하면 Python 이 원래대로 답함
@@ -620,7 +623,18 @@ class _RustFirst:
             await send({"type": "http.response.start", "status": r.status_code,
                         "headers": [(b"content-type", r.headers.get("content-type", "application/json").encode()),
                                     (b"content-length", str(len(r.content)).encode()), (b"x-served-by", b"rust")]})
-            return await send({"type": "http.response.body", "body": r.content})
+            await send({"type": "http.response.body", "body": r.content})
+            # 👀 그림자에서 넘어온 주소 - 답은 이미 보냈고, 뒤에서 Python 답과 맞춰 봄 (30초에 한 번)
+            if scope["method"] == "GET" and r.status_code == 200:
+                try:
+                    w = await rust_server.watch_for("GET", path)
+                    if w and rust_server.watch_due(w):
+                        t = asyncio.create_task(rust_server.watch_check(self.app, scope, w, path, qs, r.content))
+                        _watch_tasks.add(t)
+                        t.add_done_callback(_watch_tasks.discard)
+                except Exception:
+                    pass
+            return
         rust_server.FIRST["python"] += 1
         sent = False
 

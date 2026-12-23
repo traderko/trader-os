@@ -7,6 +7,7 @@
 #   - 출력: logs/rust_server.log
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -83,7 +84,7 @@ async def watch() -> None:
             print(f"[rust] 확인 실패: {e}")
 
 
-_jobs: dict = {"at": 0.0, "jobs": [], "routes": [], "shadow": []}
+_jobs: dict = {"at": 0.0, "jobs": [], "routes": [], "shadow": [], "watch": []}
 
 
 async def _refresh() -> None:
@@ -99,8 +100,9 @@ async def _refresh() -> None:
         pat = lambda xs: [(x.split(" ", 1)[0], x.split(" ", 1)[1].strip("/").split("/")) for x in (xs or []) if isinstance(x, str) and " /" in x]
         _jobs["routes"] = pat(j.get("routes"))
         _jobs["shadow"] = pat(j.get("shadow"))
+        _jobs["watch"] = pat(j.get("watch"))
     except Exception:
-        _jobs["jobs"], _jobs["routes"], _jobs["shadow"] = [], [], []
+        _jobs["jobs"], _jobs["routes"], _jobs["shadow"], _jobs["watch"] = [], [], [], []
 
 
 def _match(pat: list[str], segs: list[str]) -> bool:
@@ -108,12 +110,90 @@ def _match(pat: list[str], segs: list[str]) -> bool:
 
 
 async def route_for(method: str, path: str) -> bool:
-    """이 요청을 Rust 가 먼저 받나 (Rust /rs/health 의 routes) - Rust 가 꺼져 있으면 False"""
+    """이 요청을 Rust 가 먼저 받나 (Rust /rs/health 의 routes) - Rust 가 꺼져 있으면 False
+    지켜보다 Python 과 달랐던 주소(LATCHED)는 서버를 다시 켤 때까지 Python 이"""
     if not available():
         return False
     await _refresh()
     segs = path.strip("/").split("/")
-    return any(m == method and _match(p, segs) for m, p in _jobs["routes"])
+    return any(m == method and _match(p, segs) and f"{m} /" + "/".join(p) not in LATCHED for m, p in _jobs["routes"])
+
+
+async def watch_for(method: str, path: str) -> str | None:
+    """👀 그림자에서 넘어와 지켜보는 주소면 그 모양 - Rust 가 답한 뒤 Python 도 뒤에서 답을 내 맞춰 봄"""
+    if not available():
+        return None
+    await _refresh()
+    segs = path.strip("/").split("/")
+    for m, p in _jobs["watch"]:
+        if m == method and _match(p, segs):
+            return f"{m} /" + "/".join(p)
+    return None
+
+
+# 👀 지켜보기 - 주소마다 30초에 한 번 · {same, diff, changed(다시 물으니 같음), skip}
+WATCH: dict[str, dict] = {}
+LATCHED: set[str] = set()
+_watch_last: dict[str, float] = {}
+WATCH_EVERY = 30.0
+
+
+def watch_due(route: str) -> bool:
+    if route in LATCHED:
+        return False
+    t = time.time()
+    if t - _watch_last.get(route, 0) < WATCH_EVERY:
+        return False
+    _watch_last[route] = t
+    return True
+
+
+async def _py_answer(app, scope) -> tuple[int, bytes]:
+    """Python 이 같은 GET 에 낼 답 (보내지 않고 모으기만)"""
+    got = {"status": 0, "body": b""}
+
+    async def rcv():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def snd(m):
+        if m["type"] == "http.response.start":
+            got["status"] = m["status"]
+        elif m["type"] == "http.response.body":
+            got["body"] += m.get("body", b"")
+    await app(dict(scope), rcv, snd)
+    return got["status"], got["body"]
+
+
+async def watch_check(app, scope, route: str, path: str, qs: str, rs_body: bytes) -> None:
+    """Rust 가 이미 답한 뒤 - Python 답을 내 맞춰 봄. 다르면 둘 다 한 번 더 물어 (그 사이 값이 바뀌었을 수도) 그래도 다르면
+    그 주소는 Python 으로 + 텔레그램 알림 + logs/rust_shadow_routes.log"""
+    st = WATCH.setdefault(route, {"same": 0, "diff": 0, "changed": 0, "skip": 0})
+    try:
+        rs = json.loads(rs_body)
+        code, body = await _py_answer(app, scope)
+        if code != 200:
+            st["skip"] += 1
+            return
+        py = json.loads(body)
+        if py == rs:
+            st["same"] += 1
+            return
+        from services.worker_client import shared_client
+        r = await shared_client().get(f"{BASE}/rs{path}" + (f"?{qs}" if qs else ""), timeout=8)
+        code2, body2 = await _py_answer(app, scope)
+        if r.status_code == 200 and code2 == 200 and r.json() == json.loads(body2):
+            st["changed"] += 1
+            return
+        st["diff"] += 1
+        LATCHED.add(route)
+        _shadow_log(route, f"👀 지켜보다 다름 → Python 으로 {path}?{qs}\n  Python={json.dumps(py, ensure_ascii=False)[:1500]}\n"
+                           f"  Rust  ={json.dumps(rs, ensure_ascii=False)[:1500]}", 1)
+        from services import lock_shadow
+        await asyncio.to_thread(lock_shadow._tg, f"🦀 <b>Rust 답이 Python 과 달라요</b>\n주소: {route}\n"
+                                                 f"→ 이 주소는 지금부터 <b>Python 이 답해요</b> (서버를 다시 켤 때까지)\n자세한 건 logs\\rust_shadow_routes.log")
+    except Exception as e:
+        st["skip"] += 1
+        print(f"[rust] 지켜보기 실패 {route}: {type(e).__name__}")
 
 
 async def shadow_for(method: str, path: str) -> str | None:
@@ -190,6 +270,88 @@ def _shadow_log(route: str, msg: str, n: int) -> None:
         pass
 
 
+# 📊 실시간 현황 그림자 - Python 이 1분에 한 번 자기 재료를 Rust 에게 주고 글 · 버튼을 맞춰 봄
+LIVE = {"same": 0, "diff": 0, "fail": 0}
+
+
+async def live_check(inp: dict, py_text: str, py_markup: dict) -> None:
+    try:
+        from services.worker_client import shared_client
+        body = json.dumps(inp, ensure_ascii=False, default=str)
+        r = await shared_client().post(BASE + "/rs/live/render", content=body.encode(),
+                                       headers={"Content-Type": "application/json"}, timeout=5)
+        if r.status_code != 200:
+            LIVE["fail"] += 1
+            _shadow_log("📊 실시간 현황", f"Rust {r.status_code}: {r.text[:300]}", LIVE["fail"])
+            return
+        j = r.json()
+    except Exception as e:
+        LIVE["fail"] += 1
+        return
+    if j.get("text") == py_text and j.get("markup") == py_markup:
+        LIVE["same"] += 1
+        return
+    LIVE["diff"] += 1
+    import difflib
+    d = "\n".join(difflib.unified_diff(py_text.split("\n"), (j.get("text") or "").split("\n"), "Python", "Rust", lineterm="", n=1))
+    if j.get("markup") != py_markup:
+        d += f"\n  버튼 Python={json.dumps(py_markup, ensure_ascii=False)[:800]}\n  버튼 Rust  ={json.dumps(j.get('markup'), ensure_ascii=False)[:800]}"
+    _shadow_log("📊 실시간 현황", "다름\n" + d[:3000] + "\n  재료=" + body[:4000], LIVE["diff"])
+
+
+# 📊 실시간 현황 - 그림자에서 20번 같고 한 번도 다르지 않으면 Rust 가 재료를 모아 글을 만듦 (Python 은 고정 메시지만 고침)
+#   그래도 10분에 한 번은 Python 이 직접 만들어 맞춰 봄 · Rust 가 실패하면 그때그때 Python 이
+LIVE_BUILD = {"rust": 0, "python": 0}
+LIVE_READY_SAME = 20
+
+
+def live_ready() -> bool:
+    return available() and LIVE["same"] >= LIVE_READY_SAME and LIVE["diff"] == 0
+
+
+async def live_build() -> dict | None:
+    try:
+        from services.worker_client import shared_client
+        r = await shared_client().get(BASE + "/rs/live/build", timeout=15)
+        if r.status_code == 200:
+            j = r.json()
+            if isinstance(j.get("text"), str) and isinstance(j.get("markup"), dict):
+                LIVE_BUILD["rust"] += 1
+                return j
+    except Exception:
+        pass
+    LIVE_BUILD["python"] += 1
+    return None
+
+
+def live_line() -> str | None:
+    n = LIVE["same"] + LIVE["diff"] + LIVE["fail"]
+    if not n:
+        return None
+    line = f"📊 실시간 현황 그림자 (1분마다 · 같은 재료로 Rust 가 만든 글): 같음 {LIVE['same']} · 다름 {LIVE['diff']}"
+    if LIVE["fail"]:
+        line += f" · Rust 실패 {LIVE['fail']}"
+    if LIVE["diff"] or LIVE["fail"]:
+        line += " (logs/rust_shadow_routes.log)"
+    if live_ready() or LIVE_BUILD["rust"]:
+        line += f"\n📊 실시간 현황은 Rust 가 만듦 · {LIVE_BUILD['rust']}번 (Rust 실패로 Python 이 {LIVE_BUILD['python']}번) · 10분마다 Python 도 만들어 맞춰 봄"
+    elif not LIVE["diff"]:
+        line += f" · {LIVE_READY_SAME}번 같으면 Rust 가 만들기 시작"
+    return line
+
+
+def watch_line() -> str | None:
+    if not WATCH:
+        return None
+    tot = {k: sum(v[k] for v in WATCH.values()) for k in ("same", "diff", "changed", "skip")}
+    line = f"👀 넘어온 주소 지켜보기 ({len(_jobs['watch'])}개 · 30초마다): 같음 {tot['same']} · 다름 {tot['diff']}"
+    if tot["changed"]:
+        line += f" · 그 사이 바뀜 {tot['changed']}"
+    if LATCHED:
+        line += "\n   Python 으로 돌아간 곳: " + ", ".join(sorted(LATCHED)[:6]) + " (logs/rust_shadow_routes.log)"
+    return line
+
+
 def shadow_line() -> str | None:
     if not SHADOW:
         return None
@@ -253,6 +415,12 @@ async def status_line() -> str:
     sh = shadow_line()
     if sh:
         line += "\n" + sh
+    wl = watch_line()
+    if wl:
+        line += "\n" + wl
+    ll = live_line()
+    if ll:
+        line += "\n" + ll
     if FIRST["rust"] or FIRST["python"]:
         line += f"\n🦀 Rust 먼저 (웹 주소 {len(_jobs['routes'])}개): Rust 가 {FIRST['rust']}번 답함 · Python 이 {FIRST['python']}번 대신 답함"
     try:

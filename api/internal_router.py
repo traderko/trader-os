@@ -110,3 +110,50 @@ async def save_cfg(body: dict, request: Request):
     m, fn = SAVERS[mod]
     getattr(importlib.import_module(m), fn)(patch)
     return {"ok": True}
+
+
+# 📊 실시간 현황 재료 중 Python 이 들고 있는 것 - Rust 가 워커에게 계좌 정보 · 포지션을 물은 뒤 부름 (rust/server/src/live.rs build)
+#   잠금 상태 · EA 버전 경고 · 출금 가능 줄 · 원웨이 · 돌파캔들(BOB)
+@router.post("/internal/live-extras")
+async def live_extras(body: dict, request: Request):
+    _local(request)
+    from html import escape
+    from db.models.account import Account
+    from db.session import AsyncSessionLocal
+    from services import trade_lock_service as lock_svc
+    from services.telegram_live import live, live_show
+    ids = [int(x) for x in body.get("accounts") or []]
+    show = live_show()
+    out = {"locks": {}, "ea": {}, "withdraw": {}, "oneway": [], "bob": []}
+    async with AsyncSessionLocal() as db:
+        accs = {a.id: a for a in [await db.get(Account, i) for i in ids] if a is not None}
+        for i in ids:
+            try:
+                out["locks"][str(i)] = await lock_svc.get_lock_state(db, i)
+            except Exception:
+                out["locks"][str(i)] = None
+    for i, a in accs.items():
+        if show["ea"]:
+            try:
+                from services import ea_status
+                vi = ea_status.version_info(i)
+                if vi.get("dup"):
+                    out["ea"][str(i)] = (f"⚠️ EA 가 두 개 돌고 있음 (새 v{escape(vi['latest'])} + 예전 것) · 다른 차트나 다른 PC 의 MT5 에서 예전 EA 를 빼세요")
+                elif vi["outdated"]:
+                    out["ea"][str(i)] = (f"⚠️ EA {'v' + escape(vi['version']) if vi['version'] else '예전 버전'} → 최신 v{escape(vi['latest'])}"
+                                         " · <b>MT5를 재시작하세요</b> (아래 🔁 MT5 버튼)")
+            except Exception:
+                pass
+        if show["withdraw"] and str(i) in (body.get("connected") or []):
+            out["withdraw"][str(i)] = (await live._withdraw_line(a)) or None
+    try:
+        from services import oneway
+        out["oneway"] = oneway.live_lines(body.get("positions") or []) if show["oneway"] else []
+    except Exception:
+        pass
+    try:
+        from services import breakout
+        out["bob"] = breakout.live_lines() if show["bob"] else []
+    except Exception:
+        pass
+    return out
