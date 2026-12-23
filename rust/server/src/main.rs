@@ -27,6 +27,8 @@ mod report;
 mod trades;
 mod writes;
 mod retrace;
+mod fx;
+mod backup;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -404,6 +406,12 @@ fn jobs() -> Vec<&'static str> {
     }
     if tg::healthy() {
         j.push("telegram_poll");
+    }
+    if fx::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("fx");
+    }
+    if backup::claimed() {
+        j.push("backup");
     }
     j
 }
@@ -1039,6 +1047,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-groups/{group_id}", get(trade_group))
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
+        .route("/rs/fx", get(|| async { Json(fx::info()) }))
         .with_state(state)
 }
 
@@ -1055,6 +1064,10 @@ async fn main() {
     // 5단계: 스스로 도는 일 - ↩️ 1시간봉 되돌림 알림 (--py 가 있을 때만: 알림은 Python 서버로 넘김)
     if let Some(py) = arg("--py") {
         tokio::spawn(retrace::run(retrace::Job::new(data.clone(), http.clone(), py.clone())));
+        // 💱 원화 환율 (src/fx.rs) - Python 은 이 값을 받아 씀
+        tokio::spawn(fx::run(http.clone()));
+        // 💾 매일 자동 백업 (src/backup.rs) - Rust 가 봇을 받고 있을 때만 맡음
+        tokio::spawn(backup::run_loop(data.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

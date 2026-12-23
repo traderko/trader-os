@@ -15,9 +15,10 @@ pub struct Ctx<'a> {
     pub tg: &'a reqwest::Client,
     pub base: &'a str,
     pub token: &'a str,
+    pub chat: &'a str,
 }
 
-fn py_space(c: char) -> bool {
+pub(crate) fn py_space(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\x1c' | '\x1d' | '\x1e' | '\x1f' | ' ' | '\u{85}' | '\u{a0}' | '\u{1680}'
         | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
 }
@@ -300,6 +301,44 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
             }
         }
         return Some((crate::alerts::countertrend_view(c.data)?, None));
+    }
+    if starts("/백업", "/backup") {
+        if !crate::backup::claimed() {
+            return None;
+        }
+        let w = split(arg);
+        if let Some(on) = match w.first().map(|s| s.as_str()) { Some("켜기") | Some("on") => Some(true), Some("끄기") | Some("off") => Some(false), _ => None } {
+            save(c, json!({"mod": "backup", "patch": {"enabled": on}})).await?;
+            let (en, h, m) = crate::backup::cfg(&settings(c.data)?);
+            return Some((format!("💾 매일 자동 백업 {} · 매일 {h:02}:{m:02}", if en { "켜짐" } else { "꺼짐" }), None));
+        }
+        // 오래 걸리니 따로 돌림 (그 사이 다른 명령도 받음) - 다 되면 결과만 (보냈으면 zip 이 곧 답)
+        let (data, tg, base, token) = (c.data.to_path_buf(), c.tg.clone(), c.base.to_string(), c.token.to_string());
+        let cid = c.chat.to_string();
+        tokio::spawn(async move {
+            let t0 = std::time::Instant::now();
+            let res = crate::backup::run(data, "지금").await;
+            if res != "보냈어요" {
+                if t0.elapsed() < std::time::Duration::from_secs(2) {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;   // '만들고 있어요' 보다 먼저 가지 않게
+                }
+                crate::tg::send(&tg, &base, &token, &cid, &res, None).await;
+            }
+        });
+        return Some(("💾 백업을 만들고 있어요…".into(), None));
+    }
+    if starts("/원화", "/krw") {
+        if !crate::fx::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        if let Some(p) = crate::fx::parse(arg) {
+            save(c, json!({"mod": "fx", "patch": p})).await?;
+        }
+        if crate::fx::rate().is_none() {
+            crate::fx::refresh(c.http).await;
+        }
+        let (t, kb) = crate::fx::view(&settings(c.data)?);
+        return Some((t, Some(kb)));
     }
     if starts("/중요도", "/alerts") {
         if !alert_ok {

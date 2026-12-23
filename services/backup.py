@@ -9,6 +9,7 @@
   - json 안의 토큰 · 비밀번호 · 키처럼 보이는 값은 *** 로 가림 (settings.json 봇 토큰 등 - 되살릴 때 관리 화면에서 다시 넣기)
 빼는 것: secret.key (MT5 비밀번호 암호화 키) · data/update/ (저장소 토큰) · analysis.db (1분봉 - 다시 받을 수 있음) · 일지 그림
   → DB 안 MT5 비밀번호는 암호화돼 있어 키 없이는 못 풂 (안전). 되살린 뒤 계좌 비밀번호는 다시 넣어야 함
+Rust 서버가 봇을 받고 있으면 Rust 가 만들고 보냄 (rust/server/src/backup.rs · 같은 내용) - 아니면 여기서
 서버에도 data/backup/ 에 최근 3개를 남김. 텔레그램 봇이 보낼 수 있는 파일은 50MB 까지 - 넘으면 서버에만 두고 알림
 설정 settings "backup" {enabled(기본 켜짐), hour(7), minute(30)}
 되살리기: 서버를 끄고 zip 안 파일을 data 폴더에 덮어쓴 뒤 켜기 (docs/guide/backup.md)
@@ -173,14 +174,26 @@ async def loop() -> None:
             if wait > 3600:
                 continue
             if cfg()["enabled"]:
-                res = await run("매일")
-                print(f"[backup] {res}")
+                from services import rust_server
+                if await rust_server.handles("backup"):      # 🦀 Rust 가 맡고 있으면 Rust 가 보냄 (두 번 안 가게)
+                    print("[backup] 🦀 Rust 서버가 백업")
+                else:
+                    res = await run("매일")
+                    print(f"[backup] {res}")
             await asyncio.sleep(90)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             print(f"[backup] 실패: {e}")
             await asyncio.sleep(600)
+
+
+def save_cfg(p: dict) -> None:
+    """🦀 Rust 가 /백업 켜기 · 끄기를 읽은 뒤 저장 부탁 (api/internal_router.py /internal/save)"""
+    from services.settings_service import get_settings, update_settings
+    cur = dict(get_settings().get("backup") or {})
+    cur.update({k: bool(v) for k, v in p.items() if k == "enabled"})
+    update_settings({"backup": cur})
 
 
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:

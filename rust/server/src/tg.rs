@@ -41,7 +41,7 @@ async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64, Stri
 }
 
 /// 보내기 (Python live._send 와 같게: HTML · 링크 미리보기 끔) → 보낸 메시지 번호
-async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str, kb: Option<Value>) -> Option<i64> {
+pub(crate) async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str, kb: Option<Value>) -> Option<i64> {
     let mut body = json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
     if let Some(kb) = kb {
         body["reply_markup"] = kb;
@@ -89,6 +89,8 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     }
                     token = t;
                     offset = offset.max(off);
+                    let b = std::env::var("TRADEROS_TG_API").unwrap_or_else(|_| "https://api.telegram.org".into());
+                    *crate::backup::CREDS.lock().unwrap() = Some((token.clone(), main_chat.clone(), b));   // 💾 매일 백업 보낼 곳
                     last_take = now();
                 }
                 None => {
@@ -144,7 +146,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 if hit.is_none() {
                     // 설정 바꾸기 명령 (src/tgset.rs) - 저장은 Python 에게 부탁
                     if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
-                        let ctx = crate::tgset::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
+                        let ctx = crate::tgset::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, chat: &cid };
                         if let Some((t, kb)) = crate::tgset::handle(&ctx, &text, &arg, alert_ok).await {
                             hit = Some((cid, t, kb));
                         }

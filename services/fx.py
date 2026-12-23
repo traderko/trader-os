@@ -4,6 +4,8 @@
 #   켜고 끄기: 설정 display.krw (텔레그램 /원화 켜기|끄기 · 웹 손익 칸의 ₩ 버튼 · 관리 화면)
 #   환율: open.er-api.com (USD→KRW, 하루 몇 번 갱신) → 안 되면 업비트 USDT 원화 시세. 30분마다 새로 받음
 #   환율을 아직 못 받았으면 원화 표시는 그냥 빠짐 (달러만)
+#   🦀 Rust 서버가 환율을 받고 있으면 (/rs/health jobs 에 "fx") 그 값(/rs/fx)을 1분마다 가져와 씀 - 두 쪽 환율이 같게
+#      Rust 가 꺼지면 다시 직접 받음
 
 import asyncio
 import time
@@ -70,8 +72,28 @@ def bal_suffix(v: float) -> str:
     return f" (≈{won(v, sign=False)})"
 
 
+async def _from_rust() -> bool:
+    """Rust 서버가 받은 환율을 가져옴 - 가져왔으면 True"""
+    global _rate, _src, _ts
+    try:
+        from services import rust_server
+        if not await rust_server.handles("fx"):
+            return False
+        from services.worker_client import shared_client
+        j = (await shared_client().get(rust_server.BASE + "/rs/fx", timeout=3)).json()
+        v = j.get("rate")
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and 500 < v < 5000:
+            _rate, _src, _ts = float(v), str(j.get("source") or ""), float(j.get("ts") or time.time())
+            return True
+    except Exception as e:
+        print(f"[fx] Rust 환율 못 받음: {e}")
+    return False
+
+
 async def refresh() -> None:
     global _rate, _src, _ts
+    if await _from_rust():
+        return
     async with httpx.AsyncClient(timeout=10) as c:
         try:
             r = await c.get("https://open.er-api.com/v6/latest/USD")
@@ -96,7 +118,12 @@ async def loop() -> None:
             await refresh()
         except Exception as e:
             print(f"[fx] 환율 받기 실패: {e}")
-        await asyncio.sleep(REFRESH_SEC if _rate else 120)
+        try:
+            from services import rust_server
+            rs = await rust_server.handles("fx")
+        except Exception:
+            rs = False
+        await asyncio.sleep(60 if rs else REFRESH_SEC if _rate else 120)
 
 
 def set_on(v: bool) -> None:
@@ -109,6 +136,11 @@ def set_bal(v: bool) -> None:
 
 def set_sltp(v: bool) -> None:
     update_settings({"display": {"krw_sltp": bool(v)}})
+
+
+def save_display(p: dict) -> None:
+    """🦀 Rust 가 /원화 켜기 · 끄기를 읽은 뒤 저장 부탁 (api/internal_router.py /internal/save)"""
+    update_settings({"display": {k: bool(v) for k, v in p.items() if k in ("krw", "krw_balance", "krw_sltp")}})
 
 
 async def cmd(live, client, token, cid: str, arg: str = "") -> None:

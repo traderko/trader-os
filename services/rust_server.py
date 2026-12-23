@@ -242,8 +242,12 @@ async def status_line() -> str:
         line = f"🦀 Rust 서버 v{s['version']} 켜짐 · {t}째"
         if "retrace" in (s.get("jobs") or []):
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
+        if "fx" in (s.get("jobs") or []):
+            line += "\n🦀 💱 원화 환율은 Rust 가 받음 (Python 은 그 값을 씀)"
+        if "backup" in (s.get("jobs") or []):
+            line += "\n🦀 💾 매일 자동 백업은 Rust 가 만들고 보냄"
         if "telegram_poll" in (s.get("jobs") or []):
-            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부 · /되돌림 · /중요도 · /알림방 · /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 - 보기·바꾸기) · 나머지는 Python"
+            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부 · /되돌림 · /중요도 · /알림방 · /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /원화 · /백업 - 보기·바꾸기) · 나머지는 Python"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
     sh = shadow_line()

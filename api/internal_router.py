@@ -70,6 +70,7 @@ SAVERS = {
     "ma_touch": ("services.ma_touch", "save_cfg"), "double_pattern": ("services.double_pattern", "save_cfg"),
     "countertrend": ("services.countertrend", "save_cfg"),
     "alerts": ("services.alert_level", "save"), "retrace": ("services.retrace", "save_cfg"),
+    "fx": ("services.fx", "save_display"), "backup": ("services.backup", "save_cfg"),
 }
 
 
