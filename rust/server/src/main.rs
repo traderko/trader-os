@@ -504,7 +504,7 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 30] = [
+const ROUTES: [&str; 32] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
@@ -516,7 +516,7 @@ const ROUTES: [&str; 30] = [
     // MT5 워커에게 그대로 묻는 것 (값이 계속 바뀌어 그림자로 맞춰 볼 수 없음 - 그대로 전달만)
     "GET /accounts/{account_number}/grid/list", "GET /rates",
     // 파일 · 워커 그대로
-    "GET /notes/img/{name}", "GET /accounts/lots",
+    "GET /notes/img/{name}", "GET /accounts/lots", "GET /mt5/{account_id}/positions", "GET /fx",
     // 근거 붙이기 · 빼기 · 지우기 (DB 만)
     "POST /trade-tags/apply", "DELETE /trade-tags/{tag_id}",
     "POST /trade-groups", "POST /trade-groups/remove", "POST /trade-groups/loss-aversion", "DELETE /trade-groups/{group_id}",
@@ -1182,6 +1182,41 @@ async fn rates(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response 
     }
 }
 
+/// 💱 GET /rs/fx - 웹 원화 표시 (api/fx_router.py get_fx · services/fx.py info) - 환율은 Rust 가 받은 것
+///   {krw, krw_balance, krw_sltp, rate, source, ts} · 환율이 아직 없으면 409 → Python 이 받아 봄
+///   Python fx._from_rust 도 이 주소에서 rate · source · ts 를 읽음
+async fn fx_get(State(s): State<Shared>) -> Response {
+    let Some((r, src, ts)) = fx::rate() else { return err(StatusCode::CONFLICT, "환율 없음 - Python 이") };
+    if !(r > 500.0 && r < 5000.0) {
+        return err(StatusCode::CONFLICT, "환율이 이상함 - Python 이");
+    }
+    let data = s.data.clone();
+    let st = match tokio::task::spawn_blocking(move || settings::get(&data)).await {
+        Ok(Ok(v)) => v,
+        _ => return err(StatusCode::CONFLICT, "설정 - Python 이"),
+    };
+    let d = &st["display"];
+    if !(d.is_object() || !pyfmt::truthy(Some(d))) {
+        return err(StatusCode::CONFLICT, "설정 모양 - Python 이");
+    }
+    let on = pyfmt::truthy(d.get("krw"));
+    let bal = pyfmt::truthy(d.get("krw_balance"));
+    let sltp = on && d.get("krw_sltp").map(|v| pyfmt::truthy(Some(v))).unwrap_or(true);
+    let ts = ts as i64;
+    Json(json!({"krw": on, "krw_balance": bal, "krw_sltp": sltp, "rate": r, "source": src, "ts": if ts == 0 { Value::Null } else { json!(ts) }})).into_response()
+}
+
+/// 📊 GET /rs/mt5/{account_id}/positions - 워커에게 그대로 (api/mt5_gateway_router.py positions) · 워커가 안 되면 409 → Python
+async fn mt5_positions(State(s): State<Shared>, Path(id): Path<String>) -> Response {
+    let Some(id) = Some(id.as_str()).filter(|x| !x.is_empty() && x.len() < 10 && x.bytes().all(|b| b.is_ascii_digit())).and_then(|x| x.parse::<i64>().ok()) else {
+        return err(StatusCode::CONFLICT, "Python 이");
+    };
+    match worker_get(&s, id, "/positions", &[]).await {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => err(StatusCode::CONFLICT, "워커 - Python 이"),
+    }
+}
+
 /// 📒 GET /rs/trades/{trade_id}
 async fn trade_one(State(s): State<Shared>, Path(id): Path<String>) -> Response {
     let Ok(id) = id.parse::<i64>() else { return err(StatusCode::UNPROCESSABLE_ENTITY, "거래 번호가 숫자가 아니에요") };
@@ -1488,7 +1523,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-groups/{group_id}", get(trade_group).delete(group_delete))
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
-        .route("/rs/fx", get(|| async { Json(fx::info()) }))
+        .route("/rs/fx", get(fx_get))
+        .route("/rs/mt5/{account_id}/positions", get(mt5_positions))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
             let ts: Vec<f64> = v["t"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
             Json(json!(ts.iter().map(|t| json!({"asia": sess::session_open("asia", *t), "euro": sess::session_open("euro", *t), "us": sess::session_open("us", *t), "cur": sess::current_session(*t)})).collect::<Vec<_>>()))

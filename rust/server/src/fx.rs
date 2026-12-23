@@ -18,14 +18,6 @@ pub fn rate() -> Option<(f64, &'static str, f64)> {
     *RATE.lock().unwrap()
 }
 
-/// /rs/fx → {rate, source, ts} (Python fx.info 와 같은 이름)
-pub fn info() -> Value {
-    match rate() {
-        Some((r, s, t)) => json!({"rate": r, "source": s, "ts": t as i64}),
-        None => json!({"rate": null, "source": "", "ts": null}),
-    }
-}
-
 async fn get_json(http: &reqwest::Client, url: &str) -> Option<Value> {
     let r = http.get(url).timeout(std::time::Duration::from_secs(10)).send().await.ok()?;
     r.json::<Value>().await.ok()
