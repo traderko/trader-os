@@ -1556,7 +1556,12 @@ class TelegramLive:
             print("[telegram-live] 🦀 Rust 가 봇 메시지를 받음 - Python 은 넘겨받은 것만 처리")
         key = token.split(":", 1)[0]
         off = max(self.state.get("offsets", {}).get(key, 0), self.seen.get(key, -1) + 1)
-        return {"token": token, "offset": off, "chat_id": str(chat_id)}
+        try:
+            from services import alert_level
+            fp = alert_level.fingerprint()
+        except Exception:
+            fp = ""
+        return {"token": token, "offset": off, "chat_id": str(chat_id), "alert_fp": fp}
 
     async def inject(self, u: dict, handled: bool = False, sent: list | None = None) -> dict:
         """Rust 가 받은 메시지 · 버튼 하나 - 이미 처리한 번호면 건너뜀 (Rust 가 다시 보내도 한 번만)

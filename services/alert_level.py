@@ -102,6 +102,16 @@ NO_REPEAT = {"nosl_guard"}
 ALIAS = {"tv_zone": "zone", "tv_zone_tp": "zone_tp", "trade_lock_consec_clear": "trade_lock_unlocked", "trade_lock_whipsaw_end": "trade_lock_unlocked", "addon": "grid", "guideline": "guide"}
 
 
+def fingerprint() -> str:
+    """알림 목록 지문 (FNV-1a 64) - 🦀 Rust 의 /중요도 (rust/server/src/alerts.rs) 가 같은 목록을 갖고 있는지 확인용"""
+    h = 0xcbf29ce484222325
+    for k, label, lv, grp in CATEGORIES:
+        for b in f"{k}|{label}|{lv}|{grp}\n".encode("utf-8"):
+            h ^= b
+            h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return f"{h:016x}"
+
+
 # ── 설정 ──
 def cfg() -> dict:
     from services.settings_service import get_settings

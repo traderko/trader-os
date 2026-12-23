@@ -229,7 +229,7 @@ pub fn wants_live(u: &Value, main_chat: &str) -> Option<(String, &'static str)> 
 }
 
 /// 이 메시지를 Rust 가 처리할지 - (방, 보낼 글, 버튼) · 메인 대화방의 /노트 · /도움말(목차) · /기부(보기)
-pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String, Option<Value>)> {
+pub fn decide(data: &Path, u: &Value, main_chat: &str, alert_ok: bool) -> Option<(String, String, Option<Value>)> {
     let msg = u.get("message")?;
     let chat = msg.get("chat")?;
     let cid = match chat.get("id")? {
@@ -249,6 +249,17 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String
             return None;                               // 찾기 · 문서 보기는 Python
         }
         let (t, kb) = help_index();
+        return Some((cid, t, Some(kb)));
+    }
+    if text.starts_with("/중요도") || text.starts_with("/alerts") {
+        if w.len() != 1 || !alert_ok {
+            return None;                               // 긴급방 · 반복 바꾸기, 알림 목록이 다를 때는 Python
+        }
+        let st: Value = match std::fs::read(data.join("settings.json")) {
+            Ok(b) => serde_json::from_slice(&b).ok()?,
+            Err(_) => Value::Null,
+        };
+        let (t, kb) = crate::alerts::view(&st)?;
         return Some((cid, t, Some(kb)));
     }
     if text.starts_with("/기부") || text.starts_with("/donate") {

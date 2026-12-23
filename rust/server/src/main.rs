@@ -27,6 +27,7 @@ mod report;
 mod trades;
 mod writes;
 mod retrace;
+mod alerts;
 mod tg;
 mod tgcmd;
 
