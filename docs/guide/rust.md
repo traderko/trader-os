@@ -82,6 +82,15 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 새 입금 알림 · 기부 몫 · `/출금` 명령은 아직 Python · 끄려면 `data/rust_withdraw.off`
 - 장 성격 알림은 지금 꺼져 있어(설정 기본) 옮기지 않음 - 켜면 그때 옮기기
 
+## 🚪 정문 (다음 배포 ~)
+
+- EA(`http://127.0.0.1:8000`) · nginx · 웹 · 앱이 닿는 8000 을 Rust 가 받음 (`src/front.rs`) → 지금은 모두 그대로 Python(127.0.0.1:8001)에게 넘김
+  - `start.bat`: `native/traderos_server.exe` 가 있으면 Python 을 127.0.0.1:8001 에 (없거나 `data/rust_front.off` 면 예전처럼 Python 이 0.0.0.0:8000)
+  - 접속 주소: 이 PC 에서 온 요청은 머리말 그대로 (EA 는 '이 PC', nginx 가 붙인 진짜 주소도 그대로) · 바깥에서 바로 온 요청은 X-Forwarded-For 를 진짜 주소로 덮어씀 → Python 로그인 · 접속 규칙 그대로
+  - 다른 주소로 넘기지 않음(리디렉트 그대로) · 쿠키 여러 개 · 큰 파일 내려받기 · 25MB 까지 올리기
+- Rust 정문이 10초 넘게 안 열리면 Python 이 8000 을 대신 엶 (`rust_server.front_guard`) - EA 잠금 확인이 끊기지 않게 · `/update` '🚪 정문'
+- 다음: EA 잠금 확인(`/lock/status`) · 체결 보고(`POST /trades`) 를 정문에서 Rust 가 바로 처리
+
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 
 - 1단계: **봇 메시지를 Rust 가 받음** (getUpdates · `rust/server/src/tg.rs`) → 받은 것은 Python 에게 그대로 넘김 (`/internal/tg-update` - Python 의 원래 처리)

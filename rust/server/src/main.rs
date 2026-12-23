@@ -39,6 +39,7 @@ mod bob;
 mod sess;
 mod ow;
 mod withdraw;
+mod front;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -1146,6 +1147,10 @@ async fn main() {
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));
         }
+    }
+    // 🚪 정문 (--front 0.0.0.0:8000 --front-to http://127.0.0.1:8001) - 받은 요청을 Python 에게 (src/front.rs)
+    if let (Some(bind), Some(to)) = (arg("--front"), arg("--front-to")) {
+        tokio::spawn(front::serve(bind, to));
     }
     let state = Arc::new(AppState { data, started: Instant::now(), http });
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

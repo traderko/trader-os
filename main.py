@@ -482,6 +482,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[rust] 시작 실패: {e}")
     rust_task = asyncio.create_task(rust_server.watch())
+    front_task = asyncio.create_task(rust_server.front_guard(app))   # 🚪 Rust 정문이 안 열리면 Python 이 8000 을 대신
     # 13) 종목별 1랏 증거금 · 1포인트 손익 저장 - MT5 를 꺼도 TV 코드 증거금 · 분석에 씀 (services/analysis.py)
     from services import analysis as _analysis
     syminfo_task = asyncio.create_task(_analysis.syminfo_loop())
@@ -526,6 +527,7 @@ async def lifespan(app: FastAPI):
     scenario_task.cancel()
     ma_touch_task.cancel()
     rust_task.cancel()
+    front_task.cancel()
     try:
         rust_server.stop()
     except Exception:

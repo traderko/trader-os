@@ -15,7 +15,13 @@ import time
 
 PORT = 8200
 BASE = f"http://127.0.0.1:{PORT}"
-PY_BASE = "http://127.0.0.1:8000"   # Rust 가 알림을 부탁하는 곳 (POST /internal/notify - api/internal_router.py)
+# 🚪 정문: start.bat 이 Rust 서버가 있으면 Python 을 127.0.0.1:8001 에 띄움 (TRADEROS_PY_PORT) → Rust 가 0.0.0.0:8000 을 받아 Python 에게 넘김
+#   EA(127.0.0.1:8000) · nginx · 웹 · 앱 주소는 그대로. Rust 정문이 안 열리면 Python 이 8000 을 대신 엶 (front_guard)
+PY_PORT = int(os.getenv("TRADEROS_PY_PORT", "8000"))
+FRONT = PY_PORT != 8000
+PUBLIC_PORT = 8000
+PY_BASE = f"http://127.0.0.1:{PY_PORT}"   # Rust 가 알림을 부탁하는 곳 (POST /internal/notify - api/internal_router.py)
+FRONT_STATE = {"fallback": False, "since": None, "fails": 0}
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(_ROOT, "native", "traderos_server.exe" if os.name == "nt" else "traderos_server")
 _proc: subprocess.Popen | None = None
@@ -46,8 +52,10 @@ def start() -> bool:
     log = open(os.path.join(log_dir, "rust_server.log"), "a", encoding="utf-8")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        _proc = subprocess.Popen([EXE, "--port", str(PORT), "--data", DATA_DIR, "--py", PY_BASE], stdout=log, stderr=log,
-                                 cwd=_ROOT, creationflags=flags)
+        args = [EXE, "--port", str(PORT), "--data", DATA_DIR, "--py", PY_BASE]
+        if FRONT and not FRONT_STATE["fallback"]:      # 정문 - Python 이 대신 받고 있으면 Rust 는 안 엶
+            args += ["--front", f"0.0.0.0:{PUBLIC_PORT}", "--front-to", PY_BASE]
+        _proc = subprocess.Popen(args, stdout=log, stderr=log, cwd=_ROOT, creationflags=flags)
     except Exception as e:
         print(f"[rust] 🦀 Rust 서버 못 켬: {e}")
         _proc = None
@@ -82,6 +90,47 @@ async def watch() -> None:
                 start()
         except Exception as e:
             print(f"[rust] 확인 실패: {e}")
+
+
+async def _port_open(port: int) -> bool:
+    try:
+        r, w = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 1.5)
+        w.close()
+        return True
+    except Exception:
+        return False
+
+
+async def front_guard(app) -> None:
+    """🚪 정문 지키기 (FRONT 일 때) - 5초마다 8000 이 열려 있는지. 10초 넘게 닫혀 있으면 Python 이 8000 을 대신 엶
+    (Rust 가 안 켜지거나 죽었을 때 EA 잠금 확인이 끊기지 않게) - 그 뒤로는 서버를 다시 켤 때까지 Python 이 8000"""
+    if not FRONT:
+        return
+    await asyncio.sleep(15)
+    while not FRONT_STATE["fallback"]:
+        try:
+            if await _port_open(PUBLIC_PORT):
+                FRONT_STATE["fails"] = 0
+            else:
+                FRONT_STATE["fails"] += 1
+                if FRONT_STATE["fails"] >= 2:
+                    import uvicorn
+                    print(f"[rust] 🚪 Rust 정문(:{PUBLIC_PORT})이 닫혀 있어 Python 이 대신 엶")
+                    FRONT_STATE["fallback"], FRONT_STATE["since"] = True, time.time()
+                    srv = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=PUBLIC_PORT, lifespan="off", log_level="warning"))
+                    asyncio.create_task(srv.serve())
+                    return
+        except Exception as e:
+            print(f"[rust] 정문 확인 실패: {e}")
+        await asyncio.sleep(5)
+
+
+def front_line() -> str | None:
+    if not FRONT:
+        return None
+    if FRONT_STATE["fallback"]:
+        return f"🚪 정문(:{PUBLIC_PORT}): Rust 가 안 열려 Python 이 대신 받는 중 (서버를 다시 켜면 다시 Rust)"
+    return f"🚪 정문(:{PUBLIC_PORT})은 Rust · Python 은 127.0.0.1:{PY_PORT}"
 
 
 _jobs: dict = {"at": 0.0, "jobs": [], "routes": [], "shadow": [], "watch": []}
@@ -429,6 +478,9 @@ async def status_line() -> str:
     ll = live_line()
     if ll:
         line += "\n" + ll
+    fl = front_line()
+    if fl:
+        line += "\n" + fl
     if FIRST["rust"] or FIRST["python"]:
         line += f"\n🦀 Rust 먼저 (웹 주소 {len(_jobs['routes'])}개): Rust 가 {FIRST['rust']}번 답함 · Python 이 {FIRST['python']}번 대신 답함"
     try:

@@ -65,7 +65,15 @@ echo  Starting TraderOS server. Closing this window stops the server.
 echo    Admin page : http://127.0.0.1:8100/   (opens automatically)
 echo    Web app    : http://127.0.0.1:8000/app/
 echo.
-"venv\Scripts\python.exe" -m uvicorn main:app --host 0.0.0.0 --port 8000
+rem Rust front door: the Rust server (native\traderos_server.exe) takes port 8000 (EA, nginx, web, app)
+rem and passes everything to Python on 127.0.0.1:8001. Without it (or with data\rust_front.off) Python takes 8000 as before.
+set "TRADEROS_PY_PORT=8000"
+set "TRADEROS_PY_HOST=0.0.0.0"
+if exist "native\traderos_server.exe" if not exist "data\rust_front.off" (
+    set "TRADEROS_PY_PORT=8001"
+    set "TRADEROS_PY_HOST=127.0.0.1"
+)
+"venv\Scripts\python.exe" -m uvicorn main:app --host %TRADEROS_PY_HOST% --port %TRADEROS_PY_PORT%
 
 rem [Update] in the admin page downloads the new version and stops the server -> apply it and restart
 if exist "data\update\apply.flag" goto update
