@@ -374,6 +374,11 @@ async def loop() -> None:
     st = _load_state()
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("ktr_brief"):        # 🦀 Rust 가 보내고 있으면 쉼 (rust/server/src/ktrbrief.rs)
+                await asyncio.sleep(LOOP_SEC)
+                st = _load_state()                          # 다시 맡게 되면 Rust 가 적은 것부터
+                continue
             now = datetime.now(KST)
             await _brief_once(now, st)
             old = (now - timedelta(days=3)).isoformat()

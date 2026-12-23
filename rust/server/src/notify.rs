@@ -485,6 +485,37 @@ pub async fn main_html(c: &Ctx<'_>, kind: &str, text: &str, markup: &Value) -> O
     Some(())
 }
 
+/// rooms.to(kind, main) - 정해진 방 (긴급으로 바꾼 알림은 main) · None = 애매
+pub fn rooms_to(st: &Value, kind: &str, main: &str) -> Option<String> {
+    let r = chat_for_kind(st, Some(kind))?;
+    if let Some(r) = r {
+        if level_of(st, Some(kind))? == "urgent" {
+            return Some(main.to_string());
+        }
+        return Some(r);
+    }
+    Some(main.to_string())
+}
+
+/// (봇 토큰, 메인 대화방) - telegram_cfg
+pub fn tg(c: &Ctx<'_>) -> Option<(Value, String, String)> {
+    let st = settings(c)?;
+    let (t, m) = tg_cfg(c.data, &st)?;
+    Some((st, t, m))
+}
+
+/// 텔레그램 API 그대로 (ktr_brief._tg) - 답 JSON (못 받으면 None)
+pub async fn call(c: &Ctx<'_>, token: &str, method: &str, body: &Value) -> Option<Value> {
+    let r = c.http.post(format!("{}/bot{token}/{method}", base())).json(body).timeout(Duration::from_secs(10)).send().await;
+    match r {
+        Ok(r) => r.json::<Value>().await.ok(),
+        Err(e) => {
+            eprintln!("[rs notify] {method} 오류: {}", mask(&e.to_string(), token));
+            None
+        }
+    }
+}
+
 pub static URGENT_RUNNING: AtomicBool = AtomicBool::new(false);
 const KEEP_SEC: f64 = 2.0 * 3600.0;
 
