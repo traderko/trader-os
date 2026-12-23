@@ -348,6 +348,10 @@ async def loop(live=None) -> None:
     await asyncio.sleep(50)
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("weather"):          # 🦀 Rust 가 보내고 있으면 쉼 (rust/server/src/weather.rs)
+                await asyncio.sleep(LOOP_SEC)
+                continue
             c = cfg()
             now = datetime.now(KST)
             today = now.date().isoformat()

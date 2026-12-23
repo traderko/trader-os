@@ -53,6 +53,7 @@ mod tgset;
 mod sv;
 mod views;
 mod matouch;
+mod weather;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -501,6 +502,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if matouch::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("ma_touch");
+    }
+    if weather::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("weather");
     }
     if notify::URGENT_RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("urgent");
@@ -1613,6 +1617,17 @@ fn app(state: Shared) -> Router {
             let n = matouch::check_at(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0)).await;
             Json(json!({"sent": n})).into_response()
         }))
+        .route("/rs/debug/weather", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["mode"].as_str() == Some("loop") {
+                weather::check_once(&s.data, &s.http, &py_base()).await;
+                return Json(json!({"ok": true})).into_response();
+            }
+            Json(json!({"text": weather::weather_text(v["place"].as_str().unwrap_or(""), &v["d"], v["today"].as_str().unwrap_or(""))})).into_response()
+        }))
         .route("/rs/debug/chart", axum::routing::post(|Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1681,6 +1696,8 @@ async fn main() {
         tokio::spawn(wallets::run(data.clone(), http.clone(), py.clone()));
         // 🎯 3분 · 5분 120이평 터치 알림 (src/matouch.rs) - data/rust_ma_touch.off 가 있으면 안 함
         tokio::spawn(matouch::run(data.clone(), http.clone(), py.clone()));
+        // 🌤 아침 날씨 (src/weather.rs) - data/rust_weather.off 가 있으면 안 함
+        tokio::spawn(weather::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

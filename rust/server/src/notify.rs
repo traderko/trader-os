@@ -458,6 +458,33 @@ pub async fn simple_html(c: &Ctx<'_>, kind: &str, text: &str) -> bool {
     true
 }
 
+/// ktr_brief._tg 모양 - 중요도 꾸미기 · 메인 대화방만 (알림방 · 긴급방 없음) · 버튼 그대로
+///   None = 설정이 애매 (Python 에게) · Some(()) = 보냈거나 끔이라 안 보냄
+pub async fn main_html(c: &Ctx<'_>, kind: &str, text: &str, markup: &Value) -> Option<()> {
+    let st = settings(c)?;
+    let (token, main) = tg_cfg(c.data, &st)?;
+    if token.is_empty() || main.is_empty() {
+        return Some(());
+    }
+    let lv = level_of(&st, Some(kind))?;
+    let text = match lv.as_str() {
+        "urgent" => {
+            let (first, rest) = match text.split_once('\n') { Some((a, b)) => (a, Some(b)), None => (text, None) };
+            format!("<b>{URGENT_HEAD}</b>\n{first}\n{LINE}{}", rest.map(|r| format!("\n{r}")).unwrap_or_default())
+        }
+        "high" => format!("🟠 <b>중요</b> · {text}"),
+        "off" => return Some(()),
+        _ => text.to_string(),
+    };
+    let mut body = json!({"chat_id": main, "text": text, "parse_mode": "HTML", "reply_markup": markup, "disable_web_page_preview": true});
+    if lv == "quiet" {
+        body["disable_notification"] = json!(true);
+    }
+    send_msg(c, &token, &body).await;
+    SENT.fetch_add(1, Ordering::SeqCst);
+    Some(())
+}
+
 pub static URGENT_RUNNING: AtomicBool = AtomicBool::new(false);
 const KEEP_SEC: f64 = 2.0 * 3600.0;
 

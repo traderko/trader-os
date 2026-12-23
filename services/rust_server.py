@@ -475,6 +475,8 @@ async def status_line() -> str:
             line += "\n🦀 📥 지갑 입금 알림 (바이낸스 · 개인 지갑) 은 Rust 가 (/잔고 · 은행은 Python)"
         if "ma_touch" in (s.get("jobs") or []):
             line += "\n🦀 🎯 3분 · 5분 120이평 터치 알림 (피해야 할 구간 체크 포함) 은 Rust 가 (/장기 명령은 Python)"
+        if "weather" in (s.get("jobs") or []):
+            line += "\n🦀 🌤 아침 날씨는 Rust 가 (/날씨 · /컨디션 명령은 Python)"
         if s.get("chart_font") is not None:
             line += ("\n🦀 🖼 차트 그림 (원웨이 · 쌍봉 · 복리) 은 Rust 가 - 맑은 고딕" if s.get("chart_font")
                      else "\n🖼 차트 그림: Rust 가 글꼴(맑은 고딕)을 못 찾아 Python 이 그림")
