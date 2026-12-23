@@ -609,12 +609,25 @@ class TelegramLive:
             return
         mid = r["result"]["message_id"]
         latest_message[str(chat_id)] = mid          # 방금 보낸 현황이 맨 아래
-        self.state.update(chat_id=chat_id, message_id=mid, pinned=False)
+        self.state.update(chat_id=chat_id, message_id=mid, pinned=False, msg_at=time.time())   # msg_at: Rust 와 주고받을 때 더 최근 것 (data/rust_live.json)
         self._save()
         self.last_text, self.last_edit = core, time.time()
         if position == "top":
             await self._pin(client, token, chat_id, mid)
         # bottom 은 고정하지 않음 - 고정하면 '고정했습니다' 안내 줄이 현황 아래에 생겨 맨 아래가 아니게 됨
+
+    def _adopt_rust_live(self) -> None:
+        """Rust 가 고치던 실시간 현황 메시지 번호 (data/rust_live.json) 가 더 최근이면 그것으로"""
+        try:
+            rs = json.load(open(os.path.join(os.path.dirname(STATE_PATH), "rust_live.json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(rs, dict) and (rs.get("msg_at") or 0) > (self.state.get("msg_at") or 0):
+            for k in ("chat_id", "message_id", "pinned", "msg_at"):
+                if k in rs:
+                    self.state[k] = rs[k]
+            self.last_text = None
+            self._save()
 
     def _shadow_live(self, text: str) -> None:
         """🦀 1분에 한 번 - 같은 재료로 Rust 가 만든 글 · 버튼이 Python 것과 같은지 (services/rust_server.py live_check)"""
@@ -2376,8 +2389,26 @@ class TelegramLive:
     async def _live_loop(self, client: httpx.AsyncClient) -> None:
         """실시간 고정 메시지 - live_interval_sec 마다, 또는 force 가 켜지면 바로"""
         next_update = 0.0
+        rs_live = False
         while True:
             try:
+                from services import rust_server
+                if await rust_server.handles("live"):            # 🦀 Rust 가 고치는 중 (rust/server/src/lvl.rs) - 바로 갱신 신호만 넘김
+                    rs_live = True
+                    if self.force.is_set():
+                        self.force.clear()
+                        await rust_server.live_force()
+                    if time.time() - getattr(self, "_py_built_at", 0) >= 600:     # 10분마다 Python 도 만들어 그림자로 맞춰 봄 (보내지는 않음)
+                        self._shadow_live(await self.build_text())
+                        self._py_built_at = time.time()
+                    try:
+                        await asyncio.wait_for(self.force.wait(), 1)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                if rs_live:                                        # Rust 가 멈춤 - Rust 가 쓰던 메시지 번호를 넘겨받음
+                    rs_live = False
+                    self._adopt_rust_live()
                 cfg = telegram_cfg()
                 token, chat_id = cfg["bot_token"], cfg["chat_id"]
                 from services import rooms                       # 📊 현황방이 있으면 실시간 현황은 그 방에만 (services/rooms.py)

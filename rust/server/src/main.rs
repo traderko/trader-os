@@ -65,6 +65,8 @@ mod jn;
 mod mw;
 mod tb;
 mod sy;
+mod lvl;
+mod rr;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -546,6 +548,12 @@ fn jobs() -> Vec<&'static str> {
     }
     if sy::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("syminfo");
+    }
+    if lvl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("live");
+    }
+    if rr::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("reason_remind");
     }
     if dbl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
         j.push("double_pattern");
@@ -1810,6 +1818,31 @@ fn app(state: Shared) -> Router {
                 Err(e) => (axum::http::StatusCode::SERVICE_UNAVAILABLE, e).into_response(),
             }
         }))
+        .route("/rs/live/force", axum::routing::post(|| async move {
+            lvl::force();
+            Json(json!({"ok": true}))
+        }))
+        .route("/rs/debug/live", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            if v["reset"].as_bool().unwrap_or(false) {
+                lvl::reset(&s.data);
+            }
+            lvl::tick(&s.data, &s.http, &py_base(), v["force"].as_bool().unwrap_or(false)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/reason", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                rr::reset();
+            }
+            rr::check_once(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/live/render", axum::routing::post(|body: axum::body::Bytes| async move {
             match serde_json::from_slice::<Value>(&body) {
                 Ok(v) => { let (t, kb) = live::render(&v); Json(json!({"text": t, "markup": kb})).into_response() }
@@ -1886,6 +1919,10 @@ async fn main() {
         tokio::spawn(tb::run(data.clone(), http.clone()));
         // 📐 종목 1랏 증거금 · 1포인트 손익 저장 (src/sy.rs) - data/rust_syminfo.off 가 있으면 안 함
         tokio::spawn(sy::run(data.clone(), http.clone()));
+        // 📊 텔레그램 실시간 현황 메시지 고치기 (src/lvl.rs) - data/rust_live.off 가 있으면 안 함
+        tokio::spawn(lvl::run(data.clone(), http.clone(), py.clone()));
+        // 🏷 근거 알림 (src/rr.rs) - data/rust_reason.off 가 있으면 안 함
+        tokio::spawn(rr::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

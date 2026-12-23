@@ -335,6 +335,7 @@ def telegram_cfg() -> dict:
         "trade_sim": bool(t.get("trade_sim", True)),
         "trade_batch_sec": int(t.get("trade_batch_sec", 3) or 0),
         "trade_sim_mult": [float(x) for x in (t.get("trade_sim_mult") or []) if isinstance(x, (int, float))],
+        "reason_remind": t.get("reason_remind") if isinstance(t.get("reason_remind"), dict) else {},   # 근거 알림 (services/telegram_tags.py) - 예전엔 빠져 있어 알림이 안 갔음
     }
 
 

@@ -88,6 +88,59 @@ impl Capped {
     }
 }
 
+/// util/log_files.py cap_file - max 를 넘으면 뒤쪽 절반만 남김 (줄 단위로)
+fn cap_file(path: &Path, max: u64) {
+    let Ok(m) = std::fs::metadata(path) else { return };
+    if m.len() <= max {
+        return;
+    }
+    let Ok(b) = std::fs::read(path) else { return };
+    let keep = (max / 2) as usize;
+    let mut tail = &b[b.len().saturating_sub(keep)..];
+    if let Some(nl) = tail.iter().position(|c| *c == b'\n') {
+        if nl < 4096 {
+            tail = &tail[nl + 1..];
+        }
+    }
+    let mut out = b"===== (log truncated - size limit) =====\n".to_vec();
+    out.extend_from_slice(tail);
+    let _ = std::fs::write(path, out);
+}
+
+/// util/log_files.py cleanup - 30일 넘게 안 바뀐 .log 는 지우고, 너무 큰 .log 는 뒤쪽만 (지킴이가 지금 쓰는 파일은 빼고)
+fn log_cleanup(sv: &Sv) {
+    let keep_days: u64 = std::env::var("TRADEROS_LOG_KEEP_DAYS").ok().and_then(|x| x.parse().ok()).unwrap_or(30);
+    let mb: u64 = std::env::var("TRADEROS_LOG_MAX_MB").ok().and_then(|x| x.parse().ok()).unwrap_or(5);
+    let mut active: Vec<PathBuf> = vec![sv.logs.join("supervisor.log")];
+    if let Ok(ws) = sv.workers.lock() {
+        for w in ws.values() {
+            if let Ok(l) = w.log.lock() {
+                active.push(l.path.clone());
+            }
+        }
+    }
+    let Ok(rd) = std::fs::read_dir(&sv.logs) else { return };
+    let mut removed = 0;
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".log") || !p.is_file() || active.iter().any(|a| a == &p) {
+            continue;
+        }
+        let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() > keep_days * 86400).unwrap_or(false);
+        if old {
+            if std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        } else {
+            cap_file(&p, mb * 1024 * 1024);
+        }
+    }
+    if removed > 0 {
+        sv.say(&format!("{keep_days}일 넘은 로그 {removed}개를 지웠습니다"));
+    }
+}
+
 struct Worker {
     cmd: Vec<String>,
     child: Option<Child>,
@@ -402,8 +455,13 @@ fn run(sv: Arc<Sv>, data: PathBuf, python: String) -> i32 {
     }
     let mut py_dead: Option<Instant> = None;
     let mut deaths: Vec<Instant> = vec![];
+    let mut next_cleanup = Instant::now() + Duration::from_secs(60);   // 켜고 1분 뒤 한 번, 그 뒤 하루마다 (main.py watchdog 대신)
     let code = loop {
         std::thread::sleep(Duration::from_millis(500));
+        if Instant::now() >= next_cleanup {
+            next_cleanup = Instant::now() + Duration::from_secs(86400);
+            log_cleanup(&sv);
+        }
         if sv.stopping.load(Ordering::SeqCst) {
             sv.say("Ctrl+C - 모두 끔");
             break 0;

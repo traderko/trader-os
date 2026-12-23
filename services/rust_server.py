@@ -381,6 +381,15 @@ async def live_build() -> dict | None:
     return None
 
 
+async def live_force() -> None:
+    """🦀 실시간 현황 바로 갱신 (Rust 가 고치는 중일 때 - rust/server/src/lvl.rs)"""
+    try:
+        from services.worker_client import shared_client
+        await shared_client().post(BASE + "/rs/live/force", timeout=3)
+    except Exception:
+        pass
+
+
 def live_line() -> str | None:
     n = LIVE["same"] + LIVE["diff"] + LIVE["fail"]
     if not n:
@@ -495,6 +504,10 @@ async def status_line() -> str:
             line += "\n🦀 📒 자동 매매일지 (묶음이 끝나면 그림 + 규칙 점검) 는 Rust 가 (/일지 명령 · 웹 일지 탭 · 카페 글은 Python)"
         if "trade_balance" in (s.get("jobs") or []):
             line += "\n🦀 💰 거래별 청산 직전 잔고 채우기 (10분마다) 는 Rust 가 (웹이 빈 거래를 보면 Python 이 바로 한 번 더)"
+        if "reason_remind" in (s.get("jobs") or []):
+            line += "\n🦀 🏷 근거 알림 (정한 시각에 근거 없는 거래 목록) 은 Rust 가 (/근거 명령은 Python)"
+        if "live" in (s.get("jobs") or []):
+            line += "\n🦀 📊 실시간 현황 메시지 고치기는 Rust 가 (10분마다 Python 도 만들어 그림자로 맞춰 봄)"
         if "syminfo" in (s.get("jobs") or []):
             line += "\n🦀 📐 종목 1랏 증거금 · 1포인트 손익 저장 (6시간마다) 은 Rust 가"
         if "market_watch" in (s.get("jobs") or []):

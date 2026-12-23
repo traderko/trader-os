@@ -251,7 +251,8 @@ async def _watchdog_loop():
         await asyncio.sleep(WATCHDOG_INTERVAL_SEC)
         if time.time() >= next_log_cleanup:       # 서버 시작 직후 한 번, 그 뒤 하루마다
             next_log_cleanup = time.time() + 86400
-            await asyncio.to_thread(log_files.cleanup, LOG_DIR)
+            if not os.getenv("TRADEROS_SUPERVISOR"):   # 🦀 지킴이가 켰으면 로그 정리는 지킴이가 (rust/server/src/sv.rs)
+                await asyncio.to_thread(log_files.cleanup, LOG_DIR)
         for account_id, proc in list(_worker_procs.items()):
             if proc.poll() is not None:
                 if account_id not in _account_configs:

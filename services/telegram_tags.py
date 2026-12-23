@@ -543,6 +543,10 @@ async def remind_loop() -> None:
     sent: set[str] = set()
     while True:
         try:
+            from services import rust_server
+            if await rust_server.handles("reason_remind"):     # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/rr.rs)
+                await asyncio.sleep(20)
+                continue
             cfg = telegram_cfg()
             rr = cfg.get("reason_remind") or {}
             now = datetime.now(ZoneInfo("Asia/Seoul"))

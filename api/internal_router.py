@@ -242,6 +242,14 @@ async def note_msg(body: dict, request: Request):
     return {"ok": True}
 
 
+# 📊 Rust 가 실시간 현황을 '맨 아래 유지'로 고칠 때 - 이 대화방에 마지막으로 올라온 메시지 번호
+@router.get("/internal/latest-message")
+async def latest_msg(chat_id: str, request: Request):
+    _local(request)
+    from services.telegram_live import latest_message
+    return {"message_id": latest_message.get(str(chat_id), 0)}
+
+
 @router.post("/internal/fcm")
 async def fcm_only(body: dict, request: Request):
     _local(request)
