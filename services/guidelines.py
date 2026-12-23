@@ -437,7 +437,9 @@ async def _on_open(account_id, account_number, symbol, side, volume, now):
     if r:
         from types import SimpleNamespace
         what = f"{symbol} {side} {this[4]:g}lot" + (f" ({this[5]}번 나눠)" if this[5] > 1 else "") if this else f"{symbol} {side} {volume:g}lot"
-        await _check_margin(SimpleNamespace(id=account_id), acc, r, entry=what)
+        from services import rust_server
+        if not (await rust_server.handles("guidelines") and await rust_server.guide_margin_entry(account_id, acc, what)):
+            await _check_margin(SimpleNamespace(id=account_id), acc, r, entry=what)
 
     async with AsyncSessionLocal() as db:
         # asia_counter: 아시아장 구간 시간 + (정한 요일 또는 지표일)
@@ -478,8 +480,13 @@ async def _on_open(account_id, account_number, symbol, side, volume, now):
 
 # ── 주기 확인 (SL 없음, 지표·장 시작 전 보유) ──────────────────────────
 async def loop() -> None:
+    from services import rust_server
     await asyncio.sleep(30)
     while True:
+        if await rust_server.handles("guidelines"):      # 🦀 Rust 가 주기 확인 중 (rust/server/src/gd.rs) - 돌아오면 처음부터
+            _forget()
+            await asyncio.sleep(LOOP_SEC)
+            continue
         try:
             if cfg().get("enabled", True) and (rule("no_sl") or rule("event_hold") or rule("margin_use") or rule("float_loss")):
                 await _check_positions()
@@ -490,6 +497,18 @@ async def loop() -> None:
         except Exception as e:
             print(f"[guideline] 무작위 지침 실패: {e}")
         await asyncio.sleep(LOOP_SEC)
+
+
+def _forget() -> None:
+    """Rust 가 맡는 동안 - 기록을 비워 둠 (다시 맡으면 파일 · 처음부터)"""
+    global _state_loaded
+    _state_loaded = False
+    _sl_sent.clear()
+    _first_seen.clear()
+    _hold_count.clear()
+    _margin_lvl.clear()
+    _float_lvl.clear()
+    _rand_next.update(at=None, sig=None)
 
 
 # 장 시작 시각 - 브로커 서버시간(뉴욕 + 7시간, 서머타임 자동) 기준, 브로커 날짜 월~금

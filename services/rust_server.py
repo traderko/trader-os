@@ -390,6 +390,26 @@ async def live_force() -> None:
         pass
 
 
+async def guide_margin_entry(aid: int, acc: str, entry: str) -> bool:
+    """🦀 진입 때 비중 경고를 Rust 에게 (증거금 단계 기록이 Rust 에 있어서 - rust/server/src/gd.rs). False = Python 이 직접"""
+    try:
+        from services.worker_client import shared_client
+        r = await shared_client().post(BASE + "/rs/guide/margin-entry", json={"aid": aid, "acc": acc, "entry": entry}, timeout=30)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+async def addon_sweep(aid: int) -> bool:
+    """🦀 청산 뒤 추가 리밋 정리를 Rust 에게 (rust/server/src/ad.rs). False = Python 이 직접"""
+    try:
+        from services.worker_client import shared_client
+        r = await shared_client().post(BASE + "/rs/addon/sweep", json={"aid": aid}, timeout=5)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
 def live_line() -> str | None:
     n = LIVE["same"] + LIVE["diff"] + LIVE["fail"]
     if not n:
@@ -508,6 +528,12 @@ async def status_line() -> str:
             line += "\n🦀 🏷 근거 알림 (정한 시각에 근거 없는 거래 목록) 은 Rust 가 (/근거 명령은 Python)"
         if "live" in (s.get("jobs") or []):
             line += "\n🦀 📊 실시간 현황 메시지 고치기는 Rust 가 (10분마다 Python 도 만들어 그림자로 맞춰 봄)"
+        if "guidelines" in (s.get("jobs") or []):
+            line += "\n🦀 📌 트레이딩 지침 주기 확인 (SL 없음 · 지표 전 보유 · 증거금 · 평가손실 · 무작위 지침) 은 Rust 가 (진입 때 지침은 Python)"
+        if "addon" in (s.get("jobs") or []):
+            line += "\n🦀 ➕ 추가 리밋 정리 (첫 진입 청산 → 취소 · SL 따라가기) 는 Rust 가 (리밋 걸기 · 버튼은 Python)"
+        if "economic" in (s.get("jobs") or []):
+            line += "\n🦀 📅 경제지표 일정 받기 (einfomax 10분 · FF 1시간) · 발표 전 알림은 Rust 가 (지표일 잠금이 이 일정을 봄)"
         if "syminfo" in (s.get("jobs") or []):
             line += "\n🦀 📐 종목 1랏 증거금 · 1포인트 손익 저장 (6시간마다) 은 Rust 가"
         if "market_watch" in (s.get("jobs") or []):

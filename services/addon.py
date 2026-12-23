@@ -111,6 +111,9 @@ async def _later_sweep(account_id: int) -> None:
         await asyncio.sleep(3)
     except asyncio.CancelledError:
         return                                # 그 사이 또 청산됨 - 새 예약이 이어받음
+    from services import rust_server
+    if await rust_server.handles("addon") and await rust_server.addon_sweep(account_id):
+        return                                # 🦀 Rust 가 정리 (rust/server/src/ad.rs - 3초 더 기다렸다가)
     try:
         await _sweep(account_id)
     except Exception as e:
@@ -462,8 +465,12 @@ async def loop() -> None:
     from sqlalchemy import select
     from db.models.account import Account
     from db.session import AsyncSessionLocal
+    from services import rust_server
     await asyncio.sleep(40)
     while True:
+        if await rust_server.handles("addon"):            # 🦀 Rust 가 정리 중 (rust/server/src/ad.rs)
+            await asyncio.sleep(LOOP_SEC)
+            continue
         try:
             async with AsyncSessionLocal() as db:
                 ids = (await db.execute(select(Account.id).where(Account.lock_enabled == True))).scalars().all()

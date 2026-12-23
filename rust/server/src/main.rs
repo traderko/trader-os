@@ -67,6 +67,8 @@ mod tb;
 mod sy;
 mod lvl;
 mod rr;
+mod gd;
+mod ad;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -554,6 +556,12 @@ fn jobs() -> Vec<&'static str> {
     }
     if rr::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("reason_remind");
+    }
+    if gd::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("guidelines");
+    }
+    if ad::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("addon");
     }
     if dbl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
         j.push("double_pattern");
@@ -1832,6 +1840,49 @@ fn app(state: Shared) -> Router {
             lvl::tick(&s.data, &s.http, &py_base(), v["force"].as_bool().unwrap_or(false)).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/guide/margin-entry", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if !(gd::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst)) {
+                return (axum::http::StatusCode::CONFLICT, "").into_response();
+            }
+            let now = v["now"].as_f64().filter(|_| std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1"))
+                .unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0));
+            gd::margin_entry(&s.data, &s.http, &py_base(), v["aid"].as_i64().unwrap_or(0), v["acc"].as_str().unwrap_or(""), v["entry"].as_str().unwrap_or(""), now).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/addon/sweep", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if !(ad::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst)) {
+                return (axum::http::StatusCode::CONFLICT, "").into_response();
+            }
+            let aid = v["aid"].as_i64().unwrap_or(0);
+            tokio::spawn(async move { ad::sweep(&s.data, &s.http, &py_base(), aid).await });
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/guide", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            gd::RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                gd::reset();
+            }
+            if let Some(a) = v["script"].as_array() {
+                gd::script(a.iter().filter_map(|x| x.as_f64()).collect());
+            }
+            if v["tick"].as_bool().unwrap_or(true) {
+                gd::tick(&s.data, &s.http, &py_base(), v["now"].as_f64().unwrap_or(0.0)).await;
+            }
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/addon", axum::routing::post(|State(s): State<Shared>, Json(_v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            ad::RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+            ad::tick(&s.data, &s.http, &py_base()).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/debug/reason", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1923,6 +1974,10 @@ async fn main() {
         tokio::spawn(lvl::run(data.clone(), http.clone(), py.clone()));
         // 🏷 근거 알림 (src/rr.rs) - data/rust_reason.off 가 있으면 안 함
         tokio::spawn(rr::run(data.clone(), http.clone(), py.clone()));
+        // 📌 트레이딩 지침 주기 확인 (src/gd.rs) - data/rust_guide.off 가 있으면 안 함
+        tokio::spawn(gd::run(data.clone(), http.clone(), py.clone()));
+        // ➕ 추가 리밋 정리 (src/ad.rs) - data/rust_addon.off 가 있으면 안 함
+        tokio::spawn(ad::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

@@ -117,7 +117,7 @@ fn adb(data: &Path) -> Option<rusqlite::Connection> {
 }
 
 /// Ok(None) = 아직 / 봉 없음 · Err = 워커 문제
-async fn ktr_on(data: &Path, http: &reqwest::Client, aid: i64, group: &str, sid: &str, opened: i64, tf: &str, now: f64) -> Result<Option<f64>, ()> {
+pub(crate) async fn ktr_on(data: &Path, http: &reqwest::Client, aid: i64, group: &str, sid: &str, opened: i64, tf: &str, now: f64) -> Result<Option<f64>, ()> {
     let span = sess::tf_min(tf) * 60;
     if now < (opened + span) as f64 {
         return Ok(None);
