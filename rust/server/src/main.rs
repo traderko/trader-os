@@ -51,6 +51,7 @@ mod tg;
 mod tgcmd;
 mod tgset;
 mod sv;
+mod views;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -930,12 +931,13 @@ const SHADOW: [&str; 0] = [];
 
 /// 그림자에서 0 차이로 넘어온 주소 (v0.18.248) - Rust 가 먼저 답하고, Python 이 30초에 한 번 뒤에서 같은 답을 내 맞춰 봄
 ///   다르면(다시 물어도 다르면) 그 주소만 Python 으로 돌아감 + 텔레그램 알림 (services/rust_server.py watch_check)
-const WATCH: [&str; 14] = [
+const WATCH: [&str; 16] = [
     "GET /accounts/{account_number}/withdraw-rule", "GET /accounts", "GET /accounts/{account_number}/equity-drawdown",
     "GET /trades/{trade_id}", "GET /accounts/default", "GET /backtest/{key}/tags",
     "GET /trade-lock/phrases", "GET /guide", "GET /guide/{name}", "GET /donations",
     "GET /accounts/balance", "GET /accounts/balances",
     "GET /accounts/{account_number}/monthly-report", "GET /accounts/{account_number}/annual-report",
+    "GET /live/forecast", "GET /market/sessions",
 ];
 
 /// 📅 리포트 - 워커 4번 물어 계산 · 워커가 없으면(503) 409 → Python 이 (보관본 · 거래 기록)
@@ -1179,6 +1181,25 @@ async fn rates(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response 
     match worker_get(&s, id, "/rates", &[("symbol", sym.as_str()), ("timeframe", tf.as_str()), ("from_ts", f.as_str()), ("to_ts", t.as_str()), ("is_kst", k)]).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e,
+    }
+}
+
+/// 🔮 GET /rs/live/forecast - 오늘 장 예측 (src/views.rs) · 애매하면 409 → Python
+async fn live_forecast(State(s): State<Shared>) -> Response {
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || views::forecast(&data)).await {
+        Ok(Some(v)) => Json(v).into_response(),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🕰 GET /rs/market/sessions?account_number= - 받은 거래 시간 · 3일 안 종료 (src/views.rs)
+async fn market_sessions(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let Some(n) = q.get("account_number").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || views::market_sessions(&data, &n)).await {
+        Ok(Some(v)) => Json(v).into_response(),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
     }
 }
 
@@ -1525,6 +1546,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-notes/sources", get(note_sources))
         .route("/rs/fx", get(fx_get))
         .route("/rs/mt5/{account_id}/positions", get(mt5_positions))
+        .route("/rs/live/forecast", get(live_forecast))
+        .route("/rs/market/sessions", get(market_sessions))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
             let ts: Vec<f64> = v["t"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
             Json(json!(ts.iter().map(|t| json!({"asia": sess::session_open("asia", *t), "euro": sess::session_open("euro", *t), "us": sess::session_open("us", *t), "cur": sess::current_session(*t)})).collect::<Vec<_>>()))
