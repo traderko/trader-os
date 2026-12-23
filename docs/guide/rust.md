@@ -89,6 +89,15 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 상태 `data/wallets_state.json` 은 같은 모양 · `/잔고` 명령 · 은행 조회 · 오래된 은행 잔액 알림은 그대로 Python
 - 끄기: `data/rust_wallets.off`
 
+## ⚙️ 설정 저장 (`src/settings.rs`)
+
+- `data/settings.json` 은 Rust 가 저장 - 합치기 · 예전 형식 옮기기 · 확인 규칙(잠금 · 텔레그램 · 지침 · 구간 · 출금 …)을 Python(services/settings_service.py)에서 옮김
+- 저장할 때마다 Python 도 똑같이 계산해 함께 보냄 → **같을 때만** Rust 가 저장 · 확인 규칙에 걸리면 같은 말로 거절
+  - 다르면 한 번 더 맞춰 보고, 그래도 다르면 서버를 다시 켤 때까지 Python 이 저장 + `logs/rust_settings.log` · `/update` '⚙️ 설정 저장'
+  - Rust 가 없거나 애매한 값(밑줄 숫자 등)이면 Python 이 저장 · 끄기: `data/rust_settings.off`
+- 기본값은 `src/settings_defaults.json` (Python DEFAULTS 와 같아야 함 - 다르면 위의 맞춰 보기에서 걸림)
+- 시험: 무작위 설정 바꾸기 19,000번 - Python 과 다름 0
+
 ## ⚖️ /비중 · 📉 /손실률 (`src/tgset.rs`)
 
 - 보기 · 바꾸기를 Rust 가 (저장은 Python - 설정 확인 규칙 그대로) · /비중 잔고는 평가금 기록(equity.db) · /손실률 평가손익은 워커에게 바로

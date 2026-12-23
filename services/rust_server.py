@@ -480,6 +480,13 @@ async def status_line() -> str:
     ll = live_line()
     if ll:
         line += "\n" + ll
+    try:
+        from services.settings_service import RS_SAVE
+        if RS_SAVE["rust"] or RS_SAVE["python"] or RS_SAVE["diff"]:
+            line += (f"\n⚙️ 설정 저장: Rust {RS_SAVE['rust']}번 · Python {RS_SAVE['python']}번"
+                     + (" · Python 과 달라 지금은 Python 이 저장 (logs\\rust_settings.log)" if RS_SAVE["off"] else ""))
+    except Exception:
+        pass
     fl = front_line()
     if fl:
         line += "\n" + fl

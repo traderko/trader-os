@@ -1,0 +1,267 @@
+{
+ "lock": {
+  "enabled": true,
+  "checkin_enabled": true,
+  "consec_loss_enabled": true,
+  "sessions_enabled": true,
+  "consec_loss_threshold": 3,
+  "consec_loss_lookback_hours": 24,
+  "consec_loss_unlock_minutes": 60,
+  "whipsaw_enabled": false,
+  "whipsaw_v2": true,
+  "whipsaw_lock_minutes": 60,
+  "whipsaw_lookback_hours": 6,
+  "checkin_rules": [
+   {
+    "id": "night",
+    "name": "새벽",
+    "enabled": true,
+    "start_min": 0,
+    "end_min": 420,
+    "mode": "minutes",
+    "every": 30
+   }
+  ],
+  "checkin_default": {
+   "mode": "bars",
+   "every": 2
+  },
+  "sessions": [
+   {
+    "id": "asia",
+    "name": "아시아장",
+    "enabled": true,
+    "start_min": 60,
+    "end_min": 600,
+    "weekdays": [
+     3,
+     4
+    ],
+    "event_days": true,
+    "unlock_minutes": 30,
+    "event_key_only": true
+   }
+  ],
+  "manual_lock_max_minutes": 1440,
+  "weekend_off": true,
+  "daily_loss_enabled": false,
+  "daily_loss_warn_pct": 5,
+  "daily_loss_block_pct": 7,
+  "daily_loss_close_pct": 10
+ },
+ "telegram": {
+  "bot_token": "",
+  "chat_id": "",
+  "live_enabled": true,
+  "live_interval_sec": 10,
+  "live_position": "top",
+  "live_grid_button": false,
+  "trade_sim": true,
+  "trade_sim_mult": [
+   10
+  ],
+  "trade_batch_sec": 3,
+  "reason_remind": {
+   "enabled": false,
+   "mode": "times",
+   "times": [
+    "22:00"
+   ],
+   "every_hours": 2,
+   "start": "08:00",
+   "end": "23:00",
+   "lookback_hours": 24
+  }
+ },
+ "access": {
+  "mode": "open",
+  "password_hash": "",
+  "session_days": 30
+ },
+ "guidelines": {
+  "enabled": true,
+  "cooldown_min": 30,
+  "entry_gap_sec": 60,
+  "sync_phrases": false,
+  "items": [
+   "돈을 가져오는 매매가 아닌 돈을 주는 매매를 하고 있는가?",
+   "손실보다 수익을 먼저 생각하고 있는가?",
+   "길게 먹는 것이 내 실력이라고 생각하고 있는가?",
+   "예수금을 숫자가 아닌 생활비라고 생각하고 있는가?",
+   "도 닦는다는 심정으로 거래에 임하고 있는가?",
+   "자기확신과 욕심으로 손절 세팅을 하지 않았는가?",
+   "시간 당 수십 번의 거래를 하고 있는가?",
+   "차트에서 보여준 근거보다 나의 희망회로가 더 우선시되는가?",
+   "시간봉보다 분봉을 메인으로 보고 있는가?",
+   "도파민 뇌동매매, 복수매매를 하고 있는가?",
+   "미장 직전후, 지표발표를 앞두고 포지션 정리를 하였는가?",
+   "나의 최대손실 비율을 허용하였는가?",
+   "시나리오가 없는 매매를 하고 있는가?",
+   "되돌리지 않고, 바로 가지 않는 곳에서 비중을 키웠는가?",
+   "너무 많은 손실을 감내하고 있는가?",
+   "목요일(지표발표일) 아시아장에서 역매매하고 있는가?"
+  ],
+  "rules": {
+   "revenge": {
+    "enabled": true,
+    "text": "도파민 뇌동매매, 복수매매를 하고 있는가?",
+    "minutes": 10
+   },
+   "overtrade": {
+    "enabled": true,
+    "text": "시간 당 수십 번의 거래를 하고 있는가?",
+    "count": 5,
+    "minutes": 60
+   },
+   "no_sl": {
+    "enabled": true,
+    "text": "자기확신과 욕심으로 손절 세팅을 하지 않았는가?",
+    "seconds": 60,
+    "repeat": 0
+   },
+   "event_hold": {
+    "enabled": true,
+    "text": "장 시작(아시아·유로·미장) 직전, 지표발표를 앞두고 포지션 정리를 하였는가?",
+    "minutes": 30,
+    "repeat": 10,
+    "asia_open": true,
+    "euro_open": true,
+    "us_open": true
+   },
+   "margin_use": {
+    "enabled": true,
+    "text": "되돌리지 않고, 바로 가지 않는 곳에서 비중을 키웠는가?\n너무 많은 손실을 감내하고 있는가?",
+    "levels": [
+     10,
+     20,
+     30
+    ],
+    "repeat": 0
+   },
+   "float_loss": {
+    "enabled": true,
+    "text": "손절 계획대로 버티고 있는가, 아니면 희망으로 버티고 있는가?",
+    "levels": [
+     5,
+     10,
+     20
+    ],
+    "repeat": 0
+   },
+   "loss_warn": {
+    "enabled": true,
+    "text": "나의 최대손실 비율을 허용하였는가?\n너무 많은 손실을 감내하고 있는가?"
+   },
+   "same_price": {
+    "enabled": true,
+    "text": "차트에서 보여준 근거보다 나의 희망회로가 더 우선시되는가?",
+    "minutes": 30,
+    "count": 3,
+    "pct": 0.2
+   },
+   "size_jump": {
+    "enabled": true,
+    "text": "되돌리지 않고, 바로 가지 않는 곳에서 비중을 키웠는가?",
+    "ratio": 2.0,
+    "lookback": 20
+   },
+   "loss_aversion": {
+    "enabled": true,
+    "text": "지금 진입은 '벌려고' 하는가, '잃기 싫어서·잃은 걸 메우려고' 하는가?\n손절 라인이 아니라 내 본전 가격을 보고 있지는 않은가?",
+    "min_score": 2,
+    "minutes": 30,
+    "streak": 3,
+    "ratio": 1.5
+   },
+   "asia_counter": {
+    "enabled": true,
+    "text": "목요일·금요일·지표발표일 아시아장에서 역매매하고 있는가?",
+    "weekdays": [
+     3,
+     4
+    ],
+    "event_days": true
+   },
+   "first_entry": {
+    "enabled": true,
+    "text": "",
+    "count": 2
+   },
+   "random_items": {
+    "enabled": false,
+    "text": "",
+    "count": 1,
+    "gap_min": 60,
+    "gap_max": 180,
+    "start": "08:00",
+    "end": "23:00",
+    "weekdays": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ]
+   }
+  }
+ },
+ "oanda": {
+  "token": "",
+  "env": "practice"
+ },
+ "grid": {
+  "ktr_stop_gap": 1.0,
+  "min_gap_ktr": 1.0,
+  "addon_auto": false,
+  "addon_ask": true,
+  "addon_tf": "10m",
+  "addon_mult": 1.0,
+  "addon_n": 1,
+  "addon_lot": "fill",
+  "addon_sl_follow": true,
+  "addon_src": "mt5"
+ },
+ "events": {
+  "highlight": [
+   "FOMC",
+   "금리",
+   "연준 의장",
+   "파월",
+   "워시",
+   "실업수당",
+   "원유",
+   "비농업",
+   "실업률",
+   "CPI",
+   "소비자물가",
+   "PCE",
+   "GDP",
+   "Federal Funds",
+   "Fed Chair",
+   "Powell",
+   "Warsh",
+   "Non-Farm",
+   "Unemployment",
+   "Crude Oil",
+   "PPI",
+   "생산자물가",
+   "JOLTS",
+   "구인"
+  ]
+ },
+ "pnl": {
+  "withdraw_pct": 50,
+  "donate_enabled": false,
+  "donate_pct": 10
+ },
+ "display": {
+  "krw": false,
+  "krw_balance": false,
+  "krw_sltp": true
+ },
+ "admin_remote": {
+  "enabled": false,
+  "password_hash": "",
+  "session_days": 7
+ }
+}

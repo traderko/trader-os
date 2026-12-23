@@ -690,11 +690,79 @@ def _validate_checkin_rules(rules) -> list[dict]:
     return out
 
 
+# ⚙️ 설정 저장은 Rust 가 (rust/server/src/settings.rs) - Python 도 똑같이 계산해 함께 보내고, 결과가 같을 때만 Rust 가 저장
+#   다르면 (한 번 더 맞춰 본 뒤) 서버를 다시 켤 때까지 Python 이 저장 + logs/rust_settings.log · Rust 가 없거나 애매하면 Python 이
+#   끄기: data/rust_settings.off
+RS_SAVE = {"rust": 0, "python": 0, "diff": 0, "off": False}
+
+
+def _rs_log(msg: str) -> None:
+    try:
+        from datetime import datetime, timedelta, timezone
+        os.makedirs(os.path.join(BASE_DIR, "logs"), exist_ok=True)
+        with open(os.path.join(BASE_DIR, "logs", "rust_settings.log"), "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now(timezone(timedelta(hours=9))):%Y-%m-%d %H:%M:%S}] {msg}\n")
+    except OSError:
+        pass
+
+
+def _rust_save(patch: dict, expect) -> str | None:
+    """'saved' (Rust 가 저장) · 'error' (둘 다 같은 확인 실패) · 'diff' · None (Rust 가 못 함 → Python 이)"""
+    if RS_SAVE["off"] or os.path.exists(os.path.join(DATA_DIR, "rust_settings.off")):
+        return None
+    try:
+        from services import rust_server
+        if not rust_server.available():
+            return None
+        import httpx
+        r = httpx.post(rust_server.BASE + "/rs/settings/update", json={"patch": patch, "expect": expect}, timeout=5)
+    except Exception:
+        return None
+    try:
+        j = r.json()
+    except ValueError:
+        return None
+    if r.status_code == 200 and j.get("ok"):
+        return "saved"
+    if r.status_code == 400:
+        return "error"
+    if r.status_code == 409 and "diff" in j:
+        _rs_log(f"다름: {j.get('diff')}\n  patch={json.dumps(patch, ensure_ascii=False, default=str)[:2000]}\n"
+                f"  Python={json.dumps(expect, ensure_ascii=False, default=str)[:20000]}\n  Rust  ={json.dumps(j.get('rust'), ensure_ascii=False, default=str)[:20000]}")
+        return "diff"
+    return None
+
+
 def update_settings(patch: dict) -> dict:
     """일부 항목만 받아서 합친 뒤 검증하고 저장. 저장된 전체 설정을 돌려준다."""
     global _cache, _cache_mtime
-    merged = _deep_merge(get_settings(), _migrate_legacy(copy.deepcopy(patch)))
-    _validate(merged)
+    for attempt in range(2):
+        merged = _deep_merge(get_settings(), _migrate_legacy(copy.deepcopy(patch)))
+        err = None
+        try:
+            _validate(merged)
+        except SettingsError as e:
+            err = e
+        res = _rust_save(patch, {"error": str(err)} if err else merged)
+        if res == "diff" and attempt == 0:
+            with _lock:                                   # 그 사이 다른 곳에서 저장했을 수 있음 → 새로 읽어 한 번 더
+                _cache = None
+                _cache_mtime = None
+            continue
+        break
+    if res == "diff":
+        RS_SAVE["diff"] += 1
+        RS_SAVE["off"] = True
+        _rs_log("→ 이제 Python 이 저장 (서버를 다시 켤 때까지)")
+    if err is not None:
+        raise err
+    if res == "saved":
+        RS_SAVE["rust"] += 1
+        with _lock:
+            _cache = None
+            _cache_mtime = None
+        return get_settings()
+    RS_SAVE["python"] += 1
 
     os.makedirs(DATA_DIR, exist_ok=True)
     tmp = SETTINGS_PATH + ".tmp"

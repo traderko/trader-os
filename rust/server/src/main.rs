@@ -42,6 +42,7 @@ mod withdraw;
 mod wallets;
 mod front;
 mod tshadow;
+mod settings;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -407,6 +408,34 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Err(r) => r,
+    }
+}
+
+/// ⚙️ 설정 저장 (src/settings.rs) - {patch, expect?: Python 이 계산한 결과(저장 전 전체) 또는 {"error": 말}, dry?}
+///   같으면 Rust 가 저장 → {"ok": true, "settings": …} · 확인 규칙에 걸리면 400 {"detail"} · 애매하면 409 {"fallback"} · Python 과 다르면 409 {"diff", "rust"}
+async fn settings_update(State(s): State<Shared>, Json(v): Json<Value>) -> Response {
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let patch = v.get("patch").cloned().unwrap_or(Value::Null);
+        let dry = v.get("dry").and_then(|x| x.as_bool()).unwrap_or(false);
+        let exp = v.get("expect");
+        let exp_err = exp.and_then(|e| e.get("error")).and_then(|x| x.as_str()).map(|x| x.to_string());
+        let exp_val = exp.filter(|_| exp_err.is_none());
+        match settings::update(&data, &patch, dry, exp_val) {
+            Ok(st) => if exp_err.is_some() { Err((StatusCode::CONFLICT, json!({"diff": "Python=확인 실패 · Rust=통과"}))) } else { Ok(json!({"ok": true, "settings": st})) },
+            Err(settings::E::Bad(m)) => match exp_err {
+                Some(pe) if pe != m => Err((StatusCode::CONFLICT, json!({"diff": "확인 실패 말이 다름", "rust": m}))),
+                None if exp.is_some() => Err((StatusCode::CONFLICT, json!({"diff": "Python=통과 · Rust=확인 실패", "rust": m}))),
+                _ => Err((StatusCode::BAD_REQUEST, json!({"detail": m}))),
+            },
+            Err(settings::E::Unsure(m)) => Err((StatusCode::CONFLICT, json!({"fallback": m}))),
+            Err(settings::E::Diff(rv)) => Err((StatusCode::CONFLICT, json!({"diff": "결과가 다름", "rust": rv}))),
+        }
+    }).await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err((c, v))) => (c, Json(v)).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"fallback": "작업 실패"}))).into_response(),
     }
 }
 
@@ -1061,6 +1090,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
+        .route("/rs/settings/update", axum::routing::post(settings_update))
+        .route("/rs/settings/defaults", get(|| async { Json(settings::defaults().clone()) }))
         .route("/rs/trades", get(trades_list))
         .route("/rs/trades/{trade_id}", get(trade_one))
         .route("/rs/accounts/default", get(account_default))
