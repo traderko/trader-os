@@ -124,6 +124,7 @@ async fn with_db_write<T: Send + 'static>(
     let r = tokio::task::spawn_blocking(move || -> rusqlite::Result<Result<T, (StatusCode, String)>> {
         let mut c = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         c.busy_timeout(std::time::Duration::from_secs(5))?;
+        c.execute_batch("PRAGMA foreign_keys=ON")?;    // Python(db/session.py)과 같게 - 없는 거래 · 근거를 가리키면 실패
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let out = f(&tx)?;
         if out.is_ok() {
@@ -383,7 +384,7 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 18] = [
+const ROUTES: [&str; 20] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
@@ -391,7 +392,78 @@ const ROUTES: [&str; 18] = [
     "GET /notes", "GET /trade-groups/{group_id}",
     "GET /lock/loss-events", "GET /trade-notes/sources",
     "PUT /live/prefs", "PUT /live/drawings/{group}", "PUT /notes",
+    "PUT /trade-tags", "PUT /trade-notes",
 ];
+
+/// JSON 정수만 (Python pydantic 은 "5" · 5.0 도 받지만 그런 건 Python 에게)
+fn strict_int(v: Option<&Value>) -> Option<i64> {
+    v.and_then(|x| if x.is_i64() { x.as_i64() } else { None })
+}
+
+/// 🏷 PUT /rs/trade-tags {trade_id, tag_ids} - 그 거래의 근거를 통째로 바꿈 (api/trade_tag.py update_trade_tags)
+async fn trade_tags_replace(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    let tid = strict_int(v.get("trade_id"));
+    let tags: Option<Vec<i64>> = v.get("tag_ids").and_then(|a| a.as_array()).and_then(|a| a.iter().map(|x| strict_int(Some(x))).collect());
+    let (Some(tid), Some(tags)) = (tid, tags) else { return err(StatusCode::CONFLICT, "모양이 애매해요 - Python 이 저장") };
+    let r = with_db_write(&s, move |tx| {
+        tx.execute("DELETE FROM trade_tag_map WHERE trade_tag_map.trade_id = ?", [tid])?;
+        for t in &tags {
+            tx.execute("INSERT INTO trade_tag_map (trade_id, tag_id, auto) VALUES (?, ?, NULL)", [tid, *t])?;
+        }
+        Ok(Ok(()))
+    })
+    .await;
+    match r {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// 📝 PUT /rs/trade-notes {trade_id, time_frame, entry_reason?, …} - 이미 있는 메모 고치기만 (api/trade_note.py upsert_note)
+///   새 메모 만들기는 Python 이 (만든 시각 기본값이 Python 쪽에만 있음) → 없으면 409
+async fn trade_note_update(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(v)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    let (Some(tid), Some(tf)) = (strict_int(v.get("trade_id")), strict_int(v.get("time_frame"))) else {
+        return err(StatusCode::CONFLICT, "모양이 애매해요 - Python 이 저장");
+    };
+    let mut sets: Vec<(&'static str, rusqlite::types::Value)> = vec![("trade_id", rusqlite::types::Value::Integer(tid)), ("time_frame", rusqlite::types::Value::Integer(tf))];
+    for k in ["entry_reason", "exit_reason", "loss_reason", "memo"] {
+        match v.get(k) {
+            None => {}
+            Some(Value::Null) => sets.push((k, rusqlite::types::Value::Null)),
+            Some(Value::String(t)) => sets.push((k, rusqlite::types::Value::Text(t.clone()))),
+            Some(_) => return err(StatusCode::CONFLICT, "모양이 애매해요 - Python 이 저장"),
+        }
+    }
+    let r = with_db_write(&s, move |tx| {
+        let id: Option<i64> = match tx.query_row("SELECT id FROM trade_notes WHERE trade_notes.trade_id = ?", [tid], |r| r.get(0)) {
+            Ok(v) => Some(v),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => return Err(e),
+        };
+        let Some(id) = id else { return Ok(Err((StatusCode::CONFLICT, "새 메모 - Python 이 만듦".to_string()))) };
+        let sql = format!("UPDATE trade_notes SET {} WHERE id = ?", sets.iter().map(|(k, _)| format!("{k} = ?")).collect::<Vec<_>>().join(", "));
+        let mut args: Vec<rusqlite::types::Value> = sets.into_iter().map(|(_, v)| v).collect();
+        args.push(rusqlite::types::Value::Integer(id));
+        tx.execute(&sql, rusqlite::params_from_iter(args))?;
+        let row = tx.query_row(
+            "SELECT id, trade_id, time_frame, entry_reason, exit_reason, loss_reason, memo, created_at, updated_at FROM trade_notes WHERE id = ?",
+            [id],
+            |r| Ok(json!({
+                "id": r.get::<_, i64>(0)?, "trade_id": r.get::<_, Option<i64>>(1)?, "time_frame": r.get::<_, Option<i64>>(2)?,
+                "entry_reason": r.get::<_, Option<String>>(3)?, "exit_reason": r.get::<_, Option<String>>(4)?, "loss_reason": r.get::<_, Option<String>>(5)?,
+                "memo": r.get::<_, Option<String>>(6)?, "created_at": iso_utc(r.get::<_, Option<String>>(7)?), "updated_at": iso_utc(r.get::<_, Option<String>>(8)?),
+            })),
+        )?;
+        Ok(Ok(row))
+    })
+    .await;
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
 
 fn fail(f: writes::Fail) -> Response {
     match f {
@@ -593,8 +665,9 @@ fn app(state: Shared) -> Router {
         .route("/rs/health", get(health))
         .route("/rs/backtest", get(backtest_list))
         .route("/rs/backtest/{key}", get(backtest_one))
-        .route("/rs/trade-tags", get(trade_tags))
+        .route("/rs/trade-tags", get(trade_tags).put(trade_tags_replace))
         .route("/rs/trade-tags/usage", get(trade_tags_usage))
+        .route("/rs/trade-notes", axum::routing::put(trade_note_update))
         .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename))
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
