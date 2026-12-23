@@ -351,6 +351,11 @@ class TelegramLive:
         self.pos_groups: list[tuple] = []         # (계좌id, 계좌번호, 종목, 방향 0/1, 대표 티켓, 개수, SL/TP 제각각) - SL/TP 버튼용
         self.pending: dict[str, dict] = {}        # 대화방별 '문구 입력 기다리는 중'
         self.wd_cache: dict[int, tuple[float, str]] = {}   # 계좌별 출금 가능 줄 (1분마다 새로 계산)
+        # 🦀 Rust 가 봇 메시지를 받는 중이면 True - Python 은 getUpdates 를 쉬고, Rust 가 넘겨준 것만 처리 (inject)
+        self.rust_poll = False
+        self._polling = False
+        self._client: httpx.AsyncClient | None = None
+        self._inject_lock = asyncio.Lock()
 
     async def _withdraw_line(self, a) -> str:
         """오늘 출금 가능 (웹 손익 탭 출금 카드와 같은 계산) - 잔고 기록을 여러 번 읽어서 1분에 한 번만,
@@ -1522,591 +1527,645 @@ class TelegramLive:
             if confirm:
                 offsets[key] = seen + 1
                 changed = True
-            msg = u.get("message")
-            try:
-                if msg and msg.get("chat"):
-                    chat = msg["chat"]
-                    if not msg.get("pinned_message"):          # 고정 안내 줄은 무시
-                        note_message(chat["id"], msg.get("message_id"))
-                    name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) or chat.get("username") or ""
-                    recent_chats[:] = [c for c in recent_chats if c["chat_id"] != str(chat["id"])][-4:]
-                    recent_chats.append({"chat_id": str(chat["id"]), "name": name, "at": time.time()})
-                    raw = (msg.get("text") or "").strip()
-                    text = raw.lower()
-                    cid = str(chat["id"])
-                    from services import rooms as _rooms
-                    mine = _rooms.trusted(cid)                     # 메인 + 내가 정한 알림 전용 방 (근거 · 매물대 · 일지 · 현황 · 흐름) - 명령 · 버튼 다 됨
-                    in_room = in_jr = False
-                    _w = raw.split()
-                    _ask_help = (mine and len(_w) >= 2 and _w[0].startswith("/") and _w[1].lower() in ("도움말", "help")
-                                 and _w[0].lower().split("@")[0] not in ("/도움말", "/help"))
-                    _help_done = False
-                    if _ask_help:                                # '/증거금 도움말' - 그 기능 가이드 (services/telegram_help.py)
-                        from services import telegram_help
-                        _help_done = await telegram_help.for_command(self, client, token, cid, _w[0].split("@")[0])
-                    if _help_done:
-                        pass
-                    elif mine and (text.startswith("/묶기") or text.startswith("/batch")):
-                        from services import telegram_batch     # 나눠 체결 알림 묶기 시간 · 최근 체결 기록
-                        await telegram_batch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/노트") or text.startswith("/notes")):
-                        from services import notes                # 📘 나의 노트 (data/notes.md)
-                        await notes.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/시나리오") or text.startswith("/scenario")):
-                        from services import scenario             # 🧭 오늘 시나리오 (주봉 ~ 1시간봉 · 매물대)
-                        asyncio.get_running_loop().create_task(
-                            scenario.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
-                    elif mine and (text.startswith("/수렴") or text.startswith("/squeeze")):
-                        from services import bb_squeeze           # 4·8시간봉 볼린저 수렴 뒤 원래 추세 검증
-                        asyncio.get_running_loop().create_task(
-                            bb_squeeze.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
-                    elif mine and (text.startswith("/손절원인") or text.startswith("/losscause")):
-                        from services import loss_cause           # 손절 원인 ①~④ (지킬님 4가지)
-                        asyncio.get_running_loop().create_task(
-                            loss_cause.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
-                    elif mine and (text.startswith("/목표") or text.startswith("/target")):
-                        from services import profit_lock          # 오늘 목표 이익 잠금
-                        await profit_lock.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/트레일") or text.startswith("/trail")):
-                        from services import trail_sl             # 이익 중 자동 스탑 (본절 이동 · 트레일링)
-                        await trail_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/자동손절") or text.startswith("/autosl")):
-                        from services import auto_sl              # 자동 손절 켜기 · 끄기 · 배수 · 최대 %
-                        await auto_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/예측") or text.startswith("/forecast")):
-                        from services import forecast           # 오늘 장 예측 (일봉 · 주봉) · 내 예측
-                        await forecast.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/장성격") or text.startswith("/regime")):
-                        from services import regime             # 장 성격 · 내 판단 · 알림 설정
-                        await regime.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/점검표") or text.startswith("/checklist")):
-                        from services import checklist7         # 단타 점검표 (5분봉 · 1시간봉 · 일봉)
-                        await checklist7.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/우위표") or text.startswith("/edge")):
-                        from services import edge_table          # 더캔이지추격깨 우위표
-                        await edge_table.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/백업") or text.startswith("/backup")):
-                        from services import backup             # 지금 백업 · 매일 자동 백업 켜기 · 끄기
-                        await backup.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/기부") or text.startswith("/donate")):
-                        from services import donation            # 기부 기록 넣기 · 목록 · 지우기 + 기부 몫 (했음 · 켜기 · 비율 → services/donate.py)
-                        await donation.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/베스트") or text.startswith("/best")):
-                        from datetime import timedelta as _td
-                        from services import journal as _jr          # 🏆 잘한 · 잘못한 묶음 (지난 며칠 · 기본 30)
-                        _w = raw.split()[1:]                             # /베스트 [일수] [개수] - 예: /베스트 90 10 · /베스트 10개 · /베스트 90일
-                        _n, _k, _plain, _m = 30, 5, [], False
-                        for _x in _w:
-                            if _x in ("금액", "돈", "$", "money"):    # /베스트 90 10 금액 → 수익금 순
-                                _m = True
-                            elif _x.endswith("개") and _x[:-1].isdigit():
-                                _k = int(_x[:-1])
-                            elif _x.endswith("일") and _x[:-1].isdigit():
-                                _n = int(_x[:-1])
-                            elif _x.isdigit():
-                                _plain.append(int(_x))
-                        if _plain:
-                            _n = _plain[0]
-                        if len(_plain) > 1:
-                            _k = _plain[1]
-                        _n = max(1, min(_jr.RANK_MAX_DAYS, _n))
-                        _k = max(1, min(20, _k))
-                        _to = _jr.trading_day()
-                        await self._send(client, token, cid, __import__("services.tg_text", fromlist=["cut"]).cut(_jr.rank_text(await _jr.ranked(_to - _td(days=_n - 1), _to, None, _k, money=_m), _k)))
-                    elif mine and (text.startswith("/장기") or text.startswith("/matouch")):
-                        from services import ma_touch            # 3분 · 5분 120이평 터치 알림 설정
-                        await ma_touch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/쌍봉") or text.startswith("/double")):
-                        from services import double_pattern      # 더블탑 · 더블바텀 알림 설정
-                        await double_pattern.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/되돌림") or text.startswith("/retrace")):
-                        from services import retrace             # 1시간봉 되돌림 · 알림 설정
-                        await retrace.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/물타기") or text.startswith("/noavg")):
-                        from services import no_avg             # 물타기 차단 켜기 · 끄기
-                        await no_avg.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/손절없음") or text.startswith("/nosl")):
-                        from services import nosl_guard         # 손절 없는 포지션 자동청산 켜기 · 끄기 · %
-                        await nosl_guard.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/체결차트") or text.startswith("/tradechart")):
-                        from services import trade_chart            # 진입 · 청산 뒤 차트 그림 (5분 · 1시간)
-                        await trade_chart.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/알림방") or text.startswith("/alertroom")):
-                        from services import rooms              # 알림마다 보낼 방 고르기 · 내 방 만들기
-                        await rooms.cmd_route(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/중요도") or text.startswith("/alerts")):
-                        from services import alert_level        # 알림 중요도 🔴 긴급 · 🟠 중요 · ⚪ 보통 · 🔕 조용
-                        await alert_level.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/도움말") or text.startswith("/help")):
-                        from services import telegram_help      # 가이드 목차 · 문서 (docs/guide)
-                        await telegram_help.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and text.startswith("/unlock"):
-                        await self.start_unlock(client, token, cid, None)
-                    elif mine and text.startswith("/update"):
-                        await self.show_update(client, token, cid)
-                    elif mine and text.startswith("/sim"):
-                        await self.sim(client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and text.startswith("/calc"):
-                        await self.calc(client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/복리") or text.startswith("/compound")):
-                        from services import compound                # 💹 복리 계산기 (웹 분석 탭 💹 복리 와 같은 계산)
-                        await compound.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/구간120") or text.startswith("/ma120")):
-                        from services import telegram_grid          # 🧱 120이평 구간 (3분 장기이평)
-                        await telegram_grid.cmd_ma120(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and text.startswith("/grids"):
-                        from services import telegram_grid
-                        await telegram_grid.cmd_grids(self, client, token, cid)
-                    elif mine and text.startswith("/grid"):
-                        from services import telegram_grid
-                        await telegram_grid.cmd_grid(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and text.startswith("/ktr"):
-                        from services import telegram_grid
-                        _a = raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""
-                        if any(w in _a for w in ("최근", "7일", "일주일", "브리핑", "brief", "recent")):
-                            from services import ktr_brief      # 최근 7거래일 KTR · 장 시작 브리핑 켜기·끄기
-                            await ktr_brief.cmd(self, client, token, cid, _a)
-                        else:
-                            await telegram_grid.cmd_ktr(self, client, token, cid, _a)
-                    elif mine and (text.startswith("/매물대방") or text.startswith("/zoneroom") or text.startswith("/트뷰방") or text.startswith("/tvroom")):
-                        from services import rooms                # 📍 매물대 알림만 받는 방 (서버 계산 · 트뷰 웹훅)
-                        await rooms.cmd(self, client, token, cid, "tv", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
-                        from services import zones              # 매물대 표시 · 도착 알림
-                        await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif (mine or in_jr) and (text.startswith("/일지") or text.startswith("/journal")) and not (text.startswith("/일지방") or text.startswith("/journalroom")):
-                        from services import journal              # 매매일지 자동 차트 (5분 · 1시간 + 표 + 규칙 점검)
-                        asyncio.get_running_loop().create_task(
-                            journal.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
-                    elif mine and (text.startswith("/비중") or text.startswith("/size")):
-                        from services import size_rule            # 비중 1% 규칙 (진입 알림에 기준의 몇 배인지)
-                        await size_rule.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/원화") or text.startswith("/krw")):
-                        from services import fx                 # 원화 표시 켜고 끄기
-                        await fx.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/역방향") or text.startswith("/countertrend")):
-                        from services import countertrend       # 역방향 진입 경고 켜고 끄기 · 기준
-                        await countertrend.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/날씨") or text.startswith("/weather")):
-                        from services import weather_brief      # 아침 날씨 · 동네 · 알림 시각
-                        await weather_brief.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/컨디션") or text.startswith("/condition")):
-                        from services import weather_brief      # 컨디션 기록 · 컨디션별 손익
-                        await weather_brief.cmd_condition(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/손실률") or text.startswith("/lossrate")):
-                        from services import float_loss
-                        await float_loss.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/증거금") or text.startswith("/margin")):
-                        from services import margin_alert       # 증거금 사용률 알림 켜기·끄기 · 단계
-                        await margin_alert.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/봉") or text.startswith("/bars")):
-                        from services import bar_export          # 과거 봉 zip 으로 받기 (연구용)
-                        await bar_export.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/현황방") or text.startswith("/liveroom")):
-                        from services import rooms                # 📊 실시간 현황만 있는 방
-                        await rooms.cmd(self, client, token, cid, "live", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                        self.force.set()
-                    elif mine and (text.startswith("/흐름방") or text.startswith("/flowroom")):
-                        from services import rooms                # 📈 장 흐름 알림 방 (원웨이 · 장 성격 · 우위표 …)
-                        await rooms.cmd(self, client, token, cid, "flow", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/일지방") or text.startswith("/journalroom")):
-                        from services import rooms                # 📒 매매일지 그림만 받는 방
-                        await rooms.cmd(self, client, token, cid, "journal", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/근거방") or text.startswith("/reasonroom")):
-                        from services import reason_room          # 📝 진입 · 청산 근거만 받는 대화방
-                        await reason_room.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif (mine or in_room) and (text.startswith("/근거") or text.startswith("/reasons")):
-                        from services import telegram_tags
-                        await telegram_tags.cmd_reasons(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/지표") or text.startswith("/events")):
-                        from services import telegram_events
-                        await telegram_events.cmd_events(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/문구") or text.startswith("/phrases")):
-                        from services import telegram_phrases
-                        await telegram_phrases.cmd_phrases(self, client, token, cid)
-                    elif mine and (text.startswith("/돌파") or text.lower().startswith("/bob") or text.startswith("/breakout")):
-                        from services import breakout
-                        await breakout.cmd(self, client, token, cid)
-                    elif mine and (text.startswith("/잔고") or text.startswith("/wallet")):
-                        from services import wallets
-                        await wallets.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/출금") or text.startswith("/withdraw")):
-                        from services import withdraw_notice
-                        await withdraw_notice.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/서버") or text.startswith("/server")):
-                        from services import telegram_server
-                        await telegram_server.cmd(self, client, token, cid)
-                    elif mine and (text.startswith("/무작위") or text.startswith("/random")):
-                        from services import telegram_guides
-                        await telegram_guides.cmd_random(self, client, token, cid)
-                    elif mine and (text.startswith("/지침") or text.startswith("/guide")):
-                        from services import telegram_guides       # 목록 · 중요도 · 추가 · 고치기 · 지우기 · 규칙
-                        await telegram_guides.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/계좌") or text.startswith("/accounts")):
-                        from services import telegram_accounts
-                        await telegram_accounts.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/잠금") or text.startswith("/lock")):
-                        from services import self_lock
-                        await self_lock.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/표시") or text.startswith("/show")):
-                        _a = raw.split(None, 1)[1].strip() if len(raw.split(None, 1)) > 1 else ""
-                        if _a in ("위", "위로", "고정", "top"):          # /표시 위 · /표시 아래 - 현황 위치
-                            await self.show_button(client, token, cid, "lv:pos:top", None)
-                            await self._send(client, token, cid, "📌 실시간 현황을 <b>맨 위에 고정</b>합니다.")
-                        elif _a in ("아래", "아래로", "bottom"):
-                            await self.show_button(client, token, cid, "lv:pos:bottom", None)
-                            await self._send(client, token, cid, "⬇️ 실시간 현황을 <b>맨 아래</b>로 유지합니다 (다른 메시지가 오면 다시 맨 아래로).")
-                        else:
-                            await self.show_button(client, token, cid, "lv:menu", None)
-                    elif mine and (text.startswith("/원웨이") or text.startswith("/oneway")):
-                        from services import oneway
-                        await oneway.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/손익") or text.startswith("/pnl")):
-                        from services import telegram_report
-                        await telegram_report.cmd(self, client, token, cid, "p", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and (text.startswith("/통계") or text.startswith("/stats")):
-                        from services import telegram_report
-                        await telegram_report.cmd(self, client, token, cid, "s", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
-                    elif mine and text.startswith("/pos"):
-                        await self.show_positions(client, token, cid)
-                    elif mine and text.startswith("/cancel"):
-                        p = self.pending.pop(cid, None)
-                        if p:
-                            await self._send(client, token, cid, {"pos": "SL/TP 설정을 그만뒀습니다.", "grid": "직접 입력을 그만뒀습니다. 설정 메시지의 버튼은 그대로 쓸 수 있습니다.",
-                                              "tag": "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.",
-                                              "phr": "문구 입력을 그만뒀습니다."}
-                                             .get(p.get("type"), "잠금 풀기를 그만뒀습니다."))
-                    elif in_room and raw and not raw.startswith("/") and (self.pending.get(cid) or {}).get("type") == "tag":
-                        from services import telegram_tags
-                        await telegram_tags.text_input(self, client, token, cid, raw)
-                    elif in_room and (text.startswith("/cancel") or text.startswith("/취소")):
-                        if self.pending.pop(cid, None):
-                            await self._send(client, token, cid, "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.")
-                    elif mine and raw and not raw.startswith("/") and cid in self.pending:
-                        if self.pending[cid].get("type") == "pos":
-                            await self.try_pos(client, token, cid, raw)
-                        elif self.pending[cid].get("type") == "grid":
-                            from services import telegram_grid
-                            await telegram_grid.wiz_text(self, client, token, cid, raw)
-                        elif self.pending[cid].get("type") == "tag":
-                            from services import telegram_tags
-                            await telegram_tags.text_input(self, client, token, cid, raw)
-                        elif self.pending[cid].get("type") == "phr":
-                            from services import telegram_phrases
-                            await telegram_phrases.text_input(self, client, token, cid, raw)
-                        else:
-                            await self.try_unlock(client, token, cid, raw, int(msg.get("date") or time.time()))
-                    elif text.startswith("/start") or text.startswith("/id"):
-                        a = await self._call(client, token, "sendMessage", chat_id=chat["id"],
-                                             text=f"이 대화의 chat id: {chat['id']}\n관리 화면 텔레그램 탭의 chat id 칸에 넣으세요.")
-                        if a.get("ok"):
-                            note_message(chat["id"], a["result"]["message_id"])
-                        if not a.get("ok"):
-                            print(f"[telegram-live] /start 답장 실패: {a.get('description')}")
-                        else:
-                            print(f"[telegram-live] /start 받음 - chat id {chat['id']} ({name})")
-            except Exception as e:                 # 명령 처리 중 오류 - 아무 반응 없이 끝나지 않게 이유를 답장
-                print(f"[telegram-live] 명령 처리 실패: {e!r}")
-                try:
-                    ch = (msg or {}).get("chat") or {}
-                    if ch.get("id") is not None and __import__("services.rooms", fromlist=["trusted"]).trusted(str(ch["id"])):
-                        await self._send(client, token, str(ch["id"]), command_error_text(e))
-                except Exception:
-                    pass
-            cb = u.get("callback_query")
-            if cb:
-                data = cb.get("data") or ""
-                cid = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
-                answer = ""
-                if data == "live:refresh":
-                    self.force.set()
-                    answer = "갱신합니다"
-                elif data.startswith("lv:"):           # 실시간 현황 표시 항목
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        try:
-                            answer = await self.show_button(client, token, cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("unlock:"):
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 잠금을 풀 수 있습니다"
-                    else:
-                        answer = "문구를 보냈습니다"
-                elif data.startswith("pos:"):
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        answer = await self.pos_button(client, token, cid, data)
-                elif data.startswith("m120:"):        # 120이평 터치 알림의 [🧱 이대로 구간 주문] → 미리보기 (services/telegram_grid.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_grid
-                        try:
-                            answer = await telegram_grid.ma120_button(self, client, token, cid, data)
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("grid:") or data.startswith("ktr:") or data.startswith("gw:"):
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_grid
-                        try:
-                            fn = telegram_grid.wiz_button if data.startswith("gw:") else telegram_grid.button
-                            answer = await fn(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("nsl:"):         # 손절 없는 포지션 자동청산 [✋ 버티기] [🗡 지금 청산] (services/nosl_guard.py)
-                    from services import alert_level, nosl_guard
-                    if cid not in alert_level.chats():
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        answer = await nosl_guard.button(self, client, token, cid, data)
-                elif data == "simoff":                # 체결 알림 아래 'N배였다면' 줄 끄기 (다시 켜기: /sim 켜기)
-                    from services import alert_level
-                    if cid not in alert_level.chats():
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        update_settings({"telegram": {"trade_sim": False}})
-                        answer = "🙈 배수 시뮬레이션을 껐어요 - 다시 켜려면 /sim 켜기"
-                        m = cb.get("message") or {}
-                        rows = [r for r in ((m.get("reply_markup") or {}).get("inline_keyboard") or [])
-                                if not any(b.get("callback_data") == "simoff" for b in r)]
-                        await self._call(client, token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
-                                         reply_markup={"inline_keyboard": rows})
-                elif data.startswith("ua:"):          # 🔴 긴급 알림 [✅ 확인] - 다시 알림 멈춤 (services/alert_level.py)
-                    from services import alert_level
-                    if cid not in alert_level.chats():
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        alert_level.ack(data[3:])
-                        answer = "✅ 확인했어요 - 다시 알림을 멈춥니다"
-                        m = cb.get("message") or {}
-                        rows = [r for r in ((m.get("reply_markup") or {}).get("inline_keyboard") or [])
-                                if not any(str(b.get("callback_data", "")).startswith("ua:") for b in r)]
-                        await self._call(client, token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
-                                         reply_markup={"inline_keyboard": rows})
-                elif data.startswith("al:"):          # /중요도 알림마다 중요도 바꾸기 (services/alert_level.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import alert_level
-                        try:
-                            answer = await alert_level.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("tc:"):          # 📈 체결 차트 시간봉 바꾸기 (services/trade_chart.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import trade_chart
-                        try:
-                            answer = await trade_chart.button(cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("ar:"):          # /알림방 알림마다 방 바꾸기 (services/rooms.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import rooms
-                        try:
-                            answer = await rooms.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("hp:"):          # /도움말 가이드 문서 버튼 (services/telegram_help.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_help
-                        try:
-                            answer = await telegram_help.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("wx:") or data.startswith("cond:"):   # 날씨 동네 고르기 · 컨디션 기록 (services/weather_brief.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import weather_brief
-                        try:
-                            answer = await weather_brief.button(self, client, token, cid, data, cb.get("message") or {})
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("ktr7:"):        # 최근 7거래일 KTR (services/ktr_brief.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import ktr_brief
-                        try:
-                            answer = await ktr_brief.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("la:"):          # 손실회피 체크 예·아니오 (services/la_answer.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import la_answer
-                        try:
-                            answer = await la_answer.button(self, client, token, cid, data, cb.get("message") or {})
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("tg:"):          # 체결 알림의 진입·청산 근거 (services/telegram_tags.py) - 메인방 · 📝 근거방
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_tags
-                        try:
-                            answer = await telegram_tags.button_pressed(self, client, token, cid, data,
-                                                                        (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("ev:"):          # /지표 새로고침·주요만 (services/telegram_events.py)
-                    from services import telegram_events
-                    try:
-                        answer = await telegram_events.button(self, client, token, cid, data,
-                                                              (cb.get("message") or {}).get("message_id"))
-                    except Exception as e:
-                        answer = f"실패: {e}"[:190]
-                elif data.startswith("ph:"):          # /문구 확인 문구 관리 (services/telegram_phrases.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_phrases
-                        try:
-                            answer = await telegram_phrases.button(self, client, token, cid, data,
-                                                                   (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("gd:"):          # /지침 중요도 (services/telegram_guides.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_guides
-                        try:
-                            answer = await telegram_guides.button(self, client, token, cid, data,
-                                                                  (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("fx:"):          # /원화 켜기 · 끄기 버튼 (services/fx.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import fx
-                        if data.startswith("fx:s"):
-                            fx.set_sltp(data == "fx:s1")
-                            answer = "예상 SL·TP 원화를 켰습니다" if data == "fx:s1" else "예상 SL·TP 원화를 껐습니다"
-                        elif data.startswith("fx:b"):
-                            fx.set_bal(data == "fx:b1")
-                            answer = "잔고 원화 표시를 켰습니다" if data == "fx:b1" else "잔고 원화 표시를 껐습니다"
-                        else:
-                            fx.set_on(data == "fx:1")
-                            answer = "원화 표시를 켰습니다" if data == "fx:1" else "원화 표시를 껐습니다"
-                elif data.startswith("ac:"):          # /계좌 기본 계좌 바꾸기 (services/telegram_accounts.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_accounts
-                        try:
-                            answer = await telegram_accounts.button(self, client, token, cid, data,
-                                                                    (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("lk:"):          # 스스로 잠그기 (services/self_lock.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import self_lock
-                        try:
-                            answer = await self_lock.button(self, client, token, cid, data,
-                                                            (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("bo:"):          # /BOB 시간봉·기준·켜기 버튼 (services/breakout.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import breakout
-                        try:
-                            answer = await breakout.button(self, client, token, cid, data,
-                                                           (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("ow:"):          # /원웨이 시간봉·켜기 버튼 (services/oneway.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import oneway
-                        try:
-                            answer = await oneway.button(self, client, token, cid, data,
-                                                         (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("rp:"):          # /손익 · /통계 기간 버튼 (services/telegram_report.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_report
-                        try:
-                            answer = await telegram_report.button(self, client, token, cid, data,
-                                                                  (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("mt5:"):         # MT5 재시작 (services/telegram_mt5.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import telegram_mt5
-                        try:
-                            answer = await telegram_mt5.button(self, client, token, cid, data,
-                                                               (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("ad:"):          # 첫 진입 추가 리밋 (services/addon.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import addon
-                        try:
-                            answer = await addon.button(self, client, token, cid, data,
-                                                        (cb.get("message") or {}).get("message_id"))
-                        except Exception as e:
-                            answer = f"실패: {e}"[:190]
-                elif data.startswith("fc:"):           # 오늘 장 예측 - 내 예측 버튼 (services/forecast.py)
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import forecast
-                        answer = await forecast.button(data)
-                elif data.startswith("jr:"):           # /일지 나쁜순 번호 버튼 → 그 묶음 그림 (services/journal.py) - 메인 · 📒 일지방
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        from services import journal
-                        asyncio.get_running_loop().create_task(journal.send_key(self, client, token, cid, data[3:]))
-                        answer = "📒 그림 보내는 중… (처음이면 조금 걸려요)"
-                elif data.startswith("upd:"):
-                    if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
-                        answer = "등록된 대화에서만 쓸 수 있습니다"
-                    else:
-                        answer = await self.update_button(client, token, cid, data,
-                                                          (cb.get("message") or {}).get("message_id"))
-                await self._call(client, token, "answerCallbackQuery", callback_query_id=cb["id"], text=answer)
-                if data.startswith("unlock:") and answer == "문구를 보냈습니다":
-                    try:
-                        await self.start_unlock(client, token, cid, int(data.split(":", 1)[1]))
-                    except ValueError:
-                        pass
+            await self.handle_update(client, token, u)
         self.seen[key] = seen
         if changed:
             self.state.pop("offset", None)   # 예전 형식 (봇 구분 없는 offset)
             self._save()
+
+    # ── 🦀 Rust 가 봇 메시지를 받을 때 (api/internal_router.py /internal/tg-takeover · /internal/tg-update) ──
+    async def rust_takeover(self) -> dict | None:
+        """Rust 가 '이제 내가 받을게' - Python 은 지금 하던 getUpdates 가 끝나길 기다렸다가 쉼.
+        돌려줌: {token, offset} (Rust 가 이어서 받을 위치). 봇이 아직 안 정해졌으면 None"""
+        cfg = telegram_cfg()
+        token, chat_id = cfg["bot_token"], cfg["chat_id"]
+        if not (token and chat_id):
+            return None
+        first = not self.rust_poll
+        try:                                      # Rust 가 '받는 중' 표시를 이미 켠 뒤 부름 → 기억해 둔 상태를 새로 묻게
+            from services import rust_server
+            rust_server._jobs["at"] = 0
+        except Exception:
+            pass
+        self.rust_poll = True
+        for _ in range(70):                       # 롱 폴링(최대 20초 + 여유)이 끝나길
+            if not self._polling:
+                break
+            await asyncio.sleep(0.5)
+        if first:
+            print("[telegram-live] 🦀 Rust 가 봇 메시지를 받음 - Python 은 넘겨받은 것만 처리")
+        key = token.split(":", 1)[0]
+        off = max(self.state.get("offsets", {}).get(key, 0), self.seen.get(key, -1) + 1)
+        return {"token": token, "offset": off}
+
+    async def inject(self, u: dict) -> dict:
+        """Rust 가 받은 메시지 · 버튼 하나 - 이미 처리한 번호면 건너뜀 (Rust 가 다시 보내도 한 번만)"""
+        cfg = telegram_cfg()
+        token = cfg["bot_token"]
+        if not token or not isinstance(u, dict) or not isinstance(u.get("update_id"), int):
+            return {"ok": False}
+        async with self._inject_lock:            # 받은 순서대로 하나씩 (Python 이 직접 받을 때와 같게)
+            key = token.split(":", 1)[0]
+            offsets = self.state.setdefault("offsets", {})
+            seen = self.seen.get(key, offsets.get(key, 0) - 1)
+            if u["update_id"] <= seen:
+                return {"ok": True, "dup": True}
+            self.seen[key] = u["update_id"]
+            offsets[key] = u["update_id"] + 1
+            self.state.pop("offset", None)
+            self._save()
+            status["last_poll_ok"], status["error"] = time.time(), None
+            client = self._client or httpx.AsyncClient()
+            try:
+                await self.handle_update(client, token, u)
+            except Exception as e:
+                print(f"[telegram-live] 🦀 넘겨받은 메시지 처리 오류: {e}")
+        return {"ok": True}
+
+    async def handle_update(self, client: httpx.AsyncClient, token: str, u: dict) -> None:
+        """봇에게 온 메시지 · 버튼 하나 처리 - poll() 과 🦀 Rust 가 넘겨준 것(inject) 이 같이 씀"""
+        msg = u.get("message")
+        try:
+            if msg and msg.get("chat"):
+                chat = msg["chat"]
+                if not msg.get("pinned_message"):          # 고정 안내 줄은 무시
+                    note_message(chat["id"], msg.get("message_id"))
+                name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) or chat.get("username") or ""
+                recent_chats[:] = [c for c in recent_chats if c["chat_id"] != str(chat["id"])][-4:]
+                recent_chats.append({"chat_id": str(chat["id"]), "name": name, "at": time.time()})
+                raw = (msg.get("text") or "").strip()
+                text = raw.lower()
+                cid = str(chat["id"])
+                from services import rooms as _rooms
+                mine = _rooms.trusted(cid)                     # 메인 + 내가 정한 알림 전용 방 (근거 · 매물대 · 일지 · 현황 · 흐름) - 명령 · 버튼 다 됨
+                in_room = in_jr = False
+                _w = raw.split()
+                _ask_help = (mine and len(_w) >= 2 and _w[0].startswith("/") and _w[1].lower() in ("도움말", "help")
+                             and _w[0].lower().split("@")[0] not in ("/도움말", "/help"))
+                _help_done = False
+                if _ask_help:                                # '/증거금 도움말' - 그 기능 가이드 (services/telegram_help.py)
+                    from services import telegram_help
+                    _help_done = await telegram_help.for_command(self, client, token, cid, _w[0].split("@")[0])
+                if _help_done:
+                    pass
+                elif mine and (text.startswith("/묶기") or text.startswith("/batch")):
+                    from services import telegram_batch     # 나눠 체결 알림 묶기 시간 · 최근 체결 기록
+                    await telegram_batch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/노트") or text.startswith("/notes")):
+                    from services import notes                # 📘 나의 노트 (data/notes.md)
+                    await notes.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/시나리오") or text.startswith("/scenario")):
+                    from services import scenario             # 🧭 오늘 시나리오 (주봉 ~ 1시간봉 · 매물대)
+                    asyncio.get_running_loop().create_task(
+                        scenario.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
+                elif mine and (text.startswith("/수렴") or text.startswith("/squeeze")):
+                    from services import bb_squeeze           # 4·8시간봉 볼린저 수렴 뒤 원래 추세 검증
+                    asyncio.get_running_loop().create_task(
+                        bb_squeeze.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
+                elif mine and (text.startswith("/손절원인") or text.startswith("/losscause")):
+                    from services import loss_cause           # 손절 원인 ①~④ (지킬님 4가지)
+                    asyncio.get_running_loop().create_task(
+                        loss_cause.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
+                elif mine and (text.startswith("/목표") or text.startswith("/target")):
+                    from services import profit_lock          # 오늘 목표 이익 잠금
+                    await profit_lock.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/트레일") or text.startswith("/trail")):
+                    from services import trail_sl             # 이익 중 자동 스탑 (본절 이동 · 트레일링)
+                    await trail_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/자동손절") or text.startswith("/autosl")):
+                    from services import auto_sl              # 자동 손절 켜기 · 끄기 · 배수 · 최대 %
+                    await auto_sl.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/예측") or text.startswith("/forecast")):
+                    from services import forecast           # 오늘 장 예측 (일봉 · 주봉) · 내 예측
+                    await forecast.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/장성격") or text.startswith("/regime")):
+                    from services import regime             # 장 성격 · 내 판단 · 알림 설정
+                    await regime.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/점검표") or text.startswith("/checklist")):
+                    from services import checklist7         # 단타 점검표 (5분봉 · 1시간봉 · 일봉)
+                    await checklist7.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/우위표") or text.startswith("/edge")):
+                    from services import edge_table          # 더캔이지추격깨 우위표
+                    await edge_table.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/백업") or text.startswith("/backup")):
+                    from services import backup             # 지금 백업 · 매일 자동 백업 켜기 · 끄기
+                    await backup.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/기부") or text.startswith("/donate")):
+                    from services import donation            # 기부 기록 넣기 · 목록 · 지우기 + 기부 몫 (했음 · 켜기 · 비율 → services/donate.py)
+                    await donation.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/베스트") or text.startswith("/best")):
+                    from datetime import timedelta as _td
+                    from services import journal as _jr          # 🏆 잘한 · 잘못한 묶음 (지난 며칠 · 기본 30)
+                    _w = raw.split()[1:]                             # /베스트 [일수] [개수] - 예: /베스트 90 10 · /베스트 10개 · /베스트 90일
+                    _n, _k, _plain, _m = 30, 5, [], False
+                    for _x in _w:
+                        if _x in ("금액", "돈", "$", "money"):    # /베스트 90 10 금액 → 수익금 순
+                            _m = True
+                        elif _x.endswith("개") and _x[:-1].isdigit():
+                            _k = int(_x[:-1])
+                        elif _x.endswith("일") and _x[:-1].isdigit():
+                            _n = int(_x[:-1])
+                        elif _x.isdigit():
+                            _plain.append(int(_x))
+                    if _plain:
+                        _n = _plain[0]
+                    if len(_plain) > 1:
+                        _k = _plain[1]
+                    _n = max(1, min(_jr.RANK_MAX_DAYS, _n))
+                    _k = max(1, min(20, _k))
+                    _to = _jr.trading_day()
+                    await self._send(client, token, cid, __import__("services.tg_text", fromlist=["cut"]).cut(_jr.rank_text(await _jr.ranked(_to - _td(days=_n - 1), _to, None, _k, money=_m), _k)))
+                elif mine and (text.startswith("/장기") or text.startswith("/matouch")):
+                    from services import ma_touch            # 3분 · 5분 120이평 터치 알림 설정
+                    await ma_touch.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/쌍봉") or text.startswith("/double")):
+                    from services import double_pattern      # 더블탑 · 더블바텀 알림 설정
+                    await double_pattern.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/되돌림") or text.startswith("/retrace")):
+                    from services import retrace             # 1시간봉 되돌림 · 알림 설정
+                    await retrace.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/물타기") or text.startswith("/noavg")):
+                    from services import no_avg             # 물타기 차단 켜기 · 끄기
+                    await no_avg.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/손절없음") or text.startswith("/nosl")):
+                    from services import nosl_guard         # 손절 없는 포지션 자동청산 켜기 · 끄기 · %
+                    await nosl_guard.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/체결차트") or text.startswith("/tradechart")):
+                    from services import trade_chart            # 진입 · 청산 뒤 차트 그림 (5분 · 1시간)
+                    await trade_chart.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/알림방") or text.startswith("/alertroom")):
+                    from services import rooms              # 알림마다 보낼 방 고르기 · 내 방 만들기
+                    await rooms.cmd_route(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/중요도") or text.startswith("/alerts")):
+                    from services import alert_level        # 알림 중요도 🔴 긴급 · 🟠 중요 · ⚪ 보통 · 🔕 조용
+                    await alert_level.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/도움말") or text.startswith("/help")):
+                    from services import telegram_help      # 가이드 목차 · 문서 (docs/guide)
+                    await telegram_help.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and text.startswith("/unlock"):
+                    await self.start_unlock(client, token, cid, None)
+                elif mine and text.startswith("/update"):
+                    await self.show_update(client, token, cid)
+                elif mine and text.startswith("/sim"):
+                    await self.sim(client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and text.startswith("/calc"):
+                    await self.calc(client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/복리") or text.startswith("/compound")):
+                    from services import compound                # 💹 복리 계산기 (웹 분석 탭 💹 복리 와 같은 계산)
+                    await compound.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/구간120") or text.startswith("/ma120")):
+                    from services import telegram_grid          # 🧱 120이평 구간 (3분 장기이평)
+                    await telegram_grid.cmd_ma120(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and text.startswith("/grids"):
+                    from services import telegram_grid
+                    await telegram_grid.cmd_grids(self, client, token, cid)
+                elif mine and text.startswith("/grid"):
+                    from services import telegram_grid
+                    await telegram_grid.cmd_grid(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and text.startswith("/ktr"):
+                    from services import telegram_grid
+                    _a = raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""
+                    if any(w in _a for w in ("최근", "7일", "일주일", "브리핑", "brief", "recent")):
+                        from services import ktr_brief      # 최근 7거래일 KTR · 장 시작 브리핑 켜기·끄기
+                        await ktr_brief.cmd(self, client, token, cid, _a)
+                    else:
+                        await telegram_grid.cmd_ktr(self, client, token, cid, _a)
+                elif mine and (text.startswith("/매물대방") or text.startswith("/zoneroom") or text.startswith("/트뷰방") or text.startswith("/tvroom")):
+                    from services import rooms                # 📍 매물대 알림만 받는 방 (서버 계산 · 트뷰 웹훅)
+                    await rooms.cmd(self, client, token, cid, "tv", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/매물대") or text.startswith("/zones")):
+                    from services import zones              # 매물대 표시 · 도착 알림
+                    await zones.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif (mine or in_jr) and (text.startswith("/일지") or text.startswith("/journal")) and not (text.startswith("/일지방") or text.startswith("/journalroom")):
+                    from services import journal              # 매매일지 자동 차트 (5분 · 1시간 + 표 + 규칙 점검)
+                    asyncio.get_running_loop().create_task(
+                        journal.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
+                elif mine and (text.startswith("/비중") or text.startswith("/size")):
+                    from services import size_rule            # 비중 1% 규칙 (진입 알림에 기준의 몇 배인지)
+                    await size_rule.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/원화") or text.startswith("/krw")):
+                    from services import fx                 # 원화 표시 켜고 끄기
+                    await fx.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/역방향") or text.startswith("/countertrend")):
+                    from services import countertrend       # 역방향 진입 경고 켜고 끄기 · 기준
+                    await countertrend.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/날씨") or text.startswith("/weather")):
+                    from services import weather_brief      # 아침 날씨 · 동네 · 알림 시각
+                    await weather_brief.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/컨디션") or text.startswith("/condition")):
+                    from services import weather_brief      # 컨디션 기록 · 컨디션별 손익
+                    await weather_brief.cmd_condition(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/손실률") or text.startswith("/lossrate")):
+                    from services import float_loss
+                    await float_loss.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/증거금") or text.startswith("/margin")):
+                    from services import margin_alert       # 증거금 사용률 알림 켜기·끄기 · 단계
+                    await margin_alert.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/봉") or text.startswith("/bars")):
+                    from services import bar_export          # 과거 봉 zip 으로 받기 (연구용)
+                    await bar_export.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/현황방") or text.startswith("/liveroom")):
+                    from services import rooms                # 📊 실시간 현황만 있는 방
+                    await rooms.cmd(self, client, token, cid, "live", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                    self.force.set()
+                elif mine and (text.startswith("/흐름방") or text.startswith("/flowroom")):
+                    from services import rooms                # 📈 장 흐름 알림 방 (원웨이 · 장 성격 · 우위표 …)
+                    await rooms.cmd(self, client, token, cid, "flow", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/일지방") or text.startswith("/journalroom")):
+                    from services import rooms                # 📒 매매일지 그림만 받는 방
+                    await rooms.cmd(self, client, token, cid, "journal", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/근거방") or text.startswith("/reasonroom")):
+                    from services import reason_room          # 📝 진입 · 청산 근거만 받는 대화방
+                    await reason_room.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif (mine or in_room) and (text.startswith("/근거") or text.startswith("/reasons")):
+                    from services import telegram_tags
+                    await telegram_tags.cmd_reasons(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/지표") or text.startswith("/events")):
+                    from services import telegram_events
+                    await telegram_events.cmd_events(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/문구") or text.startswith("/phrases")):
+                    from services import telegram_phrases
+                    await telegram_phrases.cmd_phrases(self, client, token, cid)
+                elif mine and (text.startswith("/돌파") or text.lower().startswith("/bob") or text.startswith("/breakout")):
+                    from services import breakout
+                    await breakout.cmd(self, client, token, cid)
+                elif mine and (text.startswith("/잔고") or text.startswith("/wallet")):
+                    from services import wallets
+                    await wallets.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/출금") or text.startswith("/withdraw")):
+                    from services import withdraw_notice
+                    await withdraw_notice.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/서버") or text.startswith("/server")):
+                    from services import telegram_server
+                    await telegram_server.cmd(self, client, token, cid)
+                elif mine and (text.startswith("/무작위") or text.startswith("/random")):
+                    from services import telegram_guides
+                    await telegram_guides.cmd_random(self, client, token, cid)
+                elif mine and (text.startswith("/지침") or text.startswith("/guide")):
+                    from services import telegram_guides       # 목록 · 중요도 · 추가 · 고치기 · 지우기 · 규칙
+                    await telegram_guides.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/계좌") or text.startswith("/accounts")):
+                    from services import telegram_accounts
+                    await telegram_accounts.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/잠금") or text.startswith("/lock")):
+                    from services import self_lock
+                    await self_lock.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/표시") or text.startswith("/show")):
+                    _a = raw.split(None, 1)[1].strip() if len(raw.split(None, 1)) > 1 else ""
+                    if _a in ("위", "위로", "고정", "top"):          # /표시 위 · /표시 아래 - 현황 위치
+                        await self.show_button(client, token, cid, "lv:pos:top", None)
+                        await self._send(client, token, cid, "📌 실시간 현황을 <b>맨 위에 고정</b>합니다.")
+                    elif _a in ("아래", "아래로", "bottom"):
+                        await self.show_button(client, token, cid, "lv:pos:bottom", None)
+                        await self._send(client, token, cid, "⬇️ 실시간 현황을 <b>맨 아래</b>로 유지합니다 (다른 메시지가 오면 다시 맨 아래로).")
+                    else:
+                        await self.show_button(client, token, cid, "lv:menu", None)
+                elif mine and (text.startswith("/원웨이") or text.startswith("/oneway")):
+                    from services import oneway
+                    await oneway.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/손익") or text.startswith("/pnl")):
+                    from services import telegram_report
+                    await telegram_report.cmd(self, client, token, cid, "p", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and (text.startswith("/통계") or text.startswith("/stats")):
+                    from services import telegram_report
+                    await telegram_report.cmd(self, client, token, cid, "s", raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else "")
+                elif mine and text.startswith("/pos"):
+                    await self.show_positions(client, token, cid)
+                elif mine and text.startswith("/cancel"):
+                    p = self.pending.pop(cid, None)
+                    if p:
+                        await self._send(client, token, cid, {"pos": "SL/TP 설정을 그만뒀습니다.", "grid": "직접 입력을 그만뒀습니다. 설정 메시지의 버튼은 그대로 쓸 수 있습니다.",
+                                          "tag": "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.",
+                                          "phr": "문구 입력을 그만뒀습니다."}
+                                         .get(p.get("type"), "잠금 풀기를 그만뒀습니다."))
+                elif in_room and raw and not raw.startswith("/") and (self.pending.get(cid) or {}).get("type") == "tag":
+                    from services import telegram_tags
+                    await telegram_tags.text_input(self, client, token, cid, raw)
+                elif in_room and (text.startswith("/cancel") or text.startswith("/취소")):
+                    if self.pending.pop(cid, None):
+                        await self._send(client, token, cid, "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.")
+                elif mine and raw and not raw.startswith("/") and cid in self.pending:
+                    if self.pending[cid].get("type") == "pos":
+                        await self.try_pos(client, token, cid, raw)
+                    elif self.pending[cid].get("type") == "grid":
+                        from services import telegram_grid
+                        await telegram_grid.wiz_text(self, client, token, cid, raw)
+                    elif self.pending[cid].get("type") == "tag":
+                        from services import telegram_tags
+                        await telegram_tags.text_input(self, client, token, cid, raw)
+                    elif self.pending[cid].get("type") == "phr":
+                        from services import telegram_phrases
+                        await telegram_phrases.text_input(self, client, token, cid, raw)
+                    else:
+                        await self.try_unlock(client, token, cid, raw, int(msg.get("date") or time.time()))
+                elif text.startswith("/start") or text.startswith("/id"):
+                    a = await self._call(client, token, "sendMessage", chat_id=chat["id"],
+                                         text=f"이 대화의 chat id: {chat['id']}\n관리 화면 텔레그램 탭의 chat id 칸에 넣으세요.")
+                    if a.get("ok"):
+                        note_message(chat["id"], a["result"]["message_id"])
+                    if not a.get("ok"):
+                        print(f"[telegram-live] /start 답장 실패: {a.get('description')}")
+                    else:
+                        print(f"[telegram-live] /start 받음 - chat id {chat['id']} ({name})")
+        except Exception as e:                 # 명령 처리 중 오류 - 아무 반응 없이 끝나지 않게 이유를 답장
+            print(f"[telegram-live] 명령 처리 실패: {e!r}")
+            try:
+                ch = (msg or {}).get("chat") or {}
+                if ch.get("id") is not None and __import__("services.rooms", fromlist=["trusted"]).trusted(str(ch["id"])):
+                    await self._send(client, token, str(ch["id"]), command_error_text(e))
+            except Exception:
+                pass
+        cb = u.get("callback_query")
+        if cb:
+            data = cb.get("data") or ""
+            cid = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
+            answer = ""
+            if data == "live:refresh":
+                self.force.set()
+                answer = "갱신합니다"
+            elif data.startswith("lv:"):           # 실시간 현황 표시 항목
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    try:
+                        answer = await self.show_button(client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("unlock:"):
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 잠금을 풀 수 있습니다"
+                else:
+                    answer = "문구를 보냈습니다"
+            elif data.startswith("pos:"):
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    answer = await self.pos_button(client, token, cid, data)
+            elif data.startswith("m120:"):        # 120이평 터치 알림의 [🧱 이대로 구간 주문] → 미리보기 (services/telegram_grid.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_grid
+                    try:
+                        answer = await telegram_grid.ma120_button(self, client, token, cid, data)
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("grid:") or data.startswith("ktr:") or data.startswith("gw:"):
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_grid
+                    try:
+                        fn = telegram_grid.wiz_button if data.startswith("gw:") else telegram_grid.button
+                        answer = await fn(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("nsl:"):         # 손절 없는 포지션 자동청산 [✋ 버티기] [🗡 지금 청산] (services/nosl_guard.py)
+                from services import alert_level, nosl_guard
+                if cid not in alert_level.chats():
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    answer = await nosl_guard.button(self, client, token, cid, data)
+            elif data == "simoff":                # 체결 알림 아래 'N배였다면' 줄 끄기 (다시 켜기: /sim 켜기)
+                from services import alert_level
+                if cid not in alert_level.chats():
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    update_settings({"telegram": {"trade_sim": False}})
+                    answer = "🙈 배수 시뮬레이션을 껐어요 - 다시 켜려면 /sim 켜기"
+                    m = cb.get("message") or {}
+                    rows = [r for r in ((m.get("reply_markup") or {}).get("inline_keyboard") or [])
+                            if not any(b.get("callback_data") == "simoff" for b in r)]
+                    await self._call(client, token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
+                                     reply_markup={"inline_keyboard": rows})
+            elif data.startswith("ua:"):          # 🔴 긴급 알림 [✅ 확인] - 다시 알림 멈춤 (services/alert_level.py)
+                from services import alert_level
+                if cid not in alert_level.chats():
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    alert_level.ack(data[3:])
+                    answer = "✅ 확인했어요 - 다시 알림을 멈춥니다"
+                    m = cb.get("message") or {}
+                    rows = [r for r in ((m.get("reply_markup") or {}).get("inline_keyboard") or [])
+                            if not any(str(b.get("callback_data", "")).startswith("ua:") for b in r)]
+                    await self._call(client, token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
+                                     reply_markup={"inline_keyboard": rows})
+            elif data.startswith("al:"):          # /중요도 알림마다 중요도 바꾸기 (services/alert_level.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import alert_level
+                    try:
+                        answer = await alert_level.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("tc:"):          # 📈 체결 차트 시간봉 바꾸기 (services/trade_chart.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import trade_chart
+                    try:
+                        answer = await trade_chart.button(cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("ar:"):          # /알림방 알림마다 방 바꾸기 (services/rooms.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import rooms
+                    try:
+                        answer = await rooms.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("hp:"):          # /도움말 가이드 문서 버튼 (services/telegram_help.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_help
+                    try:
+                        answer = await telegram_help.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("wx:") or data.startswith("cond:"):   # 날씨 동네 고르기 · 컨디션 기록 (services/weather_brief.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import weather_brief
+                    try:
+                        answer = await weather_brief.button(self, client, token, cid, data, cb.get("message") or {})
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("ktr7:"):        # 최근 7거래일 KTR (services/ktr_brief.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import ktr_brief
+                    try:
+                        answer = await ktr_brief.button(self, client, token, cid, data, (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("la:"):          # 손실회피 체크 예·아니오 (services/la_answer.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import la_answer
+                    try:
+                        answer = await la_answer.button(self, client, token, cid, data, cb.get("message") or {})
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("tg:"):          # 체결 알림의 진입·청산 근거 (services/telegram_tags.py) - 메인방 · 📝 근거방
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_tags
+                    try:
+                        answer = await telegram_tags.button_pressed(self, client, token, cid, data,
+                                                                    (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("ev:"):          # /지표 새로고침·주요만 (services/telegram_events.py)
+                from services import telegram_events
+                try:
+                    answer = await telegram_events.button(self, client, token, cid, data,
+                                                          (cb.get("message") or {}).get("message_id"))
+                except Exception as e:
+                    answer = f"실패: {e}"[:190]
+            elif data.startswith("ph:"):          # /문구 확인 문구 관리 (services/telegram_phrases.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_phrases
+                    try:
+                        answer = await telegram_phrases.button(self, client, token, cid, data,
+                                                               (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("gd:"):          # /지침 중요도 (services/telegram_guides.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_guides
+                    try:
+                        answer = await telegram_guides.button(self, client, token, cid, data,
+                                                              (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("fx:"):          # /원화 켜기 · 끄기 버튼 (services/fx.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import fx
+                    if data.startswith("fx:s"):
+                        fx.set_sltp(data == "fx:s1")
+                        answer = "예상 SL·TP 원화를 켰습니다" if data == "fx:s1" else "예상 SL·TP 원화를 껐습니다"
+                    elif data.startswith("fx:b"):
+                        fx.set_bal(data == "fx:b1")
+                        answer = "잔고 원화 표시를 켰습니다" if data == "fx:b1" else "잔고 원화 표시를 껐습니다"
+                    else:
+                        fx.set_on(data == "fx:1")
+                        answer = "원화 표시를 켰습니다" if data == "fx:1" else "원화 표시를 껐습니다"
+            elif data.startswith("ac:"):          # /계좌 기본 계좌 바꾸기 (services/telegram_accounts.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_accounts
+                    try:
+                        answer = await telegram_accounts.button(self, client, token, cid, data,
+                                                                (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("lk:"):          # 스스로 잠그기 (services/self_lock.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import self_lock
+                    try:
+                        answer = await self_lock.button(self, client, token, cid, data,
+                                                        (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("bo:"):          # /BOB 시간봉·기준·켜기 버튼 (services/breakout.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import breakout
+                    try:
+                        answer = await breakout.button(self, client, token, cid, data,
+                                                       (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("ow:"):          # /원웨이 시간봉·켜기 버튼 (services/oneway.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import oneway
+                    try:
+                        answer = await oneway.button(self, client, token, cid, data,
+                                                     (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("rp:"):          # /손익 · /통계 기간 버튼 (services/telegram_report.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_report
+                    try:
+                        answer = await telegram_report.button(self, client, token, cid, data,
+                                                              (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("mt5:"):         # MT5 재시작 (services/telegram_mt5.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import telegram_mt5
+                    try:
+                        answer = await telegram_mt5.button(self, client, token, cid, data,
+                                                           (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("ad:"):          # 첫 진입 추가 리밋 (services/addon.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import addon
+                    try:
+                        answer = await addon.button(self, client, token, cid, data,
+                                                    (cb.get("message") or {}).get("message_id"))
+                    except Exception as e:
+                        answer = f"실패: {e}"[:190]
+            elif data.startswith("fc:"):           # 오늘 장 예측 - 내 예측 버튼 (services/forecast.py)
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import forecast
+                    answer = await forecast.button(data)
+            elif data.startswith("jr:"):           # /일지 나쁜순 번호 버튼 → 그 묶음 그림 (services/journal.py) - 메인 · 📒 일지방
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    from services import journal
+                    asyncio.get_running_loop().create_task(journal.send_key(self, client, token, cid, data[3:]))
+                    answer = "📒 그림 보내는 중… (처음이면 조금 걸려요)"
+            elif data.startswith("upd:"):
+                if not __import__("services.rooms", fromlist=["trusted"]).trusted(cid):   # 메인 · 알림 전용 방 (services/rooms.py)
+                    answer = "등록된 대화에서만 쓸 수 있습니다"
+                else:
+                    answer = await self.update_button(client, token, cid, data,
+                                                      (cb.get("message") or {}).get("message_id"))
+            await self._call(client, token, "answerCallbackQuery", callback_query_id=cb["id"], text=answer)
+            if data.startswith("unlock:") and answer == "문구를 보냈습니다":
+                try:
+                    await self.start_unlock(client, token, cid, int(data.split(":", 1)[1]))
+                except ValueError:
+                    pass
 
     async def run(self) -> None:
         """봇 메시지·버튼 확인과 실시간 고정 메시지 갱신을 따로 돌림.
         (예전엔 한 줄로 돌아서, 실시간 메시지를 만드는 몇 초 동안 - 특히 청산 직후 - 누른 버튼이 늦게 처리됐음)"""
         print("[telegram-live] 시작")
         async with httpx.AsyncClient() as client:
+            self._client = client
             live_task = asyncio.create_task(self._live_loop(client))
             from services import oneway                 # 원웨이 장 알림 (services/oneway.py)
             oneway_task = asyncio.create_task(oneway.loop())
@@ -2130,6 +2189,17 @@ class TelegramLive:
 
     async def _poll_loop(self, client: httpx.AsyncClient) -> None:
         while True:
+            if self.rust_poll:                    # 🦀 Rust 가 받는 중 - 쉼 (Rust 가 멈추면 15초 안에 다시 Python 이 받음)
+                try:
+                    from services import rust_server
+                    alive = await rust_server.handles("telegram_poll")
+                except Exception:
+                    alive = False
+                if alive:
+                    await asyncio.sleep(2)
+                    continue
+                self.rust_poll = False
+                print("[telegram-live] 🦀 Rust 가 봇 메시지를 안 받음 → Python 이 다시 받음")
             wait = POLL_SEC
             try:
                 cfg = telegram_cfg()
@@ -2211,7 +2281,12 @@ class TelegramLive:
                             {"command": "cancel", "description": "잠금 풀기 그만두기"},
                             {"command": "id", "description": "이 대화의 chat id 보기"},
                         ])
-                await self.poll(client, token, confirm=bool(chat_id))
+                self._polling = True
+                try:
+                    if not self.rust_poll:
+                        await self.poll(client, token, confirm=bool(chat_id))
+                finally:
+                    self._polling = False
                 if chat_id and not status["error"]:
                     wait = 0                  # 롱 폴링이 이미 기다렸음 - 바로 다음 확인
             except asyncio.CancelledError:

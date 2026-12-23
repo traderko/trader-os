@@ -27,6 +27,7 @@ mod report;
 mod trades;
 mod writes;
 mod retrace;
+mod tg;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -59,7 +60,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_s": s.started.elapsed().as_secs(),
         "pid": std::process::id(),
-        "jobs": if retrace::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(["retrace"]) } else { json!([]) },
+        "jobs": jobs(),
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES,
         "shadow": SHADOW,
@@ -383,6 +384,18 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Err(r) => r,
     }
+}
+
+/// 스스로 하고 있는 일 - Python 은 이 목록에 있는 일을 쉼 (되돌림 알림 · 봇 메시지 받기)
+fn jobs() -> Vec<&'static str> {
+    let mut j = vec![];
+    if retrace::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("retrace");
+    }
+    if tg::healthy() {
+        j.push("telegram_poll");
+    }
+    j
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
@@ -1018,7 +1031,11 @@ async fn main() {
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().expect("http client");
     // 5단계: 스스로 도는 일 - ↩️ 1시간봉 되돌림 알림 (--py 가 있을 때만: 알림은 Python 서버로 넘김)
     if let Some(py) = arg("--py") {
-        tokio::spawn(retrace::run(retrace::Job::new(data.clone(), http.clone(), py)));
+        tokio::spawn(retrace::run(retrace::Job::new(data.clone(), http.clone(), py.clone())));
+        // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
+        if !data.join("rust_tg.off").exists() {
+            tokio::spawn(tg::run(http.clone(), py));
+        }
     }
     let state = Arc::new(AppState { data, started: Instant::now(), http });
     let addr = SocketAddr::from(([127, 0, 0, 1], port));

@@ -9,7 +9,7 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 
 [dependencies]
@@ -17,7 +17,7 @@ axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time", "sync"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }   # float_roundtrip: 실수를 1비트도 틀리지 않게 읽음 (Python 과 같게)   # 키 순서를 Python 처럼 넣은 순서대로
 rusqlite = { version = "0.32", features = ["bundled"] }
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }   # rustls: 텔레그램(https)에 직접 물을 때
 
 [profile.release]
 opt-level = 3

@@ -1,0 +1,130 @@
+//! 💬 텔레그램 봇 메시지 받기 - Rust 가 getUpdates 를 하고, 받은 것은 Python 에게 넘김 (텔레그램 1단계)
+//!
+//!   1. POST /internal/tg-takeover → Python 이 하던 getUpdates 를 멈추고 {token, offset} 을 줌
+//!   2. Rust 가 getUpdates (롱 폴링 20초) → 메시지 · 버튼마다 POST /internal/tg-update 로 Python 에게 (Python 의 원래 처리 그대로)
+//!      Python 이 받았다고 하면 그 다음 번호부터 (못 받으면 다시 보냄 - Python 이 같은 번호는 한 번만 처리)
+//!   3. Rust 가 멈추면 /rs/health 의 jobs 에서 "telegram_poll" 이 빠짐 → Python 이 15초 안에 다시 직접 받음
+//!   앞으로 명령을 하나씩 Rust 가 직접 처리하게 옮김 (지금은 전부 Python 에게)
+//!   토큰은 로그에 남기지 않음
+
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// /rs/health 에 "telegram_poll" 을 넣을지 - 켜져 있고 90초 안에 텔레그램 · 넘겨받기가 됐을 때
+pub fn healthy() -> bool {
+    ACTIVE.load(Ordering::SeqCst) && now() - LAST_OK.load(Ordering::SeqCst) < 90
+}
+
+fn mask(e: &str, token: &str) -> String {
+    if token.is_empty() { e.to_string() } else { e.replace(token, "***") }
+}
+
+async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64)> {
+    let r = http.post(format!("{py}/internal/tg-takeover")).timeout(Duration::from_secs(60)).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let v: Value = r.json().await.ok()?;
+    Some((v.get("token")?.as_str()?.to_string(), v.get("offset")?.as_i64()?))
+}
+
+pub async fn run(http: reqwest::Client, py: String) {
+    tokio::time::sleep(Duration::from_secs(std::env::var("TRADEROS_TG_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(20))).await;   // Python 서버가 먼저 다 켜지도록
+    let tg = reqwest::Client::builder().timeout(Duration::from_secs(40)).build().expect("tg client");
+    let mut token = String::new();
+    let mut offset: i64 = 0;
+    let mut last_take: i64 = 0;
+    let mut fails = 0u32;
+    loop {
+        // 텔레그램에 계속 못 닿으면 (5번 연속) 10분 동안 Python 에게 돌려줌 - 왔다 갔다 하며 메시지가 늦어지지 않게
+        if fails >= 5 {
+            eprintln!("[rs tg] 텔레그램에 계속 못 닿음 → 10분 동안 Python 이 받음");
+            ACTIVE.store(false, Ordering::SeqCst);
+            token.clear();
+            fails = 0;
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            continue;
+        }
+        // 1분마다 다시 넘겨받기 (토큰이 바뀌었거나 Python 이 다시 받기 시작했을 수도)
+        if token.is_empty() || now() - last_take > 60 {
+            ACTIVE.store(true, Ordering::SeqCst);
+            LAST_OK.store(now(), Ordering::SeqCst);
+            match takeover(&http, &py).await {
+                Some((t, off)) => {
+                    if t != token {
+                        println!("[rs tg] 💬 봇 메시지를 Rust 가 받음 (offset {off})");
+                    }
+                    token = t;
+                    offset = offset.max(off);
+                    last_take = now();
+                }
+                None => {
+                    ACTIVE.store(false, Ordering::SeqCst);
+                    token.clear();
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    continue;
+                }
+            }
+        }
+        let base = std::env::var("TRADEROS_TG_API").unwrap_or_else(|_| "https://api.telegram.org".into());   // 시험용으로만 바꿈
+        let url = format!("{base}/bot{token}/getUpdates");
+        let body = json!({"offset": offset, "timeout": 20, "allowed_updates": ["message", "callback_query"]});
+        let res = tg.post(&url).json(&body).send().await;
+        let v: Value = match res {
+            Ok(r) => match r.json().await {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[rs tg] 답을 못 읽음: {}", mask(&e.to_string(), &token));
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                }
+            },
+            Err(e) => {
+                fails += 1;
+                if fails <= 3 || fails % 50 == 0 {
+                    eprintln!("[rs tg] 텔레그램 연결 실패 ({fails}번째): {}", mask(&e.to_string(), &token));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+        };
+        if v.get("ok") != Some(&Value::Bool(true)) {
+            let d = v.get("description").and_then(|x| x.as_str()).unwrap_or("");
+            fails += 1;
+            if fails <= 3 || fails % 50 == 0 {
+                eprintln!("[rs tg] getUpdates 실패: {}", mask(d, &token));
+            }
+            if v.get("error_code").and_then(|x| x.as_i64()) == Some(401) {
+                token.clear();              // 토큰이 바뀐 듯 - 다시 넘겨받기
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            continue;
+        }
+        fails = 0;
+        LAST_OK.store(now(), Ordering::SeqCst);
+        for u in v.get("result").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+            let Some(id) = u.get("update_id").and_then(|x| x.as_i64()) else { continue };
+            // 지금은 전부 Python 에게 (앞으로 Rust 가 직접 처리할 명령은 여기서 먼저 가로챔)
+            let ok = match http.post(format!("{py}/internal/tg-update")).json(&json!({"update": u})).timeout(Duration::from_secs(180)).send().await {
+                Ok(r) => r.status().is_success(),
+                Err(_) => false,
+            };
+            if !ok {
+                eprintln!("[rs tg] Python 에게 넘기기 실패 (update {id}) - 잠시 뒤 다시");
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                break;                      // offset 을 안 올려서 다음에 같은 것부터 다시
+            }
+            offset = id + 1;
+            LAST_OK.store(now(), Ordering::SeqCst);
+        }
+    }
+}

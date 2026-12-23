@@ -241,6 +241,8 @@ async def status_line() -> str:
         line = f"🦀 Rust 서버 v{s['version']} 켜짐 · {t}째"
         if "retrace" in (s.get("jobs") or []):
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
+        if "telegram_poll" in (s.get("jobs") or []):
+            line += "\n🦀 💬 봇 메시지는 Rust 가 받아 Python 에게 넘김 (명령 처리는 아직 Python)"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
     sh = shadow_line()
