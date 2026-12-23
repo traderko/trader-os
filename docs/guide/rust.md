@@ -20,8 +20,16 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 3. ✅ MT5 워커에게 묻기 - 포지션 탭의 지금 포지션 (계좌번호 → DB 에서 계좌 id → 워커 127.0.0.1:9000+id) · 갱신 시각 옆 🦀 · Rust 가 꺼져 있으면 1분 동안 바로 Python
 4. ✅ 첫 쓰기 - 웹 근거 관리의 근거 이름 바꾸기 (트랜잭션 하나 · Python 과 같은 규칙 · '이름을 바꿨어요 (🦀 Rust 서버가 저장)')
 5. ✅ 스스로 도는 일 - ↩️ 1시간봉 되돌림 알림 (Rust 가 20초마다 계산 → Python `/internal/notify` 로 부탁 · 중요도 · 알림방은 Python 규칙 그대로) · Rust 가 맡는 동안 Python 은 계산만 하고 안 보냄 (두 번 안 감) · Rust 가 꺼지면 Python 이 바로 이어서 보냄 · `/update` 에 '되돌림 알림은 Rust 가 보냄'
-6. 🔒 잠금 판단 - **지금 그림자 단계** (v0.18.229): EA 가 묻는 `/lock/status` 답은 지금처럼 Python 이 함. 계좌마다 30초에 한 번, 같은 시각 · 같은 설정으로 Rust 도 판단해 보고 (`/rs/lock/state` · `rust/server/src/lock.rs`) 같은지만 맞춰 봄
-   - 다르면 `logs/rust_shadow.log` 에 두 답 · `/update` 에 '잠금 판단 맞춰 보기: N번 같음 · M번 다름'
-   - 맞춰 보는 것: 잠김 · 사유 · 남은 초 · 잠긴 시각 · 문구 종류 · 집중 구간 · 주말 (일일 손실 · 수동 잠금 종류는 Python 메모리 값이라 빼고)
-   - 며칠 동안 한 번도 안 다르면 그때 Rust 답을 쓸지 정함
+6. 🔒 잠금 판단 - ✅ **Rust 먼저 · Python 보조** (v0.18.230): EA 의 `/lock/status` 를 Rust 가 판단 (`/rs/lock/state` · `rust/server/src/lock.rs`)
+   - Rust 가 실패(꺼짐 · 1초 안에 답 없음 · 오류 · DB 값 못 읽음 · 설정 이상)하면 Python 이 판단 - '잠금 없음'으로 넘어가지 않음
+   - 계좌마다 30초에 한 번은 Python 도 판단해 맞춰 봄 → 한 번이라도 다르면 그 뒤로 Python 만 씀 (서버를 다시 켤 때까지) + 텔레그램 알림 + `logs/rust_shadow.log`
+   - 일일 손실 · 수동 잠금 종류는 Python 이 붙임 · API 키 검사 · EA 연결 표시도 Python
    - 주문 · 청산 · 손절 걸기는 MT5 라이브러리가 Python 에만 있어서 Python 워커가 그대로 함
+
+## Rust 먼저 · Python 보조 (v0.18.230 ~)
+
+- Rust 서버가 `/rs/health` 의 `routes` 로 '내가 받는 주소' 를 알려 주면, Python(main.py `_RustFirst`)이 그 주소는 Rust 에게 먼저 넘김
+- Rust 가 성공(2xx)하면 그 답 그대로 (머리 `x-served-by: rust`), 그 밖(꺼짐 · 시간 초과 · 오류 · 4xx)은 Python 이 원래대로 답함
+- 로그인 검사는 Python 이 먼저 · 웹 · 앱 주소는 그대로
+- 지금 Rust 가 먼저 받는 주소: 백테스트 목록 · 결과, 근거 태그 목록 · 근거별 거래 수, 지금 포지션, 근거 이름 바꾸기 + 잠금 판단
+- 하나씩 더 옮길 때마다 Rust 에 주소를 더하면 Python 보조가 저절로 붙음 · `/update` 에 'Rust 가 N번 답함 · Python 이 M번 대신 답함'

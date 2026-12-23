@@ -54,6 +54,8 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "uptime_s": s.started.elapsed().as_secs(),
         "pid": std::process::id(),
         "jobs": if retrace::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(["retrace"]) } else { json!([]) },
+        // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
+        "routes": ROUTES,
     }))
 }
 
@@ -365,10 +367,17 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
     let cfg = v["cfg"].clone();
     let hl: Vec<String> = v["highlight"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
     match with_db(&s, move |c| Ok(lock::state(&lock::Sqlite(c), aid, now, &cfg, &hl))).await {
-        Ok(v) => Json(v).into_response(),
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Err(r) => r,
     }
 }
+
+/// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
+const ROUTES: [&str; 6] = [
+    "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
+    "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
+];
 
 fn app(state: Shared) -> Router {
     Router::new()

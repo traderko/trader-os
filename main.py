@@ -556,6 +556,68 @@ async def lifespan(app: FastAPI):
 app = FastAPI(root_path="/trading-api", lifespan=lifespan)
 
 
+class _RustFirst:
+    """🦀 Rust 먼저 · Python 보조 - Rust 서버가 '내가 받는다'고 한 주소(/rs/health 의 routes)는 Rust 에게 먼저 넘김
+    Rust 가 성공(2xx)하면 그 답을 그대로, 실패(꺼짐 · 시간 초과 · 오류 · 4xx 포함 모든 그 밖)하면 Python 이 원래대로 답함
+    로그인 검사(_AccessGuard)는 이 바깥에서 먼저 끝남 · 주소는 그대로라 웹 · 앱은 바뀔 것 없음 (답 머리에 x-served-by: rust)"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in ("GET", "PUT"):
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+        root = scope.get("root_path") or ""
+        if root and path.startswith(root):
+            path = path[len(root):]
+        try:
+            from services import rust_server
+            hit = await rust_server.route_for(scope["method"], path)
+        except Exception:
+            hit = False
+        if not hit:
+            return await self.app(scope, receive, send)
+        body = b""
+        if scope["method"] == "PUT":
+            more = True
+            while more:
+                m = await receive()
+                body += m.get("body", b"")
+                more = m.get("more_body", False)
+        r = None
+        try:
+            from services.worker_client import shared_client
+            qs = scope.get("query_string", b"").decode("latin-1")
+            r = await shared_client().request(scope["method"], f"{rust_server.BASE}/rs{path}" + (f"?{qs}" if qs else ""),
+                                              content=body if scope["method"] == "PUT" else None,
+                                              headers={"Content-Type": "application/json"} if scope["method"] == "PUT" else None,
+                                              timeout=8)
+            if not (200 <= r.status_code < 300):
+                r = None
+        except Exception:
+            r = None
+        if r is not None:
+            rust_server.FIRST["rust"] += 1
+            await send({"type": "http.response.start", "status": r.status_code,
+                        "headers": [(b"content-type", r.headers.get("content-type", "application/json").encode()),
+                                    (b"content-length", str(len(r.content)).encode()), (b"x-served-by", b"rust")]})
+            return await send({"type": "http.response.body", "body": r.content})
+        rust_server.FIRST["python"] += 1
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+        return await self.app(scope, replay if scope["method"] == "PUT" else receive, send)
+
+
+app.add_middleware(_RustFirst)   # 맨 먼저 추가 = 가장 안쪽 (로그인 검사 · CORS 다음)
+
+
 @app.middleware("http")
 async def _time_trade_reports(request, call_next):
     """EA 의 체결 보고(POST /trades) 처리 시간 기록 - EA 는 5초 안에 답이 없으면 실패로 보고 3초마다 하나씩 다시 보냄

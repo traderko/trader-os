@@ -1,7 +1,9 @@
 //! 🔒 잠금 판단 - services/trade_lock_service.py 의 get_lock_state 를 Rust 로 (6단계 - 아직 '그림자')
 //!
-//! 지금은 결과를 쓰지 않음: Python 이 EA 에 답한 뒤 30초에 한 번 같은 시각 · 같은 설정으로 Rust 에게도 물어
-//! 두 답이 같은지만 맞춰 봄 (logs/rust_shadow.log). 며칠 동안 한 번도 안 다르면 그때 Rust 답을 쓸지 정함.
+//! v0.18.230 부터 Rust 답을 먼저 씀 (services/lock_rust.py): EA 의 /lock/status 를 Python 이 받아 Rust 에게 묻고,
+//!   Rust 가 실패(연결 · 시간 초과 · 오류)하면 Python 이 판단. 30초에 한 번은 Python 도 판단해 맞춰 보고, 한 번이라도 다르면
+//!   그 뒤로는 Python 만 씀 (텔레그램 알림 · logs/rust_shadow.log)
+//! 안전: DB 시각을 못 읽거나 설정이 이상하면 '잠금 없음'으로 답하지 않고 오류 → Python 이 판단
 //!
 //! 입력 (POST /rs/lock/state): {"account_id", "now_us" (UTC 마이크로초), "cfg" (Python lock_cfg() 그대로), "highlight" (주요 지표 단어)}
 //!   설정 해석(기본값 · 예전 설정 옮기기)은 Python 이 한 것을 그대로 받음 - DB(trade_locks · economic_events · trade_lock_phrases)는 Rust 가 읽음
@@ -186,10 +188,13 @@ impl Session {
 
 /// DB 가 해 주는 일 (테스트에서는 가짜로)
 pub trait Db {
-    fn lock_row(&self, account_id: i64) -> Option<LockRow>;
+    /// Err = DB 값을 못 읽음 (이럴 때 잠금 없음으로 보면 안 됨 - 오류로 돌려 Python 이 판단)
+    fn lock_row(&self, account_id: i64) -> Result<Option<LockRow>, String>;
     /// 그날(브로커 날짜 "YYYY-MM-DD") 고영향 지표 이름 - 발표 순서대로
     fn event_names(&self, broker_date: &str) -> Vec<String>;
     fn has_consec_phrase(&self) -> bool;
+    /// 수동 잠금 끝 시각 DB 글자 그대로 (Python 이 일일 손실 · 증거금 · 양방향 잠금인지 가릴 때)
+    fn manual_until_raw(&self, account_id: i64) -> Option<String>;
 }
 
 fn weekend_end(cfg: &Value, now: i64) -> Option<i64> {
@@ -314,13 +319,13 @@ fn checkin_block(cfg: &Value, now: i64) -> (i64, i64) {
     }
     for (s, e, r) in &windows {
         if *s <= now && now < *e {
-            return block_in(now, *s, *e, r.get("mode").and_then(|m| m.as_str()).unwrap_or(""), int(r, "every"));
+            return block_in(now, *s, *e, r.get("mode").and_then(|m| m.as_str()).unwrap_or(""), int(r, "every").max(1));
         }
     }
     let gs = windows.iter().map(|w| w.1).filter(|e| *e <= now).chain([today]).max().unwrap();
     let ge = windows.iter().map(|w| w.0).filter(|s| *s > now).chain([today + DAY]).min().unwrap();
     let d = cfg.get("checkin_default").cloned().unwrap_or(Value::Null);
-    block_in(now, gs, ge, d.get("mode").and_then(|m| m.as_str()).unwrap_or(""), int(&d, "every"))
+    block_in(now, gs, ge, d.get("mode").and_then(|m| m.as_str()).unwrap_or(""), int(&d, "every").max(1))
 }
 
 fn kst_to_broker_epoch(t: i64) -> i64 {
@@ -332,9 +337,27 @@ fn secs(d: i64) -> i64 {
     d / US
 }
 
-/// get_lock_state 와 같은 답 (daily_loss · manual_kind 빼고)
-pub fn state(db: &dyn Db, account_id: i64, now: i64, cfg: &Value, highlight: &[String]) -> Value {
-    let lock = db.lock_row(account_id).unwrap_or(LockRow {
+/// 설정이 이상하면 (재확인 간격 0 등 - Python 은 0 으로 나누다 오류) 판단하지 않음
+fn cfg_ok(cfg: &Value) -> Result<(), String> {
+    let every = |v: &Value| v.get("every").map(|e| e.as_i64().unwrap_or(0) > 0).unwrap_or(false);
+    for r in cfg.get("checkin_rules").and_then(|r| r.as_array()).into_iter().flatten() {
+        if truthy(r.get("enabled"), false) && !every(r) {
+            return Err("정기 재확인 규칙 간격이 이상해요".into());
+        }
+    }
+    if !every(cfg.get("checkin_default").unwrap_or(&Value::Null)) {
+        return Err("정기 재확인 기본 간격이 이상해요".into());
+    }
+    if !cfg.is_object() {
+        return Err("잠금 설정이 없어요".into());
+    }
+    Ok(())
+}
+
+/// get_lock_state 와 같은 답 (daily_loss · manual_kind 빼고 - 수동 잠금이면 "_manual_lock_until" 에 DB 값을 그대로 붙임, Python 이 씀)
+pub fn state(db: &dyn Db, account_id: i64, now: i64, cfg: &Value, highlight: &[String]) -> Result<Value, String> {
+    cfg_ok(cfg)?;
+    let lock = db.lock_row(account_id)?.unwrap_or(LockRow {
         unlocked_until: None, active_reason: None, consec_loss_active: false, consec_loss_since: None, manual_lock_since: None, manual_lock_until: None,
     });
     let wk = weekend_end(cfg, now);
@@ -376,7 +399,7 @@ pub fn state(db: &dyn Db, account_id: i64, now: i64, cfg: &Value, highlight: &[S
                 out["weekend_until"] = json!(kst_iso(w));
             }
         }
-        return out;
+        return Ok(out);
     };
     let since_epoch = kst_to_broker_epoch(since);
     let reason_key = match (&session, reason) {
@@ -403,30 +426,37 @@ pub fn state(db: &dyn Db, account_id: i64, now: i64, cfg: &Value, highlight: &[S
     if reason == "manual" {
         out["locked"] = json!(true);
         out["remaining_sec"] = json!(secs(lock.manual_lock_until.unwrap() - now).max(0));
-        return out;
+        out["_manual_lock_until"] = json!(db.manual_until_raw(account_id));
+        return Ok(out);
     }
     if let Some(u) = lock.unlocked_until {
         if u > now && lock.active_reason.as_deref() == Some(reason_key.as_str()) {
             out["locked"] = json!(false);
             out["remaining_sec"] = json!(secs(u - now));
-            return out;
+            return Ok(out);
         }
     }
     out["locked"] = json!(true);
     out["remaining_sec"] = json!(0);
-    out
+    Ok(out)
 }
 
 // ── 진짜 DB ──
 pub struct Sqlite<'a>(pub &'a rusqlite::Connection);
 
 impl Db for Sqlite<'_> {
-    fn lock_row(&self, account_id: i64) -> Option<LockRow> {
-        self.0.query_row(
+    fn lock_row(&self, account_id: i64) -> Result<Option<LockRow>, String> {
+        let r = self.0.query_row(
             "SELECT unlocked_until, active_reason, consec_loss_active, consec_loss_since, manual_lock_since, manual_lock_until FROM trade_locks WHERE account_id = ?",
             [account_id],
             |r| {
-                let t = |i: usize| -> rusqlite::Result<Option<i64>> { Ok(r.get::<_, Option<String>>(i)?.as_deref().and_then(parse_kst)) };
+                // 값이 있는데 못 읽으면 오류 (없는 것으로 보면 잠금이 풀린 것처럼 될 수 있음)
+                let t = |i: usize| -> rusqlite::Result<Option<i64>> {
+                    match r.get::<_, Option<String>>(i)? {
+                        None => Ok(None),
+                        Some(s) => parse_kst(&s).map(Some).ok_or_else(|| rusqlite::Error::InvalidColumnType(i, format!("시각 '{s}'"), rusqlite::types::Type::Text)),
+                    }
+                };
                 Ok(LockRow {
                     unlocked_until: t(0)?,
                     active_reason: r.get(1)?,
@@ -436,7 +466,15 @@ impl Db for Sqlite<'_> {
                     manual_lock_until: t(5)?,
                 })
             },
-        ).ok()
+        );
+        match r {
+            Ok(v) => Ok(Some(v)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(format!("잠금 기록을 못 읽음: {e}")),
+        }
+    }
+    fn manual_until_raw(&self, account_id: i64) -> Option<String> {
+        self.0.query_row("SELECT manual_lock_until FROM trade_locks WHERE account_id = ?", [account_id], |r| r.get::<_, Option<String>>(0)).ok().flatten()
     }
     fn event_names(&self, broker_date: &str) -> Vec<String> {
         let Ok(mut st) = self.0.prepare("SELECT event_name FROM economic_events WHERE broker_date = ? ORDER BY event_time") else { return vec![] };

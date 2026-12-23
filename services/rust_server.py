@@ -83,7 +83,40 @@ async def watch() -> None:
             print(f"[rust] 확인 실패: {e}")
 
 
-_jobs: dict = {"at": 0.0, "jobs": []}
+_jobs: dict = {"at": 0.0, "jobs": [], "routes": []}
+
+
+async def _refresh() -> None:
+    """/rs/health 를 15초에 한 번만 물어 기억 (맡은 일 jobs · 먼저 받는 주소 routes)"""
+    if time.time() - _jobs["at"] <= 15:
+        return
+    _jobs["at"] = time.time()
+    try:
+        from services.worker_client import shared_client
+        r = await shared_client().get(BASE + "/rs/health", timeout=2)
+        j = r.json()
+        _jobs["jobs"] = list(j.get("jobs") or [])
+        _jobs["routes"] = [(x.split(" ", 1)[0], [p for p in x.split(" ", 1)[1].strip("/").split("/")])
+                           for x in (j.get("routes") or []) if isinstance(x, str) and " /" in x]
+    except Exception:
+        _jobs["jobs"], _jobs["routes"] = [], []
+
+
+def _match(pat: list[str], segs: list[str]) -> bool:
+    return len(pat) == len(segs) and all(p == s or (p.startswith("{") and p.endswith("}") and s) for p, s in zip(pat, segs))
+
+
+async def route_for(method: str, path: str) -> bool:
+    """이 요청을 Rust 가 먼저 받나 (Rust /rs/health 의 routes) - Rust 가 꺼져 있으면 False"""
+    if not available():
+        return False
+    await _refresh()
+    segs = path.strip("/").split("/")
+    return any(m == method and _match(p, segs) for m, p in _jobs["routes"])
+
+
+# 🦀 Rust 먼저 · Python 보조 - 몇 번 Rust 가 답했고 몇 번 Python 이 대신 답했나 (/update)
+FIRST = {"rust": 0, "python": 0, "since": time.time()}
 
 
 async def handles(job: str) -> bool:
@@ -92,14 +125,7 @@ async def handles(job: str) -> bool:
       Rust 가 꺼져 있거나 대답이 없으면 False → Python 이 그대로 보냄"""
     if not available():
         return False
-    if time.time() - _jobs["at"] > 15:
-        try:
-            from services.worker_client import shared_client
-            r = await shared_client().get(BASE + "/rs/health", timeout=2)
-            _jobs["jobs"] = list(r.json().get("jobs") or [])
-        except Exception:
-            _jobs["jobs"] = []
-        _jobs["at"] = time.time()
+    await _refresh()
     return job in _jobs["jobs"]
 
 
@@ -127,6 +153,8 @@ async def status_line() -> str:
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
+    if FIRST["rust"] or FIRST["python"]:
+        line += f"\n🦀 Rust 먼저 (웹 주소 {len(_jobs['routes'])}개): Rust 가 {FIRST['rust']}번 답함 · Python 이 {FIRST['python']}번 대신 답함"
     try:
         from services import lock_shadow
         sl = lock_shadow.status_line()
