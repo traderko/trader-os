@@ -1,0 +1,850 @@
+//! 📍 매물대 (services/zones.py compute 와 같은 계산) + 지지 · 저항 도착 알림 (zones.check_once)
+//!   compute: 5분(또는 10분)봉 거래량 봉우리 · 1시간봉 박스 · 횡보 · AM · BOB · 미장 되돌림봉 · 주요 가격선 · 시가박스 · 120이평
+//!   알림 (1분마다): 2분봉 가격이 새로 자리에 들어오면 📍 도착 (5분봉 차트) · 이익 중인 포지션이 있으면 💰 익절 자리
+//!   설정 · 보낸 기록: data/zones.json (Python /매물대 와 같은 파일) · data/rust_zones.off 가 있으면 안 함
+
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+pub static RUNNING: AtomicBool = AtomicBool::new(false);
+const BOX_K: f64 = 2.0;
+const BOX_MIN_H: usize = 8;
+const SHOW_PEAKS: usize = 4;
+const MA_N: usize = 120;
+const ATR_N: usize = 14;
+const NEAR: f64 = 0.3;
+const TOP_PCT: usize = 70;
+const MAX_ZONES: usize = 6;
+const REALERT_SEC: f64 = 2.0 * 3600.0;
+const RANGE_K: f64 = 2.5;
+const AM_L: usize = 3;
+const AM_R: usize = 3;
+const AM_WICK: f64 = 0.4;
+const AM_ATR: f64 = 0.3;
+const NEWS_K: f64 = 2.0;
+const AM_MAX: usize = 20;
+const BOB_MAX: usize = 20;
+const US_MAX: usize = 10;
+const LOOP_SEC: u64 = 60;
+const CHART_BARS: usize = 96;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bar {
+    pub t: i64,
+    pub h: f64,
+    pub l: f64,
+    pub c: Option<f64>,
+    pub o: Option<f64>,
+    pub v: i64,
+}
+
+fn now_s() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// Python 3.12 sum() (Neumaier 보정 합)
+fn psum(xs: impl IntoIterator<Item = f64>) -> f64 {
+    crate::live::fsum(xs)
+}
+
+/// Python float // (floor division)
+fn floordiv(x: f64, y: f64) -> f64 {
+    let m = x % y;
+    let mut div = (x - m) / y;
+    if m != 0.0 && ((y < 0.0) != (m < 0.0)) {
+        div -= 1.0;
+    }
+    if div != 0.0 {
+        let mut f = div.floor();
+        if div - f > 0.5 {
+            f += 1.0;
+        }
+        f
+    } else {
+        0.0f64.copysign(x / y)
+    }
+}
+
+fn binw(g: &str) -> f64 {
+    match g { "nasdaq" => 20.0, "gold" => 2.0, "oil" => 0.1, "btc" => 200.0, _ => 1.0 }
+}
+
+// ── 봉 (grid._candles_mt5 - 거래량 포함) ──
+async fn candles(http: &reqwest::Client, aid: i64, group: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Bar>, String> {
+    let code = match tf { "2m" => "M2", "5m" => "M5", "10m" => "M10", "1h" => "H1", _ => return Err("tf".into()) };
+    let url = format!("http://127.0.0.1:{}/rates", crate::WORKER_PORT_BASE + aid);
+    let r = http.get(url).query(&[("symbol", group), ("timeframe", code), ("from_ts", &crate::sess::iso_utc(start)), ("to_ts", &crate::sess::iso_utc(end))])
+        .timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("워커 {}", r.status()));
+    }
+    let rows: Vec<Value> = r.json().await.map_err(|e| e.to_string())?;
+    let f = |v: &Value| match v { Value::Number(n) => n.as_f64(), Value::String(s) => s.trim().parse().ok(), Value::Bool(b) => Some(*b as i64 as f64), _ => None };
+    let mut out = vec![];
+    for x in rows {
+        let t = f(&x["time"]).ok_or("time")?.trunc() as i64;
+        let c = match &x["close"] { Value::Null => 0.0, v => f(v).ok_or("close")? };
+        let o = match &x["open"] { Value::Null => 0.0, v => f(v).ok_or("open")? };
+        let v = match &x["tick_volume"] { Value::Null => 0.0, v => f(v).ok_or("v")? };
+        out.push(Bar { t, h: f(&x["high"]).ok_or("high")?, l: f(&x["low"]).ok_or("low")?, c: (c != 0.0).then_some(c), o: (o != 0.0).then_some(o), v: v.trunc() as i64 });
+    }
+    out.sort_by_key(|b| b.t);
+    Ok(out)
+}
+
+// ── 계산 ──
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct Peak {
+    pub lo: f64,
+    pub hi: f64,
+    pub mid: f64,
+    pub vol: f64,
+    pub ma: bool,
+}
+
+fn profile(cs0: &[Bar], bw: f64, min_bars: usize) -> Vec<Peak> {
+    let cs: Vec<&Bar> = cs0.iter().filter(|c| c.v != 0).collect();
+    if cs.len() < min_bars {
+        return vec![];
+    }
+    let lo = floordiv(cs.iter().map(|c| c.l).fold(f64::INFINITY, f64::min), bw) * bw;
+    let n = floordiv(cs.iter().map(|c| c.h).fold(f64::NEG_INFINITY, f64::max) - lo, bw) as i64 + 1;
+    if n <= 0 {
+        return vec![];
+    }
+    let n = n as usize;
+    let mut vol = vec![0.0f64; n];
+    for c in &cs {
+        let a = floordiv(c.l - lo, bw) as i64;
+        let b = (floordiv(c.h - lo, bw) as i64).min(n as i64 - 1);
+        let share = c.v as f64 / (b - a + 1) as f64;
+        for i in a..=b {
+            if i >= 0 && (i as usize) < n {
+                vol[i as usize] += share;
+            }
+        }
+    }
+    let sm: Vec<f64> = (0..n).map(|i| (vol[i.saturating_sub(1)] + vol[i] + vol[(i + 1).min(n - 1)]) / 3.0).collect();
+    let cut = if sm.len() > 3 {
+        let mut s = sm.clone();
+        s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        s[sm.len() * TOP_PCT / 100]
+    } else {
+        0.0
+    };
+    let mut peaks: Vec<usize> = (1..n.saturating_sub(1)).filter(|&i| sm[i] >= sm[i - 1] && sm[i] >= sm[i + 1] && sm[i] >= cut).collect();
+    peaks.sort_by(|a, b| sm[*b].partial_cmp(&sm[*a]).unwrap());
+    peaks.truncate(MAX_ZONES);
+    let mx = sm.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let top = if mx != 0.0 { mx } else { 1.0 };
+    peaks.iter().map(|&i| Peak { lo: lo + i as f64 * bw, hi: lo + (i as f64 + 1.0) * bw, mid: lo + (i as f64 + 0.5) * bw, vol: sm[i] / top * 100.0, ma: false }).collect()
+}
+
+fn ma_atr(h1: &[Bar]) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let done = if h1.len() > 1 { &h1[..h1.len() - 1] } else { h1 };
+    let cl: Vec<f64> = done.iter().filter_map(|c| c.c).collect();
+    let ma = if cl.len() >= MA_N { Some(psum(cl[cl.len() - MA_N..].iter().copied()) / MA_N as f64) } else { None };
+    let ma_old = if cl.len() >= MA_N + 24 { Some(psum(cl[cl.len() - MA_N - 24..cl.len() - 24].iter().copied()) / MA_N as f64) } else { None };
+    let a = &done[done.len().saturating_sub(ATR_N + 1)..];
+    let b = &done[done.len().saturating_sub(ATR_N)..];
+    let trs: Vec<f64> = a.iter().zip(b.iter()).map(|(p, c)| match p.c { None => c.h - c.l, Some(pc) => c.h.max(pc) - c.l.min(pc) }).collect();
+    let atr = if trs.is_empty() { None } else { Some(psum(trs.iter().copied()) / trs.len() as f64) };
+    (ma, ma_old, atr)
+}
+
+#[derive(Clone, Debug)]
+pub struct BoxZ {
+    pub t0: i64,
+    pub t1: i64,
+    pub hi: f64,
+    pub lo: f64,
+    pub n: i64,
+    pub poc: Option<f64>,
+    pub ma: bool,
+    pub range: bool,
+}
+
+fn find_boxes(h1: &[Bar], atr: f64) -> Vec<BoxZ> {
+    let (mut out, mut s, n) = (vec![], 0usize, h1.len());
+    while s < n {
+        let (mut hi, mut lo, mut e) = (h1[s].h, h1[s].l, s);
+        while e + 1 < n {
+            let (nh, nl) = (hi.max(h1[e + 1].h), lo.min(h1[e + 1].l));
+            if nh - nl > BOX_K * atr {
+                break;
+            }
+            hi = nh;
+            lo = nl;
+            e += 1;
+        }
+        if e - s + 1 >= BOX_MIN_H {
+            out.push(BoxZ { t0: h1[s].t, t1: h1[e].t + 3600, hi, lo, n: (e - s + 1) as i64, poc: None, ma: false, range: false });
+            s = e + 1;
+        } else {
+            s += 1;
+        }
+    }
+    out.sort_by(|a, b| a.lo.partial_cmp(&b.lo).unwrap());
+    let mut merged: Vec<BoxZ> = vec![];
+    for b in out {
+        let m = merged.iter_mut().find(|x| x.hi.min(b.hi) - x.lo.max(b.lo) > 0.5 * (x.hi - x.lo).min(b.hi - b.lo));
+        match m {
+            Some(m) => {
+                m.t0 = m.t0.min(b.t0);
+                m.t1 = m.t1.max(b.t1);
+                m.hi = m.hi.max(b.hi);
+                m.lo = m.lo.min(b.lo);
+                m.n += b.n;
+            }
+            None => merged.push(b),
+        }
+    }
+    merged
+}
+
+fn atr_at(h1: &[Bar], i: usize) -> Option<f64> {
+    if i < ATR_N {
+        return None;
+    }
+    let mut trs = vec![];
+    for j in i + 1 - ATR_N..=i {
+        let pc = h1[j - 1].c;
+        trs.push(match pc { None => h1[j].h - h1[j].l, Some(pc) => h1[j].h.max(pc) - h1[j].l.min(pc) });
+    }
+    Some(psum(trs) / ATR_N as f64)
+}
+
+#[derive(Clone, Debug)]
+pub struct Z {
+    pub side: i64,
+    pub hi: f64,
+    pub lo: f64,
+    pub t: i64,
+    pub i: usize,
+    pub news: bool,
+}
+
+fn truthy_f(x: Option<f64>) -> bool {
+    matches!(x, Some(v) if v != 0.0)
+}
+
+fn find_am(h1: &[Bar]) -> Vec<Z> {
+    let mut out = vec![];
+    let n = h1.len();
+    if n > AM_L + AM_R {
+        for i in AM_L..n - AM_R {
+            let c = &h1[i];
+            let (Some(o), Some(cl)) = (c.o, c.c) else { continue };
+            let rng = c.h - c.l;
+            let (atr, atrp) = (atr_at(h1, i), if i >= 1 { atr_at(h1, i - 1) } else { None });
+            if rng <= 0.0 || !truthy_f(atr) {
+                continue;
+            }
+            let atr = atr.unwrap();
+            let (btop, bbot) = (o.max(cl), o.min(cl));
+            let (left, right) = (&h1[i - AM_L..i], &h1[i + 1..(i + 1 + AM_R).min(n)]);
+            if left.iter().all(|x| x.h < c.h) && right.iter().all(|x| x.h <= c.h) {
+                let w = c.h - btop;
+                if w >= AM_WICK * rng && w >= AM_ATR * atr {
+                    out.push(Z { side: 1, hi: c.h, lo: btop, t: c.t, i, news: truthy_f(atrp) && w >= NEWS_K * atrp.unwrap() });
+                }
+            }
+            if left.iter().all(|x| x.l > c.l) && right.iter().all(|x| x.l >= c.l) {
+                let w = bbot - c.l;
+                if w >= AM_WICK * rng && w >= AM_ATR * atr {
+                    out.push(Z { side: -1, hi: bbot, lo: c.l, t: c.t, i, news: truthy_f(atrp) && w >= NEWS_K * atrp.unwrap() });
+                }
+            }
+        }
+    }
+    let live: Vec<Z> = out.into_iter().filter(|z| {
+        let from = (z.i + AM_R + 1).min(h1.len());
+        !h1[from..].iter().filter_map(|x| x.c).any(|cl| if z.side == 1 { cl > z.hi } else { cl < z.lo })
+    }).collect();
+    live[live.len().saturating_sub(AM_MAX)..].to_vec()
+}
+
+fn sd(xs: &[f64]) -> f64 {
+    let m = psum(xs.iter().copied()) / xs.len() as f64;
+    (psum(xs.iter().map(|x| (x - m) * (x - m))) / xs.len() as f64).powf(0.5)
+}
+
+fn find_bob(h1: &[Bar]) -> Vec<Z> {
+    let mut out = vec![];
+    for i in 20..h1.len() {
+        let cs: Option<Vec<f64>> = h1[i - 19..=i].iter().map(|x| x.c).collect();
+        let os: Option<Vec<f64>> = h1[i - 3..=i].iter().map(|x| x.o).collect();
+        let (Some(cs), Some(os)) = (cs, os) else { continue };
+        let (m20, s20) = (psum(cs.iter().copied()) / 20.0, sd(&cs));
+        let (m4, s4) = (psum(os.iter().copied()) / 4.0, sd(&os));
+        let c = &h1[i];
+        let cc = c.c.unwrap();
+        let up = cc > m20 + 2.0 * s20 && cc > m4 + 4.0 * s4;
+        let dn = cc < m20 - 2.0 * s20 && cc < m4 - 4.0 * s4;
+        if !(up || dn) {
+            continue;
+        }
+        let atrp = atr_at(h1, i - 1);
+        out.push(Z { side: if up { 1 } else { -1 }, hi: c.h, lo: c.l, t: c.t, i, news: truthy_f(atrp) && c.h - c.l >= NEWS_K * atrp.unwrap() });
+    }
+    let live: Vec<Z> = out.into_iter().filter(|z| {
+        !h1[z.i + 1..].iter().filter_map(|x| x.c).any(|cl| if z.side == 1 { cl < z.lo } else { cl > z.hi })
+    }).collect();
+    live[live.len().saturating_sub(BOB_MAX)..].to_vec()
+}
+
+/// 뉴욕 벽시계 (요일 월=0, 시, 날짜 일 수)
+fn ny(t: i64) -> (i64, i64, i64) {
+    let off = if crate::views::us_dst_pub(t) { -4 } else { -5 };
+    let x = t + off * 3600;
+    let day = x.div_euclid(86400);
+    (crate::lock::weekday(day), x.rem_euclid(86400) / 3600, day)
+}
+
+fn find_usrev(h1: &[Bar]) -> Vec<Z> {
+    let cl: Vec<Option<f64>> = h1.iter().map(|c| c.c).collect();
+    let mut out = vec![];
+    let (mut day, mut trend, mut ktr, mut cand, mut done): (Option<i64>, i64, f64, Option<(usize, i64)>, bool) = (None, 0, 0.0, None, false);
+    for (i, c) in h1.iter().enumerate() {
+        if c.c.is_none() || c.o.is_none() || i == 0 {
+            continue;
+        }
+        let (wd, hr, d) = ny(c.t);
+        if wd >= 5 || !(9..=16).contains(&hr) {
+            continue;
+        }
+        if Some(d) != day {
+            day = Some(d);
+            cand = None;
+            done = false;
+            trend = 0;
+            ktr = if hr == 9 { c.h - c.l } else { 0.0 };
+            if i >= 23 && cl[i - 23..i].iter().all(|x| x.is_some()) {
+                let m1 = psum(cl[i - 20..i].iter().map(|x| x.unwrap())) / 20.0;
+                let m4 = psum(cl[i - 23..i - 3].iter().map(|x| x.unwrap())) / 20.0;
+                trend = if m1 > m4 { 1 } else if m1 < m4 { -1 } else { 0 };
+            }
+        }
+        if done || trend == 0 || ktr <= 0.0 {
+            continue;
+        }
+        let p = &h1[i - 1];
+        let (cc, oo) = (c.c.unwrap(), c.o.unwrap());
+        match cand {
+            None => {
+                if trend < 0 && cc > oo && cc > p.h {
+                    cand = Some((i, -1));
+                } else if trend > 0 && cc < oo && cc < p.l {
+                    cand = Some((i, 1));
+                }
+                continue;
+            }
+            Some((j, side)) => {
+                let b = &h1[j];
+                let bc = b.c.unwrap();
+                if (side == -1 && cc >= bc + ktr) || (side == 1 && cc <= bc - ktr) {
+                    out.push(Z { side, hi: b.h, lo: b.l, t: b.t, i: j, news: false });
+                    done = true;
+                }
+            }
+        }
+    }
+    let live: Vec<Z> = out.into_iter().filter(|z| {
+        !h1[z.i + 1..].iter().filter_map(|x| x.c).any(|cl| if z.side == 1 { cl > z.hi } else { cl < z.lo })
+    }).collect();
+    live[live.len().saturating_sub(US_MAX)..].to_vec()
+}
+
+/// ISO 주 (해, 주)
+fn iso_week(day: i64) -> (i64, i64) {
+    let wd = crate::lock::weekday(day);
+    let thu = day - wd + 3;
+    let (y, _, _) = crate::lock::civil_from_days(thu);
+    let jan1 = crate::lock::days_from_civil(y, 1, 1);
+    (y, (thu - jan1) / 7 + 1)
+}
+
+fn key_levels(h1: &[Bar]) -> Vec<(String, f64)> {
+    let mut days: BTreeMap<i64, (Option<f64>, f64, f64)> = BTreeMap::new();
+    let mut weeks: BTreeMap<(i64, i64), (Option<f64>, f64, f64)> = BTreeMap::new();
+    for c in h1 {
+        let d = c.t.div_euclid(86400);
+        let w = iso_week(d);
+        let e = days.entry(d).or_insert((c.o, c.h, c.l));
+        e.1 = e.1.max(c.h);
+        e.2 = e.2.min(c.l);
+        let e = weeks.entry(w).or_insert((c.o, c.h, c.l));
+        e.1 = e.1.max(c.h);
+        e.2 = e.2.min(c.l);
+    }
+    let mut out = vec![];
+    let dk: Vec<&i64> = days.keys().collect();
+    let wk: Vec<&(i64, i64)> = weeks.keys().collect();
+    if dk.len() >= 2 {
+        let (_, h, l) = days[dk[dk.len() - 2]];
+        out.push(("전일고".to_string(), h));
+        out.push(("전일저".to_string(), l));
+    }
+    if let Some(last) = dk.last() {
+        if let Some(o) = days[*last].0 {
+            out.push(("오늘시가".to_string(), o));
+        }
+    }
+    if wk.len() >= 2 {
+        let (_, h, l) = weeks[wk[wk.len() - 2]];
+        out.push(("저번주고".to_string(), h));
+        out.push(("저번주저".to_string(), l));
+    }
+    out
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct R {
+    pub boxes: Vec<BoxZ>,
+    pub zones: Vec<Peak>,
+    pub ma: Option<f64>,
+    pub am: Vec<Z>,
+    pub bob: Vec<Z>,
+    pub usrev: Vec<Z>,
+    pub levels: Vec<(String, f64)>,
+    pub trend: Option<&'static str>,
+    pub atr: Option<f64>,
+}
+
+static CACHE: Mutex<Option<HashMap<(String, i64), (f64, R)>>> = Mutex::new(None);
+
+pub fn reset() {
+    *CACHE.lock().unwrap() = None;
+}
+
+/// zones.compute(aid, group, now) - 저장해 둔 것은 1시간 (지금 장 시가박스가 다 만들어지면 새로)
+pub async fn compute(http: &reqwest::Client, aid: i64, group: &str, now: f64, days: i64, fresh: bool) -> Result<R, String> {
+    let sid = crate::sess::current_session(now);
+    let opened = sid.and_then(|s| crate::sess::session_open(s, now));
+    let hit = CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&(group.to_string(), days)).cloned());
+    let box_done = opened.map(|o| ((o.div_euclid(3600) + 1) * 3600) as f64);
+    let stale_box = matches!((&hit, box_done), (Some(h), Some(bd)) if h.0 < bd && bd <= now);
+    if let Some(h) = &hit {
+        if !fresh && !stale_box && now - h.0 < 3600.0 {
+            return Ok(h.1.clone());
+        }
+    }
+    let span = (days as f64 * 7.0 / 5.0 + 3.0) * 86400.0;
+    let tf = if days <= 30 { "5m" } else { "10m" };
+    let fine = candles(http, aid, group, tf, now - span, now).await.map_err(|e| format!("MT5 봉을 받지 못했습니다: {e}"))?;
+    let h1 = candles(http, aid, group, "1h", now - span - 8.0 * 86400.0, now).await.map_err(|e| format!("MT5 봉을 받지 못했습니다: {e}"))?;
+    let (ma, ma_old, atr) = ma_atr(&h1);
+    let done: Vec<Bar> = if h1.is_empty() { vec![] } else { h1[..h1.len() - 1].iter().filter(|c| c.t as f64 >= now - span).cloned().collect() };
+    let mut trs: Vec<f64> = h1[h1.len().saturating_sub(14 * 24)..].iter().map(|c| c.h - c.l).collect();
+    trs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let box_atr = if trs.is_empty() { atr } else { Some(trs[trs.len() / 2]) };
+    let bw = binw(group);
+    let mut boxes = match box_atr { Some(a) if a != 0.0 => find_boxes(&done, a), _ => vec![] };
+    for b in boxes.iter_mut() {
+        let sub: Vec<Bar> = fine.iter().filter(|c| b.t0 <= c.t && c.t < b.t1).cloned().collect();
+        b.poc = profile(&sub, bw, 10).into_iter().find(|z| b.lo <= z.mid && z.mid <= b.hi).map(|z| z.mid);
+        b.ma = matches!((ma, atr), (Some(m), Some(a)) if m != 0.0 && a != 0.0 && (b.lo - NEAR * a) <= m && m <= (b.hi + NEAR * a));
+        b.range = matches!(box_atr, Some(a) if a != 0.0 && b.hi - b.lo > RANGE_K * a);
+    }
+    let am = find_am(&done);
+    let bob = find_bob(&done);
+    let usrev = find_usrev(&done);
+    let mut levels = key_levels(&h1);
+    if let (Some(sid), Some(o)) = (sid, opened) {
+        if let Some(bx) = h1.iter().find(|c| c.t <= o && o < c.t + 3600) {
+            if now >= (bx.t + 3600) as f64 {
+                let name = crate::sess::session_name(sid);
+                levels.push((format!("{name} 시가박스 상단"), bx.h));
+                levels.push((format!("{name} 시가박스 하단"), bx.l));
+            }
+        }
+    }
+    let mut peaks = profile(if fine.is_empty() { &fine[..] } else { &fine[..fine.len() - 1] }, bw, 100);
+    peaks.truncate(SHOW_PEAKS);
+    for z in peaks.iter_mut() {
+        z.ma = matches!((ma, atr), (Some(m), Some(a)) if m != 0.0 && a != 0.0 && (z.mid - m).abs() <= NEAR * a);
+    }
+    let trend = match (ma, ma_old) { (Some(a), Some(b)) => Some(if a > b { "up" } else { "down" }), _ => None };
+    let r = R { boxes, zones: peaks, ma, am, bob, usrev, levels, trend, atr };
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert((group.to_string(), days), (now, r.clone()));
+    Ok(r)
+}
+
+// ── 알림 ──
+#[derive(Clone)]
+enum Info {
+    Box(BoxZ),
+    Z(Z),
+    Level(String),
+    Ma,
+}
+
+#[derive(Clone)]
+struct Lv {
+    key: String,
+    lo: f64,
+    hi: f64,
+    kind: &'static str,
+    info: Info,
+}
+
+fn alert_levels(r: &R) -> Vec<Lv> {
+    let mut out = vec![];
+    for b in &r.boxes {
+        let k = format!("b{:.2}-{:.2}", b.lo, b.hi);
+        if b.range {
+            out.push(Lv { key: format!("{k}:top"), lo: b.hi, hi: b.hi, kind: "range_top", info: Info::Box(b.clone()) });
+            out.push(Lv { key: format!("{k}:bot"), lo: b.lo, hi: b.lo, kind: "range_bot", info: Info::Box(b.clone()) });
+        } else {
+            out.push(Lv { key: k, lo: b.lo, hi: b.hi, kind: "box", info: Info::Box(b.clone()) });
+        }
+    }
+    for z in &r.am {
+        let k = format!("am{}{}", z.t, z.side);
+        if z.news {
+            let tip = if z.side == 1 { z.hi } else { z.lo };
+            out.push(Lv { key: k, lo: tip, hi: tip, kind: "am_news", info: Info::Z(z.clone()) });
+        } else {
+            out.push(Lv { key: k, lo: z.lo, hi: z.hi, kind: "am", info: Info::Z(z.clone()) });
+        }
+    }
+    for z in &r.bob {
+        let k = format!("bob{}", z.t);
+        if z.news {
+            out.push(Lv { key: format!("{k}:hi"), lo: z.hi, hi: z.hi, kind: "bob_news_hi", info: Info::Z(z.clone()) });
+            out.push(Lv { key: format!("{k}:lo"), lo: z.lo, hi: z.lo, kind: "bob_news_lo", info: Info::Z(z.clone()) });
+        } else {
+            out.push(Lv { key: k, lo: z.lo, hi: z.hi, kind: "bob", info: Info::Z(z.clone()) });
+        }
+    }
+    for z in &r.usrev {
+        out.push(Lv { key: format!("us{}{}", z.t, z.side), lo: z.lo, hi: z.hi, kind: "usrev", info: Info::Z(z.clone()) });
+    }
+    for (name, p) in &r.levels {
+        out.push(Lv { key: format!("lv:{name}:{:.2}", p), lo: *p, hi: *p, kind: "level", info: Info::Level(name.clone()) });
+    }
+    if let Some(m) = r.ma.filter(|m| *m != 0.0) {
+        out.push(Lv { key: "ma".into(), lo: m, hi: m, kind: "ma", info: Info::Ma });
+    }
+    out
+}
+
+fn pz(v: f64, g: &str) -> String {
+    if g == "gold" || g == "oil" { crate::live::fc(v, 2, false) } else { crate::live::fc(v, 0, false) }
+}
+
+fn kst_parts(t: i64) -> (i64, i64, i64, i64) {
+    let x = t + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(x.div_euclid(86400));
+    let r = x.rem_euclid(86400);
+    (m, d, r / 3600, r % 3600 / 60)
+}
+
+fn date(t: i64) -> String {
+    let (m, d, _, _) = kst_parts(t);
+    format!("{m:02}/{d:02}")
+}
+
+fn hm(t: i64) -> String {
+    let (m, d, h, mi) = kst_parts(t);
+    format!("{m:02}/{d:02} {h:02}:{mi:02}")
+}
+
+fn what(l: &Lv, g: &str) -> String {
+    let (lo, hi) = (l.lo, l.hi);
+    match (&l.info, l.kind) {
+        (Info::Box(b), "box") => format!("박스 {}~{} ({} · {}시간{}){}", pz(lo, g), pz(hi, g), date(b.t0), b.n,
+                                          b.poc.filter(|p| *p != 0.0).map(|p| format!(" · 중심 {}", pz(p, g))).unwrap_or_default(), if b.ma { " · 120이평 겹침" } else { "" }),
+        (Info::Box(b), k) => {
+            let span = if date(b.t0) == date(b.t1 - 1) { date(b.t0) } else { format!("{}~{}", date(b.t0), date(b.t1 - 1)) };
+            format!("횡보 구간 {} 끝 {} (횡보 {}~{} · {span} · {}시간)", if k == "range_top" { "위" } else { "아래" }, pz(lo, g), pz(b.lo, g), pz(b.hi, g), b.n)
+        }
+        (Info::Z(z), "am") => format!("AM {} {}~{} ({})", if z.side == 1 { "저항(위꼬리)" } else { "지지(아래꼬리)" }, pz(lo, g), pz(hi, g), hm(z.t)),
+        (Info::Z(z), "am_news") => format!("AM 뉴스꼬리 끝 {} ({} · 꼬리 {}~{})", pz(lo, g), hm(z.t), pz(z.lo, g), pz(z.hi, g)),
+        (Info::Z(z), "bob") => format!("{} BOB {}~{} ({})", if z.side == 1 { "상승" } else { "하락" }, pz(lo, g), pz(hi, g), hm(z.t)),
+        (Info::Z(z), "usrev") => format!("미장 되돌림봉 {} {}~{} ({})", if z.side == -1 { "지지" } else { "저항" }, pz(lo, g), pz(hi, g), hm(z.t)),
+        (Info::Z(z), k) => format!("BOB 뉴스봉 {} {} ({})", if k == "bob_news_hi" { "고점" } else { "저점" }, pz(lo, g), hm(z.t)),
+        (Info::Level(n), _) => format!("{n} {}", pz(lo, g)),
+        _ => format!("1시간 120이평 {}", pz(lo, g)),
+    }
+}
+
+fn short(l: &Lv) -> String {
+    if let Info::Level(n) = &l.info {
+        return n.clone();
+    }
+    match l.kind {
+        "box" => "박스", "range_top" => "횡보 위끝", "range_bot" => "횡보 아래끝", "am" => "AM", "am_news" => "AM 뉴스꼬리", "bob" => "BOB",
+        "usrev" => "미장 되돌림봉", "bob_news_hi" => "BOB 뉴스 고점", "bob_news_lo" => "BOB 뉴스 저점", "ma" => "1시간 120이평", k => k,
+    }.to_string()
+}
+
+fn label(st: &Value, g: &str) -> String {
+    let groups = match st.get("symbols") {
+        Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => a.clone(),
+        _ => vec![
+            json!({"key": "gold", "label": "골드", "icon": "🧈"}), json!({"key": "nasdaq", "label": "나스닥", "icon": "🗽"}),
+            json!({"key": "oil", "label": "오일", "icon": "🛢️"}), json!({"key": "btc", "label": "비트", "icon": "₿"}),
+        ],
+    };
+    let x = groups.into_iter().find(|x| x["key"].as_str() == Some(g)).unwrap_or(json!({}));
+    let icon = x.get("icon").map(crate::settings::py_str).unwrap_or_default();
+    let lab = x.get("label").map(crate::settings::py_str).unwrap_or_else(|| g.to_string());
+    format!("{icon} {lab}").trim().to_string()
+}
+
+/// zones._chart_rust - 5분봉 + 도착한 자리 + 다른 자리 + 지금 가격 (src/chart.rs spec_png)
+fn chart(st: &Value, g: &str, cs: &[Bar], hit: &Lv, others: &[Lv], side: &str, price: f64, atr: f64) -> Option<Vec<u8>> {
+    let w0: Vec<&Bar> = cs.iter().filter(|b| truthy_f(b.o) && truthy_f(b.c)).collect();
+    let w = &w0[w0.len().saturating_sub(CHART_BARS)..];
+    if w.len() < 10 {
+        return None;
+    }
+    let (lo, hi) = (hit.lo, hit.hi);
+    let col = if side == "저항" { "#F23645" } else { "#26A69A" };
+    let mut y0 = w.iter().map(|x| x.l).fold(f64::INFINITY, f64::min).min(lo);
+    let mut y1 = w.iter().map(|x| x.h).fold(f64::NEG_INFINITY, f64::max).max(hi);
+    let pad = (y1 - y0) * 0.08 + atr * 0.3;
+    y0 -= pad;
+    y1 += pad;
+    let n = w.len() as f64;
+    let gap = (y1 - y0) * 0.045;
+    let mut used = vec![if side == "저항" { hi } else { lo }, price];
+    let (mut low, mut texts) = (vec![], vec![]);
+    for o in others {
+        let (olo, ohi) = (o.lo, o.hi);
+        if !((y0 <= olo && olo <= y1) || (y0 <= ohi && ohi <= y1)) || (olo, ohi) == (lo, hi) {
+            continue;
+        }
+        if ohi > olo {
+            low.push(json!({"type": "band", "lo": olo, "hi": ohi, "color": "#9E9E9E", "alpha": 0.10}));
+        } else {
+            low.push(json!({"type": "hline", "y": olo, "color": "#9E9E9E", "width": 1.2, "dash": "--", "alpha": 0.7}));
+        }
+        if (lo - gap <= ohi && ohi <= hi + gap) || used.iter().any(|u| (ohi - u).abs() < gap) {
+            continue;
+        }
+        used.push(ohi);
+        texts.push(json!({"type": "text", "x": n * 0.45, "y": ohi, "s": format!("{} {}", short(o), pz(ohi, g)), "color": "#C8CBD2", "size": 14, "va": "bottom"}));
+    }
+    let txt;
+    if hi - lo > atr * 0.02 {
+        low.push(json!({"type": "band", "lo": lo, "hi": hi, "color": col, "alpha": 0.25}));
+        low.push(json!({"type": "hline", "y": lo, "color": col, "width": 1.5}));
+        low.push(json!({"type": "hline", "y": hi, "color": col, "width": 1.5}));
+        txt = format!(" {} {}~{}", short(hit), pz(lo, g), pz(hi, g));
+    } else {
+        low.push(json!({"type": "hline", "y": lo, "color": col, "width": 2.5}));
+        txt = format!(" {} {}", short(hit), pz(lo, g));
+    }
+    let mut items = low;
+    items.extend(texts);
+    let bars_at = items.len();
+    items.push(json!({"type": "hline", "y": price, "color": "#FFFFFF", "width": 0.9, "dash": ":", "alpha": 0.8}));
+    items.push(json!({"type": "text", "x": 0.2, "y": if side == "저항" { hi } else { lo }, "s": txt, "color": col, "size": 17, "bold": true,
+                      "va": if side == "저항" { "bottom" } else { "top" }}));
+    items.push(json!({"type": "text", "x": n + 1.6, "y": price, "s": format!("지금 {} ", pz(price, g)), "color": "#FFFFFF", "size": 15, "bold": true, "ha": "right", "va": "bottom"}));
+    let bars: Vec<Value> = w.iter().map(|x| json!({"t": x.t, "o": x.o, "h": x.h, "l": x.l, "c": x.c})).collect();
+    let spec = json!({"xlim": [-1, n + 2.0], "ylim": [y0, y1], "bars": bars, "bar_min": atr * 0.01, "wick": 1.1, "bars_at": bars_at, "items": items,
+                      "xticks": {"step": 1.max(w.len() / 6), "fmt": "%H:%M", "size": 13}, "ytick_size": 14,
+                      "title": {"text": format!("{} {side} 도착 · 5분봉", label(st, g)), "size": 20}});
+    crate::chart::spec_png(&spec)
+}
+
+fn lock_accounts(data: &Path) -> Vec<(i64, String)> {
+    let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
+    let Ok(mut q) = c.prepare("SELECT id, account_number, label FROM accounts WHERE lock_enabled = 1 ORDER BY id") else { return vec![] };
+    q.query_map([], |r| {
+        let n: rusqlite::types::Value = r.get(1)?;
+        let n = match n { rusqlite::types::Value::Integer(i) => i.to_string(), rusqlite::types::Value::Text(t) => t, rusqlite::types::Value::Real(f) => f.to_string(), _ => String::new() };
+        let lb: Option<String> = r.get(2).ok().flatten();
+        let name = match lb { Some(l) if !l.is_empty() => format!("{l} · {n}"), _ => n };
+        Ok((r.get::<_, i64>(0)?, name))
+    }).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+}
+
+async fn profit_positions(data: &Path, http: &reqwest::Client, st: &Value, group: &str, side: &str) -> Vec<String> {
+    let want = if side == "저항" { 0 } else { 1 };
+    let fx = crate::live::Fx { rate: crate::fx::rate().map(|x| x.0), krw: crate::pyfmt::truthy(st["display"].get("krw")), bal: false, sltp_raw: false };
+    let mut out = vec![];
+    for (aid, name) in lock_accounts(data) {
+        let url = format!("http://127.0.0.1:{}/positions", crate::WORKER_PORT_BASE + aid);
+        let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(6), http.get(url).send()).await else { continue };
+        let Ok(rows) = r.json::<Value>().await else { continue };
+        let rows = rows.as_array().cloned().unwrap_or_default();
+        let (mut n, mut lots, mut pnl) = (0.0, 0.0, 0.0);
+        for p in &rows {
+            let sym = p["symbol"].as_str().unwrap_or("");
+            let g = crate::syms::group_of(st, sym);
+            let t = crate::settings::py_str(&p["type"]).to_lowercase();
+            let sd = if t == "0" || t == "buy" || t.starts_with('b') { 0 } else { 1 };
+            if g.as_deref() == Some(group) && sd == want {
+                n += 1.0;
+                lots += p["volume"].as_f64().unwrap_or(0.0);
+                pnl += p["profit"].as_f64().unwrap_or(0.0) + p["swap"].as_f64().unwrap_or(0.0);
+            }
+        }
+        if n != 0.0 && pnl > 0.0 {
+            out.push(format!("{name} · {} {}개 {}랏 · 이익 +{}{}", if want == 0 { "매수" } else { "매도" }, n as i64, crate::pyfmt::g(lots), crate::live::fc(pnl, 2, false), fx.suffix(pnl, true)));
+        }
+    }
+    out
+}
+
+async fn price2(http: &reqwest::Client, aid: i64, g: &str, now: f64, wall: f64) -> Option<(f64, f64)> {
+    let cs = candles(http, aid, g, "2m", now - 1800.0, now).await.ok()?;
+    let last = cs.last()?;
+    if wall - last.t as f64 > 1800.0 {
+        return None;
+    }
+    let p = last.c?;
+    let prev = if cs.len() > 1 { cs[cs.len() - 2].c? } else { return None };
+    Some((p, prev))
+}
+
+fn load(data: &Path) -> Map<String, Value> {
+    let mut d: Map<String, Value> = serde_json::from_str(r#"{"alert": true, "tp_alert": true, "entry_note": true, "chart": true, "groups": ["nasdaq", "gold"], "days": 20, "source": "server", "tv_secret": ""}"#).unwrap();
+    if let Some(Value::Object(m)) = std::fs::read(data.join("zones.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        for (k, v) in m {
+            d.insert(k, v);
+        }
+    }
+    d
+}
+
+fn save(data: &Path, d: &Map<String, Value>) {
+    let tmp = data.join("zones.json.tmp");
+    if let Ok(s) = serde_json::to_string(d) {
+        if std::fs::write(&tmp, s).is_ok() {
+            let _ = std::fs::rename(&tmp, data.join("zones.json"));
+        }
+    }
+}
+
+fn ktr_val(data: &Path, g: &str, now: f64) -> String {
+    let p = data.join("analysis.db");
+    if !p.exists() {
+        return String::new();
+    }
+    let Ok(c) = rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return String::new() };
+    let t = now as i64;
+    let v: Option<f64> = c.query_row("SELECT ktr FROM ktr WHERE symbol=? AND tf=? AND ktr>0 AND open_ts<=? AND open_ts>=? ORDER BY open_ts DESC LIMIT 1",
+                                     rusqlite::params![format!("group:{g}"), "1h", t, t - 4 * 86400], |r| r.get::<_, Option<f64>>(0)).ok().flatten();
+    match v.filter(|x| *x != 0.0) { Some(k) => format!(" · KTR {}", crate::live::fc(k, 1, false)), None => String::new() }
+}
+
+pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
+    let mut st = load(data);
+    let alert = crate::pyfmt::truthy(st.get("alert"));
+    let tp = st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+    if !alert && !tp {
+        return;
+    }
+    if st.get("source").and_then(|v| v.as_str()) == Some("tv") {
+        return;
+    }
+    let Ok(stg) = crate::settings::get(data) else { return };
+    let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
+    let days = match st.get("days") { Some(v) => match crate::pyfmt::int(v) { Some(Ok(d)) if d > 0 => d, _ => 20 }, None => 20 };
+    let groups: Vec<String> = match st.get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => return };
+    let mut sent = match st.get("sent") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
+    let mut near_prev = match st.get("near") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
+    let mut changed = false;
+    let nc = crate::notify::Ctx { data, http, py };
+    for g in &groups {
+        let Ok(Some((price, prev))) = tokio::time::timeout(std::time::Duration::from_secs(20), price2(http, aid, g, now, wall)).await else { continue };
+        let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(40), compute(http, aid, g, now, days, false)).await else { continue };
+        let Some(atr) = r.atr.filter(|a| *a != 0.0) else { continue };
+        let levels = alert_levels(&r);
+        let mut near_now: Vec<String> = vec![];
+        let prev_keys: Vec<String> = near_prev.get(g).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        for l in &levels {
+            let (lo, hi) = (l.lo, l.hi);
+            if !(lo - NEAR * atr <= price && price <= hi + NEAR * atr) {
+                continue;
+            }
+            near_now.push(l.key.clone());
+            let k = format!("{g}:{}", l.key);
+            let last = sent.get(&k).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if prev_keys.contains(&l.key) || wall - last < REALERT_SEC {
+                continue;
+            }
+            if lo - NEAR * atr <= prev && prev <= hi + NEAR * atr {
+                continue;
+            }
+            let side = if prev > hi { "지지" } else { "저항" };
+            let w = what(l, g);
+            let hint = match r.trend {
+                None => "흐름이 분명하지 않아요.".to_string(),
+                Some(t) => {
+                    let flow = if t == "up" { "상승" } else { "하락" };
+                    let ye = if side == "지지" { "예요" } else { "이에요" };
+                    if (t == "up") == (side == "지지") {
+                        format!("{flow} 흐름 속 {side}{ye}. {} 확인하고 흐름 쪽으로 들어가세요.", if side == "지지" { "받치고 다시 오르는지" } else { "막히고 다시 내려가는지" })
+                    } else {
+                        format!("{flow} 흐름 속 {side}{ye}. 여기서 {} 건 역방향이에요. {} 보세요.", if side == "지지" { "사는" } else { "파는" }, if side == "지지" { "아래로 뚫리는지" } else { "위로 뚫리는지" })
+                    }
+                }
+            };
+            if alert {
+                let mut png = None;
+                if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+                    if let Ok(cs) = candles(http, aid, g, "5m", now - 10.0 * 3600.0, now).await {
+                        png = chart(&stg, g, &cs, l, &levels, side, price, atr);
+                    }
+                }
+                let title = format!("📍 {} {side} 도착", label(&stg, g));
+                let body = format!("{w} · 지금 {}\n1시간 120이평 {} · 1시간 ATR {}{}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.", pz(price, g),
+                                   match r.trend { Some("up") => "↗ 상승", Some("down") => "↘ 하락", _ => "-" }, crate::live::fc(atr, 1, false), ktr_val(data, g, wall));
+                if !crate::notify::push_photo(&nc, &title, &body, &json!({"type": "zone"}), None, png.as_deref()).await {
+                    let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "zone"})).send().await;
+                }
+            }
+            if tp {
+                let pos = tokio::time::timeout(std::time::Duration::from_secs(20), profit_positions(data, http, &stg, g, side)).await.unwrap_or_default();
+                if !pos.is_empty() {
+                    let edge = pz(if side == "저항" { lo } else { hi }, g);
+                    let title = format!("💰 {} 익절 자리 도착 ({side})", label(&stg, g));
+                    let body = format!("{w} · 지금 {}\n{}\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {} 근처)으로 옮겨 이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
+                                       pz(price, g), pos.join("\n"), if side == "저항" { "아래" } else { "위" });
+                    if !crate::notify::push(&nc, &title, &body, &json!({"type": "zone_tp"}), None).await {
+                        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "zone_tp"})).send().await;
+                    }
+                }
+            }
+            sent.insert(k, json!(wall));
+            changed = true;
+        }
+        if near_now != prev_keys {
+            near_prev.insert(g.clone(), json!(near_now));
+            changed = true;
+        }
+    }
+    if changed {
+        let keep: Map<String, Value> = sent.into_iter().filter(|(_, v)| v.as_f64().map(|x| wall - x < 86400.0).unwrap_or(false)).collect();
+        st.insert("sent".into(), Value::Object(keep));
+        st.insert("near".into(), Value::Object(near_prev));
+        save(data, &st);
+    }
+}
+
+pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
+    if data.join("rust_zones.off").exists() {
+        return;
+    }
+    RUNNING.store(true, Ordering::SeqCst);
+    tokio::time::sleep(std::time::Duration::from_secs(std::env::var("TRADEROS_ZN_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(70))).await;
+    loop {
+        // Python 이 넘겨준 때만 (/rs/health jobs 에 "zones" 가 있을 때와 같은 조건 - 둘이 같이 보내지 않게)
+        if crate::notify::ALERT_FP_OK.load(Ordering::SeqCst) && crate::chart::font_ok() {
+            let n = now_s();
+            check_once(&data, &http, &py, n, n).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
+    }
+}

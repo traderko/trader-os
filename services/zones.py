@@ -1084,7 +1084,9 @@ async def loop() -> None:
     await asyncio.sleep(70)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("zones"):         # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/zn.rs)
+                await check_once()
         except Exception as e:
             print(f"[zones] 확인 실패: {e}")
         await asyncio.sleep(LOOP_SEC)

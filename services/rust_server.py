@@ -485,6 +485,8 @@ async def status_line() -> str:
             line += "\n🦀 🔮 오늘 장 예측 계산 · 채점 · 아침 메시지는 Rust 가 (/예측 명령 · 버튼은 Python)"
         if "regime" in (s.get("jobs") or []):
             line += "\n🦀 🧭 장 성격 신호 · 1시간 뒤 브리핑은 Rust 가 (과거 통계 · /장성격 · 상태판은 Python)"
+        if "zones" in (s.get("jobs") or []):
+            line += "\n🦀 📍 매물대 지지 · 저항 도착 · 익절 자리 알림은 Rust 가 (/매물대 명령 · 트뷰 웹훅 · 진입 메모는 Python)"
         if s.get("chart_font") is not None:
             line += ("\n🦀 🖼 차트 그림 (원웨이 · 쌍봉 · 복리) 은 Rust 가 - 맑은 고딕" if s.get("chart_font")
                      else "\n🖼 차트 그림: Rust 가 글꼴(맑은 고딕)을 못 찾아 Python 이 그림")
