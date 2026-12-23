@@ -217,6 +217,10 @@ fn nth_sunday(y: i64, m: i64, n: i64) -> i64 {
     first + (6 - wd).rem_euclid(7) + 7 * (n - 1)
 }
 
+pub fn us_dst_pub(ts: i64) -> bool {
+    us_dst(ts)
+}
+
 fn us_dst(ts: i64) -> bool {
     let y = year_of(ts - 5 * 3600);
     let start = nth_sunday(y, 3, 2) * 86400 + 7 * 3600;      // 동부 02:00 (EST) = 07:00 UTC

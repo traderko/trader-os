@@ -233,7 +233,9 @@ async def loop() -> None:
     await asyncio.sleep(40)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("ma_touch"):     # 🦀 Rust 가 하고 있으면 쉼 (rust/server/src/matouch.rs)
+                await check_once()
         except asyncio.CancelledError:
             raise
         except Exception as e:
