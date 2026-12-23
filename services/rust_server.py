@@ -460,7 +460,7 @@ async def status_line() -> str:
         if "bob" in (s.get("jobs") or []):
             line += "\n🦀 📈 돌파캔들(BOB) 확인 · 알림 · /돌파 는 Rust 가"
         if "oneway" in (s.get("jobs") or []):
-            line += "\n🦀 📏 원웨이 확인 · 알림은 Rust 가 (차트 그림 · /원웨이 명령은 Python)"
+            line += "\n🦀 📏 원웨이 확인 · 알림 · 차트 그림은 Rust 가 (/원웨이 명령은 Python)"
         if "withdraw" in (s.get("jobs") or []):
             line += "\n🦀 💸 출금 알림 (장 바뀌기 전 · 출금 확인 · 큰 수익) 은 Rust 가"
         if "wallets" in (s.get("jobs") or []):

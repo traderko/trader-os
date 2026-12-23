@@ -89,6 +89,13 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 상태 `data/wallets_state.json` 은 같은 모양 · `/잔고` 명령 · 은행 조회 · 오래된 은행 잔액 알림은 그대로 Python
 - 끄기: `data/rust_wallets.off`
 
+## 🖼 차트 그림 (`src/chart.rs`)
+
+- matplotlib 대신 Rust 가 그림 (tiny-skia + 글꼴 ab_glyph · 맑은 고딕 `C:\Windows\Fonts\malgun.ttf` · `malgunbd.ttf`)
+- 📏 원웨이 차트부터 - 같은 내용 · 색 · 큰 글자 · 알림과 함께 사진으로 바로 (설명 1000자 넘으면 글로)
+- 글꼴이 없거나 못 그리면 예전처럼 Python 이 그림 · 끄기 `data/rust_chart.off`
+- 다음: 체결 차트 · 매매일지 · 복리 · 쌍봉 · 매물대 (하나씩 비교해 보고 옮김)
+
 ## 🔔 알림 보내기 (`src/notify.rs`)
 
 - Rust 일(돌파 · 출금 · 지갑 · 되돌림)의 알림을 Python 을 거치지 않고 Rust 가 텔레그램으로 바로 - 중요도 꾸미기 · 알림방 · 긴급 다시 알림 기록은 Python 규칙 그대로

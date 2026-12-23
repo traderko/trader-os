@@ -506,7 +506,15 @@ async fn chart_args(http: &reqwest::Client, st: &Value, m: &M, tf: &str, d: &str
                 "leg": {"start": leg.start, "end": leg.end, "t0": leg.t0, "t1": leg.t1}, "ktr": ktr, "retrace": retrace, "grade": grade}))
 }
 
-async fn notify(http: &reqwest::Client, py: &str, title: &str, body: &str, chart: Option<Value>) {
+async fn notify(data: &Path, http: &reqwest::Client, py: &str, title: &str, body: &str, chart: Option<Value>) {
+    // 🖼 그림도 Rust 가 (src/chart.rs) → 🔔 바로 보냄 · 글꼴이 없거나 못 그리면 예전처럼 Python 에게
+    let png = match &chart { Some(c) if !data.join("rust_chart.off").exists() => { let c2 = c.clone(); tokio::task::spawn_blocking(move || crate::chart::oneway_png(&c2)).await.ok().flatten() } _ => None };
+    if chart.is_none() || png.is_some() {
+        let nc = crate::notify::Ctx { data, http, py };
+        if crate::notify::push_photo(&nc, title, body, &json!({"type": "oneway"}), None, png.as_deref()).await {
+            return;
+        }
+    }
     let mut b = json!({"title": title, "body": body, "type": "oneway"});
     if let Some(c) = chart {
         b["chart"] = c;
@@ -637,7 +645,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
                 body += &format!("\n{warn}");
             }
             let chart = if c.chart { chart_args(http, &st, &m, &top.0, d, leg, ktr, top.2.retrace, grade(top.1, &top.2), now).await } else { None };
-            notify(http, py, &title, &body, chart).await;
+            notify(data, http, py, &title, &body, chart).await;
         }
         // 주 단계 이상 갔던 다리가 꺾였으면 멈춤 알림 한 번 (같은 방향은 가장 큰 시간봉 하나만)
         let mut ended: Vec<(String, Map<String, Value>)> = vec![];
@@ -670,7 +678,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
                 let ctf = if tf.is_empty() { "10m".to_string() } else { tf.clone() };
                 chart = chart_args(http, &st, &m, &ctf, &d, &lg, fnum("ktr").unwrap(), t.retrace, "멈춤", now).await;
             }
-            notify(http, py, &format!("⏸ {} 원웨이 {} 멈춤", label(&st, group), if d == "up" { "상승" } else { "하락" }),
+            notify(data, http, py, &format!("⏸ {} 원웨이 {} 멈춤", label(&st, group), if d == "up" { "상승" } else { "하락" }),
                    &format!("{} · {} 최대 {:.1} KTR 간 뒤 {} KTR 넘게 되돌림", m.session, tf_kr(&tf), fnum("max").unwrap_or(0.0), g(t.retrace)), chart).await;
         }
     }

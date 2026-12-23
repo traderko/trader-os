@@ -1,0 +1,349 @@
+//! 🖼 차트 그림 (matplotlib 대신) - services/oneway.py chart_png 와 같은 내용 · 색 · 큰 글자
+//!   그리기 tiny-skia · 글자 ab_glyph (맑은 고딕 - C:\Windows\Fonts\malgun.ttf · malgunbd.ttf, 없으면 None → Python 이 그림)
+//!   글자 크기는 matplotlib 처럼 pt (110 dpi → px = pt × 110 / 72)
+
+use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use serde_json::Value;
+use std::sync::OnceLock;
+use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash, Transform};
+
+const DPI: f32 = 110.0;
+
+fn pt(v: f32) -> f32 {
+    v * DPI / 72.0
+}
+
+fn load(paths: &[&str]) -> Option<FontArc> {
+    for p in paths {
+        if let Ok(b) = std::fs::read(p) {
+            if let Ok(f) = FontArc::try_from_vec(b.clone()) {
+                return Some(f);
+            }
+            if let Ok(f) = ab_glyph::FontVec::try_from_vec_and_index(b, 1).map(FontArc::new) {     // .ttc 의 한국어 (Noto)
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+fn fonts() -> Option<&'static (FontArc, FontArc)> {
+    static F: OnceLock<Option<(FontArc, FontArc)>> = OnceLock::new();
+    F.get_or_init(|| {
+        let env = std::env::var("TRADEROS_FONT").ok();
+        let envb = std::env::var("TRADEROS_FONT_BOLD").ok();
+        let mut reg = vec![r"C:\Windows\Fonts\malgun.ttf", r"C:\Windows\Fonts\NanumGothic.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"];
+        let mut bold = vec![r"C:\Windows\Fonts\malgunbd.ttf", r"C:\Windows\Fonts\NanumGothicBold.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"];
+        if let Some(e) = env.as_deref() {
+            reg.insert(0, e);
+        }
+        if let Some(e) = envb.as_deref() {
+            bold.insert(0, e);
+        }
+        let r = load(&reg)?;
+        let b = load(&bold).unwrap_or_else(|| r.clone());
+        Some((r, b))
+    }).as_ref()
+}
+
+/// matplotlib 글자 크기(pt = em) → ab_glyph 크기(글자 높이 기준)
+fn em(font: &FontArc, size_pt: f32) -> PxScale {
+    let upem = font.units_per_em().unwrap_or(1000.0);
+    PxScale::from(pt(size_pt) * font.height_unscaled() / upem)
+}
+
+fn hex(s: &str, a: f32) -> Color {
+    let h = s.trim_start_matches('#');
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0);
+    Color::from_rgba8(v(0), v(2), v(4), (a.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+fn paint(c: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(c);
+    p.anti_alias = true;
+    p
+}
+
+pub enum H {
+    L,
+    R,
+}
+pub enum V {
+    Top,
+    Bottom,
+    Center,
+}
+
+struct Canvas {
+    pm: Pixmap,
+}
+
+impl Canvas {
+    fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: Color, width_pt: f32, dash: Option<(f32, f32)>) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(x0, y0);
+        pb.line_to(x1, y1);
+        let Some(path) = pb.finish() else { return };
+        let w = pt(width_pt);
+        let mut st = Stroke { width: w, line_cap: LineCap::Butt, ..Default::default() };
+        if let Some((on, off)) = dash {
+            st.dash = StrokeDash::new(vec![on * w, off * w], 0.0);
+        }
+        self.pm.stroke_path(&path, &paint(color), &st, Transform::identity(), None);
+    }
+
+    fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
+        if let Some(r) = Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1).max(y0.min(y1) + 1.0)) {
+            self.pm.fill_rect(r, &paint(color), Transform::identity(), None);
+        }
+    }
+
+    fn poly(&mut self, pts: &[(f32, f32)], color: Color) {
+        let mut pb = PathBuilder::new();
+        pb.move_to(pts[0].0, pts[0].1);
+        for p in &pts[1..] {
+            pb.line_to(p.0, p.1);
+        }
+        pb.close();
+        if let Some(path) = pb.finish() {
+            self.pm.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+
+    /// 글자 너비 (px)
+    fn measure(font: &FontArc, size_pt: f32, s: &str) -> f32 {
+        let sf = font.as_scaled(em(font, size_pt));
+        let mut w = 0.0;
+        let mut prev = None;
+        for ch in s.chars() {
+            let id = sf.glyph_id(ch);
+            if let Some(p) = prev {
+                w += sf.kern(p, id);
+            }
+            w += sf.h_advance(id);
+            prev = Some(id);
+        }
+        w
+    }
+
+    /// 글자 (x, y = 기준점 · h/v 맞춤 - matplotlib ha/va 처럼)
+    fn text(&mut self, font: &FontArc, size_pt: f32, x: f32, y: f32, s: &str, color: Color, h: H, v: V) {
+        let scale = em(font, size_pt);
+        let sf = font.as_scaled(scale);
+        let w = Self::measure(font, size_pt, s);
+        let asc = sf.ascent();
+        let desc = sf.descent();
+        let x0 = match h { H::L => x, H::R => x - w };
+        let base = match v { V::Bottom => y + desc, V::Top => y + asc, V::Center => y + (asc + desc) / 2.0 };
+        let (cw, ch_) = (self.pm.width() as i32, self.pm.height() as i32);
+        let col = color.to_color_u8();
+        let mut pen = x0;
+        let mut prev = None;
+        let data = self.pm.data_mut();
+        for c in s.chars() {
+            let id = sf.glyph_id(c);
+            if let Some(p) = prev {
+                pen += sf.kern(p, id);
+            }
+            let g = id.with_scale_and_position(scale, ab_glyph::point(pen, base));
+            if let Some(o) = font.outline_glyph(g) {
+                let bb = o.px_bounds();
+                o.draw(|gx, gy, cov| {
+                    let px = bb.min.x as i32 + gx as i32;
+                    let py = bb.min.y as i32 + gy as i32;
+                    if px < 0 || py < 0 || px >= cw || py >= ch_ {
+                        return;
+                    }
+                    let i = ((py * cw + px) * 4) as usize;
+                    let a = cov.clamp(0.0, 1.0) * col.alpha() as f32 / 255.0;
+                    for (k, cv) in [col.red(), col.green(), col.blue()].iter().enumerate() {
+                        data[i + k] = (data[i + k] as f32 * (1.0 - a) + *cv as f32 * a).round() as u8;
+                    }
+                    data[i + 3] = 255;
+                });
+            }
+            pen += sf.h_advance(id);
+            prev = Some(id);
+        }
+    }
+}
+
+/// matplotlib 처럼 보기 좋은 눈금 (5 ~ 9개)
+fn nice_ticks(lo: f64, hi: f64) -> (Vec<f64>, usize) {
+    let span = (hi - lo).max(1e-9);
+    let raw = span / 7.0;
+    let mag = 10f64.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| span / s <= 9.0).unwrap_or(10.0 * mag);
+    let mut v = vec![];
+    let mut t = (lo / step).ceil() * step;
+    while t <= hi + step * 1e-9 {
+        v.push(t);
+        t += step;
+    }
+    let dec = if step >= 1.0 { 0 } else { (-step.log10()).ceil() as usize + if (step / mag - 2.5).abs() < 1e-9 { 1 } else { 0 } };
+    (v, dec)
+}
+
+fn p2(v: f64) -> String {
+    crate::live::fc(v, 2, false)
+}
+
+fn kst_hm(t: i64) -> String {
+    let r = (t + 9 * 3600).rem_euclid(86400);
+    format!("{:02}:{:02}", r / 3600, r % 3600 / 60)
+}
+
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+fn tf_sec(tf: &str) -> i64 {
+    match tf {
+        "2m" => 120,
+        "5m" => 300,
+        "10m" => 600,
+        "1h" => 3600,
+        "2h" => 7200,
+        _ => 60,
+    }
+}
+
+fn tf_kr(tf: &str) -> &str {
+    match tf {
+        "2m" => "2분",
+        "5m" => "5분",
+        "10m" => "10분",
+        "1h" => "1시간",
+        "2h" => "2시간",
+        o => o,
+    }
+}
+
+/// 📏 원웨이 차트 (oneway.chart_png 와 같은 재료 · 실패하면 None)
+pub fn oneway_png(c: &Value) -> Option<Vec<u8>> {
+    let (reg, bold) = fonts()?;
+    let tf = c["tf"].as_str()?;
+    let sec = tf_sec(tf);
+    let leg = &c["leg"];
+    let (start, end, t0, t1) = (num(&leg["start"])?, num(&leg["end"])?, leg["t0"].as_f64()?, leg["t1"].as_f64()?);
+    let ktr = num(&c["ktr"])?;
+    let retrace = num(&c["retrace"])?;
+    let up = c["d"].as_str()? == "up";
+    struct B {
+        t: i64,
+        o: f64,
+        h: f64,
+        l: f64,
+        c: f64,
+    }
+    let all: Vec<B> = c["cs"].as_array()?.iter().filter_map(|b| {
+        let o = b["o"].as_f64()?;
+        let cc = b["c"].as_f64()?;
+        if o == 0.0 || cc == 0.0 {
+            return None;
+        }
+        Some(B { t: b["t"].as_i64().or_else(|| b["t"].as_f64().map(|x| x as i64))?, o, h: b["h"].as_f64()?, l: b["l"].as_f64()?, c: cc })
+    }).collect();
+    let i0 = all.iter().position(|b| (b.t + sec) as f64 > t0).unwrap_or(all.len().saturating_sub(40));
+    let from = i0.saturating_sub(15);
+    let mut w: Vec<&B> = all[from..].iter().collect();
+    if w.len() > 120 {
+        w = w[w.len() - 120..].to_vec();
+    }
+    if w.len() < 5 || ktr <= 0.0 {
+        return None;
+    }
+    let stop = if up { end - retrace * ktr } else { end + retrace * ktr };
+    let mut y0 = w.iter().map(|b| b.l).fold(f64::INFINITY, f64::min).min(stop).min(start);
+    let mut y1 = w.iter().map(|b| b.h).fold(f64::NEG_INFINITY, f64::max).max(stop).max(start);
+    let pad = (y1 - y0) * 0.07;
+    y0 -= pad;
+    y1 += pad;
+    let n = w.len();
+    let (wpx, hpx) = (1100u32, 682u32);
+    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)? };
+    cv.pm.fill(hex("#131722", 1.0));
+    let (left, right, top, bottom) = (30.0f32, wpx as f32 - 75.0, 52.0f32, hpx as f32 - 47.0);
+    let xs = |x: f64| -> f32 { left + ((x + 1.0) / (n as f64 + 3.0)) as f32 * (right - left) };
+    let ys = |y: f64| -> f32 { bottom - ((y - y0) / (y1 - y0)) as f32 * (bottom - top) };
+    let col = if up { "#26A69A" } else { "#F23645" };
+    // 격자 · 눈금
+    let (yt, dec) = nice_ticks(y0, y1);
+    let gridc = hex("#2A2E39", 1.0);
+    for t in &yt {
+        let y = ys(*t);
+        cv.line(left, y, right, y, gridc, 0.6, None);
+        cv.text(reg, 14.0, right + 10.0, y, &format!("{:.*}", dec, t), hex("#B2B5BE", 1.0), H::L, V::Center);
+    }
+    let step = (n / 6).max(1);
+    let mut j = 0;
+    while j < n {
+        let x = xs(j as f64);
+        cv.line(x, top, x, bottom, gridc, 0.6, None);
+        let lbl = kst_hm(w[j].t);
+        let tw = Canvas::measure(reg, 13.0, &lbl);
+        cv.text(reg, 13.0, x + tw / 2.0, bottom + 8.0, &lbl, hex("#B2B5BE", 1.0), H::R, V::Top);
+        j += step;
+    }
+    // KTR 계단
+    let kn = ((end - start).abs() / ktr) as i64 + 1;
+    let kstep = (kn + 5) / 6;
+    let kstep = kstep.max(1);
+    for k in 1..=kn.min(30) {
+        let y = if up { start + k as f64 * ktr } else { start - k as f64 * ktr };
+        if !(y0 <= y && y <= y1) {
+            break;
+        }
+        cv.line(left, ys(y), right, ys(y), hex("#787B86", 0.7), 0.8, Some((1.0, 1.65)));
+        if k % kstep == 0 {
+            cv.text(reg, 13.0, xs(-0.6), ys(y), &format!("{k} KTR"), hex("#B2B5BE", 1.0), H::L, V::Bottom);
+        }
+    }
+    cv.line(left, ys(start), right, ys(start), hex(col, 1.0), 1.6, None);
+    cv.line(left, ys(stop), right, ys(stop), hex("#FFB74D", 1.0), 1.8, Some((3.7, 1.6)));
+    // 다리 화살표
+    let j0 = w.iter().position(|b| (b.t + sec) as f64 > t0);
+    let j1 = w.iter().position(|b| (b.t + sec) as f64 > t1);
+    if let (Some(a), Some(b)) = (j0, j1) {
+        if b >= a {
+            let (ax, ay, bx, by) = (xs(a as f64), ys(start), xs(b as f64), ys(end));
+            let (dx, dy) = (bx - ax, by - ay);
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let (ux, uy) = (dx / len, dy / len);
+            let hl = 26.0f32;
+            let hw = 10.0f32;
+            let c2 = hex(col, 0.45);
+            cv.line(ax, ay, bx - ux * hl * 0.8, by - uy * hl * 0.8, c2, 2.0, None);
+            cv.poly(&[(bx, by), (bx - ux * hl - uy * hw, by - uy * hl + ux * hw), (bx - ux * hl + uy * hw, by - uy * hl - ux * hw)], c2);
+        }
+    }
+    // 캔들
+    let bw = (xs(0.35) - xs(-0.35)).max(1.0);
+    for (j, b) in w.iter().enumerate() {
+        let c = hex(if b.c >= b.o { "#26A69A" } else { "#F23645" }, 1.0);
+        let x = xs(j as f64);
+        cv.line(x, ys(b.l), x, ys(b.h), c, 1.1, None);
+        let lo = b.o.min(b.c);
+        let hh = (b.c - b.o).abs().max(ktr * 0.01);
+        cv.rect(x - bw / 2.0, ys(lo + hh), x + bw / 2.0, ys(lo), c);
+    }
+    let price = w[n - 1].c;
+    cv.line(left, ys(price), right, ys(price), hex("#FFFFFF", 0.8), 0.9, Some((1.0, 1.65)));
+    // 글자 (맨 위)
+    cv.text(bold, 15.0, xs(-0.6), ys(start), &format!("시작 {}", p2(start)), hex(col, 1.0), H::L, if up { V::Top } else { V::Bottom });
+    cv.text(bold, 15.0, xs(n as f64 * 0.4), ys(stop), &format!("여기 오면 멈춤 {}", p2(stop)), hex("#FFB74D", 1.0), H::L, if up { V::Top } else { V::Bottom });
+    cv.text(bold, 15.0, xs(n as f64 + 1.6), ys(price), &format!("지금 {} ", p2(price)), hex("#FFFFFF", 1.0), H::R, if up { V::Bottom } else { V::Top });
+    // 테두리
+    for (a, b, c2, d) in [(left, top, right, top), (left, bottom, right, bottom), (left, top, left, bottom), (right, top, right, bottom)] {
+        cv.line(a, b, c2, d, gridc, 0.8, None);
+    }
+    let label: String = c["label"].as_str()?.chars().filter(|ch| {
+        let o = *ch as u32;
+        !((0x2600..0x2800).contains(&o) || o >= 0x1F000 || o == 0xFE0F)
+    }).collect();
+    let kt = if up { (end - start) / ktr } else { (start - end) / ktr };
+    let title = format!("{} {} {} · {}봉 · {:.1} KTR", label.trim(), if up { "상승" } else { "하락" }, c["grade"].as_str().unwrap_or(""), tf_kr(tf), kt);
+    cv.text(bold, 20.0, left, top - 9.0, &title, hex("#E6E8EE", 1.0), H::L, V::Bottom);
+    cv.pm.encode_png().ok()
+}

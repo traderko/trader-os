@@ -264,6 +264,34 @@ fn usable() -> bool {
 
 /// FCMService.send(title, body, payload, buttons) - 글자 그대로 (사진 없음). false = Python 에게
 pub async fn push(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, buttons: Option<&Value>) -> bool {
+    push_photo(c, title, body, payload, buttons, None).await
+}
+
+/// sendPhoto (설명 1000자까지 - 넘거나 실패하면 false → 글로)
+async fn send_photo(c: &Ctx<'_>, token: &str, cid: &str, caption: &str, png: &[u8], buttons: &Value, quiet: bool) -> (bool, Option<i64>) {
+    if caption.chars().count() > 1000 {
+        return (false, None);
+    }
+    let mut form = reqwest::multipart::Form::new().text("chat_id", cid.to_string()).text("caption", caption.to_string());
+    if quiet {
+        form = form.text("disable_notification", "true");
+    }
+    if crate::pyfmt::truthy(Some(buttons)) {
+        form = form.text("reply_markup", json!({"inline_keyboard": buttons}).to_string());
+    }
+    let part = match reqwest::multipart::Part::bytes(png.to_vec()).file_name("chart.png").mime_str("image/png") { Ok(p) => p, Err(_) => return (false, None) };
+    form = form.part("photo", part);
+    match c.http.post(format!("{}/bot{token}/sendPhoto", base())).multipart(form).timeout(Duration::from_secs(30)).send().await {
+        Ok(r) if r.status().is_success() => {
+            let v: Value = r.json().await.unwrap_or(Value::Null);
+            (true, v["result"]["message_id"].as_i64())
+        }
+        _ => (false, None),
+    }
+}
+
+/// FCMService.send(title, body, payload, buttons, photo) - 사진은 텔레그램에만
+pub async fn push_photo(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, buttons: Option<&Value>, photo: Option<&[u8]>) -> bool {
     if !usable() {
         return false;
     }
@@ -312,6 +340,15 @@ pub async fn push(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, buttons
         }
         // 텔레그램은 따로 (FCM 이 느려도 먼저)
         for cid in chats {
+            if let Some(png) = photo {
+                let (ok, id) = send_photo(c, &token, &cid, &text, png, &btns, lv == "quiet").await;
+                if ok {
+                    if cid == main {
+                        note(c, &cid, id).await;
+                    }
+                    continue;
+                }
+            }
             let mut body = json!({"chat_id": cid, "text": text, "disable_web_page_preview": true});
             if lv == "quiet" {
                 body["disable_notification"] = json!(true);

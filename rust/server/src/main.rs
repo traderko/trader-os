@@ -44,6 +44,7 @@ mod front;
 mod tshadow;
 mod settings;
 mod notify;
+mod chart;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -1508,10 +1509,23 @@ fn app(state: Shared) -> Router {
             let c = notify::Ctx { data: &s.data, http: &s.http, py: &pyb };
             let ok = match v["mode"].as_str() {
                 Some("push") => notify::push(&c, v["title"].as_str().unwrap_or(""), v["body"].as_str().unwrap_or(""), &v["payload"], v.get("buttons").filter(|b| !b.is_null())).await,
+                Some("photo") => {
+                    let png = chart::oneway_png(&v["chart"]);
+                    notify::push_photo(&c, v["title"].as_str().unwrap_or(""), v["body"].as_str().unwrap_or(""), &v["payload"], None, png.as_deref()).await
+                }
                 Some("html") => notify::html(&c, v["kind"].as_str(), v["text"].as_str().unwrap_or(""), &v["markup"]).await,
                 _ => notify::simple_html(&c, v["kind"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or("")).await,
             };
             Json(json!({"handled": ok})).into_response()
+        }))
+        .route("/rs/debug/chart", axum::routing::post(|Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            match chart::oneway_png(&v) {
+                Some(b) => ([(axum::http::header::CONTENT_TYPE, "image/png")], b).into_response(),
+                None => (axum::http::StatusCode::CONFLICT, "").into_response(),
+            }
         }))
         .route("/rs/debug/equity-flows", axum::routing::post(|Json(v): Json<Value>| async move { Json(equity::debug(&v)) }))
         .route("/rs/live/build", get(|State(s): State<Shared>| async move {
