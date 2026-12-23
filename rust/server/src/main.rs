@@ -24,6 +24,7 @@
 mod lock;
 mod misc;
 mod trades;
+mod writes;
 mod retrace;
 
 use std::net::SocketAddr;
@@ -382,14 +383,57 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 15] = [
+const ROUTES: [&str; 18] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
     "GET /live/prefs", "GET /live/drawings/{group}",
     "GET /notes", "GET /trade-groups/{group_id}",
     "GET /lock/loss-events", "GET /trade-notes/sources",
+    "PUT /live/prefs", "PUT /live/drawings/{group}", "PUT /notes",
 ];
+
+fn fail(f: writes::Fail) -> Response {
+    match f {
+        writes::Fail::Python(m) => err(StatusCode::CONFLICT, &m),
+        writes::Fail::Same(c, m) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY), &m),
+    }
+}
+
+/// 파일 저장은 한 번에 하나씩 (Rust 안에서 겹치지 않게)
+static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// ✏️ PUT /rs/live/prefs {set: {키: 값 | null}}
+async fn live_prefs_put(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match writes::prefs_put(&s.data, &v) {
+        Ok(v) => Json(v).into_response(),
+        Err(f) => fail(f),
+    }
+}
+
+/// ✏️ PUT /rs/live/drawings/{group} [{id, t1, p1, t2, p2, ext}]
+async fn live_drawings_put(State(s): State<Shared>, Path(group): Path<String>, body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match writes::drawings_put(&s.data, &group, &v) {
+        Ok(v) => Json(v).into_response(),
+        Err(f) => fail(f),
+    }
+}
+
+/// ✏️ PUT /rs/notes?book=… {text} → 저장한 뒤 GET /notes 와 같은 답
+async fn notes_put(State(s): State<Shared>, q: axum::extract::Query<std::collections::HashMap<String, String>>, body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    {
+        let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(f) = writes::notes_put(&s.data, q.get("book").map(|x| x.as_str()), &v) {
+            return fail(f);
+        }
+    }
+    notes_get(State(s), q).await
+}
 
 /// 🔒 GET /rs/lock/loss-events?account_number&year&month - 일일 손실 한도 기록 (src/misc.rs)
 async fn loss_events(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
@@ -431,9 +475,7 @@ async fn note_sources(State(s): State<Shared>, axum::extract::Query(q): axum::ex
 /// 📘 GET /rs/notes?book=me|mudda|pro|jikill - services/notes.py info() 와 같음 {text, updated, book}
 ///   파일이 없거나 (기본 글) · 예전 노트 나누기(_migrate)가 필요하면 409 → Python 이 답함
 async fn notes_get(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
-    let books = [("me", "notes.md"), ("mudda", "notes_mudda.md"), ("pro", "notes_mudda_pro.md"), ("jikill", "notes_jikill.md")];
-    let want = q.get("book").map(|s| s.as_str()).unwrap_or("me");
-    let (book, file) = books.iter().find(|(b, _)| *b == want).copied().unwrap_or(books[0]);
+    let (book, file) = writes::note_file(q.get("book").map(|s| s.as_str()));
     if !s.data.join("notes_jikill.md").exists() && s.data.join("notes.md").exists() {
         return err(StatusCode::CONFLICT, "노트 나누기가 필요할 수 있어요 - Python 이 답함");
     }
@@ -560,9 +602,9 @@ fn app(state: Shared) -> Router {
         .route("/rs/trades", get(trades_list))
         .route("/rs/trades/balance-before", get(trades_balance))
         .route("/rs/trades/annual", get(trades_annual))
-        .route("/rs/live/prefs", get(live_prefs))
-        .route("/rs/live/drawings/{group}", get(live_drawings))
-        .route("/rs/notes", get(notes_get))
+        .route("/rs/live/prefs", get(live_prefs).put(live_prefs_put))
+        .route("/rs/live/drawings/{group}", get(live_drawings).put(live_drawings_put))
+        .route("/rs/notes", get(notes_get).put(notes_put))
         .route("/rs/trade-groups/{group_id}", get(trade_group))
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
