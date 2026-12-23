@@ -127,6 +127,13 @@ async def status_line() -> str:
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
+    try:
+        from services import lock_shadow
+        sl = lock_shadow.status_line()
+        if sl:
+            line += "\n" + sl
+    except Exception:
+        pass
     m = native.rs()
     line += f"\n🦀 Rust 계산 모듈 {'v' + str(native.STATUS.get('version')) if m else '없음'}"
     return line

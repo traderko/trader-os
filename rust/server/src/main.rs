@@ -13,10 +13,13 @@
 //!   (스스로 도는 일) ↩️ 1시간봉 되돌림 알림 - src/retrace.rs (5단계) · /rs/health 의 "jobs" 에 "retrace"
 //!   POST /rs/debug/retrace  {cs, now, price, min_ratio, label, stats, top} → 계산 · 글 (Python 과 맞춰 보기용)
 //!
+//!   POST /rs/lock/state {account_id, now_us, cfg, highlight} → 잠금 판단 (6단계 그림자 - Python 이 맞춰 보기만 · src/lock.rs)
+//!
 //! DB (data/traderos.db): 읽기는 읽기 전용으로 엶 · 쓰기는 근거 이름 바꾸기만 (트랜잭션 하나로, Python 과 같이 써도 WAL · 기다리기 5초)
 //!
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
+mod lock;
 mod retrace;
 
 use std::net::SocketAddr;
@@ -353,6 +356,20 @@ async fn debug_retrace(body: axum::body::Bytes) -> Response {
     }
 }
 
+/// 🔒 잠금 판단 (6단계 그림자) - Python 이 같은 시각 · 설정으로 물어 자기 답과 맞춰 봄 (src/lock.rs)
+async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
+    let (Some(aid), Some(now)) = (v["account_id"].as_i64(), v["now_us"].as_i64()) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "account_id · now_us 가 필요해요");
+    };
+    let cfg = v["cfg"].clone();
+    let hl: Vec<String> = v["highlight"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    match with_db(&s, move |c| Ok(lock::state(&lock::Sqlite(c), aid, now, &cfg, &hl))).await {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
+
 fn app(state: Shared) -> Router {
     Router::new()
         .route("/rs/health", get(health))
@@ -363,6 +380,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename))
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
+        .route("/rs/lock/state", axum::routing::post(lock_state))
         .with_state(state)
 }
 

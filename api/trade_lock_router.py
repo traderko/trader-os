@@ -70,7 +70,15 @@ async def lock_status(request: Request, account_number: int, ea: str | None = No
     if src != "web" and (ea or not browser):
         ea_status.mark(account_id, ea, str(account_number), notify=bool(acc and acc.lock_enabled),
                        ip=request.client.host if request.client else "")   # 관리 화면의 "EA 연결됨 · 버전" 표시용 (ea = EA 버전, 예전 EA 는 안 보냄)
-    return await svc.get_lock_state(db, account_id)
+ 
+    from services import lock_shadow
+    now = lock_shadow.now()
+    out = await svc.get_lock_state(db, account_id, now)
+    try:
+        lock_shadow.check(account_id, now, out)   # 🦀 6단계 그림자: 가끔 Rust 에게도 물어 같은 답인지만 기록 (결과는 안 씀)
+    except Exception:
+        pass                                      # 그림자가 망가져도 EA 답은 그대로
+    return out
  
  
 @router.post("/confirm")

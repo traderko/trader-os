@@ -323,8 +323,9 @@ def kst_to_broker_epoch(kst_dt: datetime) -> int:
     return int(broker_wallclock.replace(tzinfo=timezone.utc).timestamp())
  
  
-async def get_lock_state(db: AsyncSession, account_id: int) -> dict:
-    now = datetime.now(KST)
+async def get_lock_state(db: AsyncSession, account_id: int, now: datetime | None = None) -> dict:
+    """now: 🦀 Rust 와 맞춰 볼 때 같은 시각을 쓰려고 받음 (services/lock_shadow.py) - 보통은 비워 둠 = 지금"""
+    now = now or datetime.now(KST)
     lock = await _get_or_create_lock(db, account_id)
     session = await get_session_window(db, now)
  
