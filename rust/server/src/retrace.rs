@@ -382,3 +382,38 @@ mod tests {
         assert_eq!(lv_of(&json!(40)), None);
     }
 }
+
+// ── 💬 텔레그램 /되돌림 (보기만) - services/retrace.py cmd 의 인자 없는 경우와 같은 글 ──
+const HELP: &str = "<i>/되돌림 - 지금 상태 (방금 끝난 1시간봉을 얼마나 되돌렸나)\n/되돌림 켜기 · 끄기 - 알림\n/되돌림 알림 50 100 - 알릴 레벨 (25 33 50 66 75 100)\n/되돌림 큰봉만 · 모든봉 - 평소보다 큰 봉만 알릴지</i>";
+
+/// 보낼 글 · 하나라도 애매하면(계좌 없음 · 봉을 못 받음 · 마감 봉 없음) None → Python 이 (오류 글까지 같게)
+pub async fn view(data: PathBuf, http: reqwest::Client) -> Option<String> {
+    let mut job = Job::new(data, http, String::new());
+    let st = settings(&job.data);
+    let c = cfg(&st);
+    let aid = job.account_id().await?;
+    let now = now_ts();
+    let nowi = now as i64;
+    let mut parts = Vec::new();
+    for g in &c.groups {
+        let cs = job.rates(aid, g, "H1", nowi - 40 * 3600, nowi).await.ok()?;
+        // Python zones._price: 2분봉 마지막 종가 (30분 넘게 오래됐으면 없음) - 실패하면 없음
+        let price = match job.rates(aid, g, "M2", nowi - 30 * 60, nowi).await {
+            Ok(v) => v.last().filter(|b| now - (b.t as f64) <= 30.0 * 60.0).and_then(|b| b.c),
+            Err(_) => None,
+        };
+        let r = compute(&cs, now, price, c.min_ratio)?;
+        let lab = label(&st, g);
+        let stats = job.stats_for(g, r.big);
+        parts.push(text_of(&r, &lab, &stats, ""));
+    }
+    let lv: Vec<String> = c.alert_levels.iter().map(|x| lvtxt(*x)).collect();
+    let status = format!(
+        "⏰ 알림 <b>{}</b> · 레벨 {} · {} · {}",
+        if c.enabled { "켜짐" } else { "꺼짐" },
+        if lv.is_empty() { "없음".to_string() } else { lv.join(" · ") },
+        if c.big_only { "큰 봉만" } else { "모든 봉" },
+        c.groups.join(", ")
+    );
+    Some(format!("{}\n\n{}\n{}", parts.join("\n\n"), status, HELP))
+}

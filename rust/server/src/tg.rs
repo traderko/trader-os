@@ -137,7 +137,15 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
             // Rust 가 직접 처리하는 명령 (src/tgcmd.rs) - 보낸 뒤 Python 에게는 '처리했음' 으로 알림 (Python 은 기록만)
             let mut body = json!({"update": u});
             if !main_chat.is_empty() {
-                if let Some((cid, text, kb)) = crate::tgcmd::decide(&data, &u, &main_chat) {
+                let mut hit = crate::tgcmd::decide(&data, &u, &main_chat);
+                if hit.is_none() {
+                    if let Some((cid, "retrace")) = crate::tgcmd::wants_live(&u, &main_chat) {
+                        if let Some(t) = crate::retrace::view(data.clone(), http.clone()).await {
+                            hit = Some((cid, t, None));
+                        }
+                    }
+                }
+                if let Some((cid, text, kb)) = hit {
                     let sent = send(&tg, &base, &token, &cid, &text, kb).await;
                     body["handled"] = json!(true);
                     body["sent"] = json!(sent.map(|m| vec![json!([cid, m])]).unwrap_or_default());

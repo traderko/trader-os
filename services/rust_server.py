@@ -243,7 +243,7 @@ async def status_line() -> str:
         if "retrace" in (s.get("jobs") or []):
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
         if "telegram_poll" in (s.get("jobs") or []):
-            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부) · 나머지는 Python"
+            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트 · /도움말 · /기부 · /되돌림) · 나머지는 Python"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
     sh = shadow_line()

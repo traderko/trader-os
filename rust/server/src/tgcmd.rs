@@ -208,6 +208,26 @@ fn donation_board(data: &Path) -> Option<String> {
     Some(l.join("\n"))
 }
 
+/// 시세가 필요한 명령 (기다려야 함) - 지금은 /되돌림 (인자 없이) · 메인 대화방
+pub fn wants_live(u: &Value, main_chat: &str) -> Option<(String, &'static str)> {
+    let msg = u.get("message")?;
+    let chat = msg.get("chat")?;
+    let cid = match chat.get("id")? {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        _ => return None,
+    };
+    if cid != main_chat || msg.get("pinned_message").is_some() {
+        return None;
+    }
+    let raw = py_strip(msg.get("text")?.as_str()?);
+    let text = raw.to_lowercase();
+    if (text.starts_with("/되돌림") || text.starts_with("/retrace")) && py_split(raw).len() == 1 {
+        return Some((cid, "retrace"));
+    }
+    None
+}
+
 /// 이 메시지를 Rust 가 처리할지 - (방, 보낼 글, 버튼) · 메인 대화방의 /노트 · /도움말(목차) · /기부(보기)
 pub fn decide(data: &Path, u: &Value, main_chat: &str) -> Option<(String, String, Option<Value>)> {
     let msg = u.get("message")?;
