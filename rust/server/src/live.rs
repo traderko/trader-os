@@ -679,7 +679,8 @@ pub async fn build(data: &std::path::Path, http: &reqwest::Client, py: &str) -> 
     let s = t.rem_euclid(86_400);
     let inp = json!({
         "now": format!("{:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60),
-        "show": show, "accounts": accounts, "oneway": ex["oneway"],
+        "show": show, "accounts": accounts,
+        "oneway": if crate::ow::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(if show["oneway"] == json!(true) { crate::ow::live_lines(&st, &allpos) } else { vec![] }) } else { ex["oneway"].clone() },
         "bob": if crate::bob::RUNNING.load(std::sync::atomic::Ordering::SeqCst) { json!(if show["bob"] == json!(true) { crate::bob::live_lines() } else { vec![] }) } else { ex["bob"].clone() },
         "fx": {"rate": rate, "krw": truthy(disp.get("krw")), "krw_balance": truthy(disp.get("krw_balance")),
                "krw_sltp": disp.get("krw_sltp").map(|v| truthy(Some(v))).unwrap_or(true)},

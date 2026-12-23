@@ -49,7 +49,7 @@ pub fn weekday(days: i64) -> i64 {
     (days + 3).rem_euclid(7)
 }
 
-fn year_of(us: i64) -> i64 {
+pub(crate) fn year_of(us: i64) -> i64 {
     civil_from_days(us.div_euclid(DAY)).0
 }
 
@@ -78,7 +78,7 @@ fn from_wall(wall: i64) -> i64 {
     wall - broker_off(wall)
 }
 
-fn last_sunday(year: i64, month: i64) -> i64 {
+pub(crate) fn last_sunday(year: i64, month: i64) -> i64 {
     let next = if month == 12 { days_from_civil(year + 1, 1, 1) } else { days_from_civil(year, month + 1, 1) };
     let last = next - 1;
     last - weekday(last + 1).rem_euclid(7) // weekday(last)=(w), 일요일=6 → last - ((w+1)%7)

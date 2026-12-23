@@ -7,6 +7,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: [main]   # main 에 올릴 때도 Rust 만 빌드 - 빌드 캐시를 main 에 남겨 다음 태그 빌드가 씀 (태그에서 만든 캐시는 다른 태그가 못 씀)
 
 permissions:
   contents: write
@@ -45,6 +46,7 @@ jobs:
 
   release:
     needs: native
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

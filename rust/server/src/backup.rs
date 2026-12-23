@@ -70,7 +70,7 @@ fn redact(v: &Value, re: &Regex) -> Value {
 }
 
 /// Python repr(float)
-fn py_float(f: f64) -> String {
+pub(crate) fn py_float(f: f64) -> String {
     if f == 0.0 {
         return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
     }

@@ -410,6 +410,8 @@ async def status_line() -> str:
             line += "\n🦀 💾 매일 자동 백업은 Rust 가 만들고 보냄"
         if "bob" in (s.get("jobs") or []):
             line += "\n🦀 📈 돌파캔들(BOB) 확인 · 알림 · /돌파 는 Rust 가"
+        if "oneway" in (s.get("jobs") or []):
+            line += "\n🦀 📏 원웨이 확인 · 알림은 Rust 가 (차트 그림 · /원웨이 명령은 Python)"
         if "equity" in (s.get("jobs") or []):
             line += "\n🦀 📈 평가금 1분 기록 · 입출금 확인은 Rust 가 (Python 은 DB 에서 읽기만)"
         if "telegram_poll" in (s.get("jobs") or []):

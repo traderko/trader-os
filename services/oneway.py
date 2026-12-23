@@ -23,6 +23,9 @@
 ── 설정 ─ data/settings.json "oneway" (텔레그램 /원웨이 에서 바꿈) ──
   enabled · groups(["gold","nasdaq"]) · tfs: {시간봉: {on, levels, main, retrace}}
 시세는 MT5 (잠금을 켠 계좌 중 워커가 켜진 첫 계좌). 상태는 data/oneway.json (재시작해도 같은 알림을 또 보내지 않게)
+
+🦀 Rust 서버가 맡고 있으면 (/rs/health jobs 에 "oneway" · rust/server/src/ow.rs) 1분 확인 · 알림 · 상태 파일 · 실시간 현황 줄은 Rust 가
+   (알림 차트 그림만 여기 chart_png 로 - api/internal_router.py /internal/push) · /원웨이 명령 · 지난 날짜는 그대로 Python
 """
 from __future__ import annotations
 
@@ -104,7 +107,18 @@ def _load() -> dict:
     return _state
 
 
+def rust() -> bool:
+    """🦀 Rust 서버가 원웨이 알림을 맡고 있나 (rust_server._refresh 가 채움)"""
+    try:
+        from services import rust_server
+        return rust_server.available() and "oneway" in (rust_server._jobs.get("jobs") or []) and time.time() - rust_server._jobs["at"] < 120
+    except Exception:
+        return False
+
+
 def _save() -> None:
+    if rust():                                   # Rust 가 맡은 동안은 Rust 만 씀
+        return
     try:
         # 오래된 장 기록은 정리 (3일)
         cut = time.time() - 3 * 86400
@@ -456,6 +470,8 @@ ACTIVE: dict[str, dict] = {}
 def live_lines(positions: list[dict] | None = None) -> list[str]:
     """실시간 현황에 넣을 줄. positions: 모든 계좌의 /positions-all (역방향 보유 표시용)"""
     out = []
+    if rust():
+        return out
     for group, a in list(ACTIVE.items()):
         if time.time() - a["at"] > 5 * 60:                    # 5분 넘게 갱신이 없으면 (워커 끊김 등) 안 보임
             continue
@@ -607,7 +623,9 @@ async def loop() -> None:
     await asyncio.sleep(45)
     while True:
         try:
-            await check_once()
+            from services import rust_server
+            if not await rust_server.handles("oneway"):     # 🦀 Rust 가 맡으면 쉼
+                await check_once()
         except Exception as e:
             print(f"[oneway] 확인 실패: {e}")
         await asyncio.sleep(LOOP_SEC)

@@ -67,6 +67,14 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
   - 계산 · 글 · 알림을 Python 과 맞춰 봄 (확인 120번 · 알림 40번 · /돌파 40번 모두 같음)
   - 상태 `data/bob_state.json` 은 Rust 가 맡은 동안 Rust 만 씀 (Python 은 읽기만) · Rust 가 멈추면 Python 이 · 끄려면 `data/rust_bob.off`
 
+## 📏 원웨이 장 알림 (다음 배포 ~)
+
+- `src/ow.rs` - 1분마다 종목마다 지금 장의 한 방향 다리 · 단계 넘으면 알림 · 멈춤 알림 · 실시간 현황 '원웨이 진행 중' 줄 · 평소 KTR (지난 20거래일)
+- 장 시작 시각 · KTR 은 `src/sess.rs` (grid.py · market_time.py 와 같음 - 서머타임 앞뒤 포함 3만 번 맞춰 봄)
+- 알림 · 상태 파일 · 줄을 Python 과 맞춰 봄 (확인 24번 · 알림 39번 모두 같음)
+- 알림 차트 그림은 아직 Python (`oneway.chart_png` - Rust 가 봉 · 다리를 `/internal/push` 로 넘김)
+- `/원웨이` 명령 (지금 상태 · 지난 날짜 · 설정 바꾸기) 은 아직 Python · 끄려면 `data/rust_oneway.off`
+
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 
 - 1단계: **봇 메시지를 Rust 가 받음** (getUpdates · `rust/server/src/tg.rs`) → 받은 것은 Python 에게 그대로 넘김 (`/internal/tg-update` - Python 의 원래 처리)

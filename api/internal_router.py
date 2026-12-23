@@ -165,7 +165,7 @@ async def live_extras(body: dict, request: Request):
             out["withdraw"][str(i)] = (await live._withdraw_line(a)) or None
     try:
         from services import oneway
-        out["oneway"] = oneway.live_lines(body.get("positions") or []) if show["oneway"] else []
+        out["oneway"] = oneway.live_lines(body.get("positions") or []) if show["oneway"] and not oneway.rust() else []
     except Exception:
         pass
     try:
@@ -197,6 +197,15 @@ async def push(body: dict, request: Request):
     title, text, kind = str(body.get("title") or ""), str(body.get("body") or ""), str(body.get("type") or "")
     if not title or not kind or len(title) + len(text) > 4000:
         raise HTTPException(422, "제목 · 종류가 없거나 너무 길어요")
+    png = None
+    ch = body.get("chart")
+    if isinstance(ch, dict) and ch.get("kind") == "oneway":    # 📏 원웨이 차트 그림 (Rust 가 봉 · 다리를 줌 - 그림은 아직 Python)
+        try:
+            from services import oneway
+            png = await asyncio.to_thread(oneway.chart_png, ch["label"], ch["tf"], ch["cs"], ch["d"], ch["leg"],
+                                          float(ch["ktr"]), float(ch["retrace"]), ch["grade"])
+        except Exception as e:
+            print(f"[push] 차트 그림 실패: {e}")
     from services.fcm_service import get_fcm_service
-    await asyncio.to_thread(get_fcm_service().send, title, text, _json.dumps({"type": kind}), body.get("buttons"))
+    await asyncio.to_thread(get_fcm_service().send, title, text, _json.dumps({"type": kind}), body.get("buttons"), png)
     return {"ok": True}

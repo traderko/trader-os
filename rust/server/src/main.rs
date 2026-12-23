@@ -36,6 +36,8 @@ mod margin;
 mod equity;
 mod syms;
 mod bob;
+mod sess;
+mod ow;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -426,6 +428,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if bob::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("bob");
+    }
+    if ow::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("oneway");
     }
     j
 }
@@ -1066,6 +1071,17 @@ fn app(state: Shared) -> Router {
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
         .route("/rs/fx", get(|| async { Json(fx::info()) }))
+        .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
+            let ts: Vec<f64> = v["t"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+            Json(json!(ts.iter().map(|t| json!({"asia": sess::session_open("asia", *t), "euro": sess::session_open("euro", *t), "us": sess::session_open("us", *t), "cur": sess::current_session(*t)})).collect::<Vec<_>>()))
+        }))
+        .route("/rs/debug/oneway-check", axum::routing::post(|State(s): State<Shared>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();   // 시험용 - 평소엔 없음
+            }
+            ow::check_once(&s.data, &s.http, &py_base()).await;
+            Json(json!({"ok": true, "lines": ow::live_lines(&Value::Null, &[])})).into_response()
+        }))
         .route("/rs/debug/equity-flows", axum::routing::post(|Json(v): Json<Value>| async move { Json(equity::debug(&v)) }))
         .route("/rs/live/build", get(|State(s): State<Shared>| async move {
             match live::build(&s.data, &s.http, &py_base()).await {
@@ -1108,6 +1124,8 @@ async fn main() {
         tokio::spawn(equity::run(data.clone(), http.clone(), py.clone()));
         // 📈 돌파캔들(BOB) (src/bob.rs) - data/rust_bob.off 가 있으면 안 함
         tokio::spawn(bob::run(data.clone(), http.clone(), py.clone()));
+        // 📏 원웨이 장 알림 (src/ow.rs) - data/rust_oneway.off 가 있으면 안 함
+        tokio::spawn(ow::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));
