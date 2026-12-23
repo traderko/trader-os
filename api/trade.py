@@ -612,7 +612,7 @@ async def _group_message(db: AsyncSession, account_id: int, account_number: str,
     _, last_body, buttons = await _trade_message(db, account_id, account_number, last_trade, last_data, last_time)
     # 근거 버튼은 묶인 거래 전부에 저장되게
     kind = "o" if last_data.entry_type == "OPEN" else "c"
-    group_row = _tag_button(kind, list(dict.fromkeys(tid for tid, _, _ in items)))
+    group_row = (_close_tag_row if kind == "c" else lambda ids: _tag_button("o", ids))(list(dict.fromkeys(tid for tid, _, _ in items)))
     buttons = [r for r in (buttons or []) if not (r and str(r[0].get("callback_data", "")).startswith("tg:"))] + ([group_row] if group_row else [])
     buttons = buttons or None
     trades = [(await db.get(Trade, tid), d, t) for tid, d, t in items]
@@ -910,7 +910,7 @@ async def _trade_message(db: AsyncSession, account_id: int, account_number: str,
     remain = await _symbol_positions(account_id, data.symbol)
     if remain:
         lines.append("남은 포지션: " + _side_summary(remain))
-    tag_row = _tag_button("c", [trade.id] if trade is not None else [])
+    tag_row = _close_tag_row([trade.id] if trade is not None else [])
     return title, "\n".join(lines), ([tag_row] if tag_row else None)
 
 
@@ -925,6 +925,12 @@ async def _close_pct(account_id: int, net: float, base: float | None = None) -> 
         except Exception:
             return ""
     return f" ({net / base * 100:+.2f}%)" if base > 0 else ""
+
+
+def _close_tag_row(ids: list[int]) -> list[dict] | None:
+    """청산 알림 버튼 한 줄: [🏷 청산 근거] [🏷 진입 근거] - 청산할 때 진입 근거도 같이 남길 수 있게"""
+    row = (_tag_button("c", ids) or []) + (_tag_button("o", ids) or [])
+    return row or None
 
 
 def _tag_button(kind: str, ids: list[int]) -> list[dict] | None:

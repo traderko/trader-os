@@ -4,7 +4,7 @@
   진입: 🟢 진입 · 종목 방향 랏 / 가격 · SL · TP / 자동 판단(역방향 · 피할 구간 · 우위표 반대 · 주간 저점 · 비중 · 매물대)
         + ⚡ 빠른 근거 · 🏷 진입 근거 버튼 (누르면 바로 저장 - 메인방 버튼과 같음)
   청산: ✅ 익절 / 🔴 손절 · 손익 / 가격 → 가격 · 보유 시간 / 청산 이유 · SL · TP / 그때 고른 진입 근거
-        + 🏷 청산 근거 버튼
+        + 🏷 청산 근거 · 🏷 진입 근거 버튼 (청산할 때 진입 근거도 남기거나 고칠 수 있게)
   정해진 시각의 '근거 없는 거래' 알림도 근거방이 있으면 그리로
 체결 알림 자체는 메인방에 그대로 (근거방은 추가로 한 번 더)
 📈 체결 차트(services/trade_chart.py)가 켜져 있으면 근거 글을 차트 그림 한 장에 붙여서 (1000자 넘으면 글 · 그림 따로)
@@ -57,7 +57,7 @@ def compose(entry: bool, title: str, body: str, notes: list[str], tags: list[str
         lines += [x for x in first if x.strip() and not x.startswith(("손익 ", "오늘 누적", "남은 포지션"))]
         lines.append("📝 진입 근거: " + (", ".join(tags) if tags else "없음 (아래 버튼으로 남기기)"))
     lines.append("")
-    lines.append("👇 근거 남기기" if entry else "👇 청산 근거 남기기")
+    lines.append("👇 근거 남기기" if entry else "👇 근거 남기기 (청산 · 진입)")
     return "\n".join(lines)
 
 
