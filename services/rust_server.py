@@ -412,6 +412,8 @@ async def status_line() -> str:
             line += "\n🦀 📈 돌파캔들(BOB) 확인 · 알림 · /돌파 는 Rust 가"
         if "oneway" in (s.get("jobs") or []):
             line += "\n🦀 📏 원웨이 확인 · 알림은 Rust 가 (차트 그림 · /원웨이 명령은 Python)"
+        if "withdraw" in (s.get("jobs") or []):
+            line += "\n🦀 💸 출금 알림 (장 바뀌기 전 · 출금 확인 · 큰 수익) 은 Rust 가"
         if "equity" in (s.get("jobs") or []):
             line += "\n🦀 📈 평가금 1분 기록 · 입출금 확인은 Rust 가 (Python 은 DB 에서 읽기만)"
         if "telegram_poll" in (s.get("jobs") or []):

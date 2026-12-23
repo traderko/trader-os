@@ -38,6 +38,7 @@ mod syms;
 mod bob;
 mod sess;
 mod ow;
+mod withdraw;
 mod alerts;
 mod pyfmt;
 mod tg;
@@ -431,6 +432,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if ow::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("oneway");
+    }
+    if withdraw::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("withdraw");
     }
     j
 }
@@ -1082,6 +1086,16 @@ fn app(state: Shared) -> Router {
             ow::check_once(&s.data, &s.http, &py_base()).await;
             Json(json!({"ok": true, "lines": ow::live_lines(&Value::Null, &[])})).into_response()
         }))
+        .route("/rs/debug/withdraw", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();   // 시험용 - 평소엔 없음
+            }
+            if let Some(aid) = v["rule"].as_i64() {
+                return Json(withdraw::rule(&s.data, &s.http, aid).await.unwrap_or(Value::Null)).into_response();
+            }
+            withdraw::check_once(&s.data, &s.http, &py_base()).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/debug/equity-flows", axum::routing::post(|Json(v): Json<Value>| async move { Json(equity::debug(&v)) }))
         .route("/rs/live/build", get(|State(s): State<Shared>| async move {
             match live::build(&s.data, &s.http, &py_base()).await {
@@ -1126,6 +1140,8 @@ async fn main() {
         tokio::spawn(bob::run(data.clone(), http.clone(), py.clone()));
         // 📏 원웨이 장 알림 (src/ow.rs) - data/rust_oneway.off 가 있으면 안 함
         tokio::spawn(ow::run(data.clone(), http.clone(), py.clone()));
+        // 💸 출금 알림 (src/withdraw.rs) - data/rust_withdraw.off 가 있으면 안 함
+        tokio::spawn(withdraw::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
             tokio::spawn(tg::run(http.clone(), py, data.clone()));

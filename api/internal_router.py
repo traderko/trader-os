@@ -209,3 +209,23 @@ async def push(body: dict, request: Request):
     from services.fcm_service import get_fcm_service
     await asyncio.to_thread(get_fcm_service().send, title, text, _json.dumps({"type": kind}), body.get("buttons"), png)
     return {"ok": True}
+
+
+# 💸 Rust 의 알림 루프가 보내는 HTML 알림 (alert_level.send_html 그대로 - 중요도 · 알림방 · 긴급 다시 알림)
+@router.post("/internal/send-html")
+async def send_html(body: dict, request: Request):
+    _local(request)
+    import httpx
+    from services import alert_level
+    from services.telegram_live import live
+    text = str(body.get("text") or "")
+    if not text or len(text) > 4096:
+        raise HTTPException(422, "글이 없거나 너무 길어요")
+    markup = body.get("markup") if isinstance(body.get("markup"), dict) else {}
+    client = live._client
+    if client is None:
+        async with httpx.AsyncClient() as c:
+            r = await alert_level.send_html(live, c, str(body.get("kind") or "") or None, text, markup)
+    else:
+        r = await alert_level.send_html(live, client, str(body.get("kind") or "") or None, text, markup)
+    return {"ok": bool((r or {}).get("ok"))}

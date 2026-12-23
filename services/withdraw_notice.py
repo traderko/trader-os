@@ -16,6 +16,8 @@
 주의: 거래일이 바뀐 뒤(한국 07시, 서머타임 아닐 때 08시)에 출금하면 다음 거래일 몫에서 빠짐.
 브로커는 MT5 계좌 정보의 회사·서버 이름으로 구분 (한텍 · 인피녹스). 출금 페이지 주소는 settings "withdraw_notice.links" 로 바꿀 수 있음.
 상태는 data/withdraw_notice.json (재시작해도 같은 날 알림을 또 보내지 않게)
+🦀 Rust 서버가 맡고 있으면 (/rs/health jobs 에 "withdraw") 정기 알림 · 출금 확인 · 큰 수익 알림 · 상태 파일은 Rust 가
+   새 입금 알림 · 기부 몫 · /출금 명령은 여기 그대로
 """
 from __future__ import annotations
 
@@ -323,7 +325,9 @@ async def loop(live, client) -> None:
         except Exception as e:
             print(f"[withdraw-notice] 입금 알림 실패: {e}")
         try:
-            await check_once(live, client)
+            from services import rust_server
+            if not await rust_server.handles("withdraw"):   # 🦀 Rust 가 맡으면 정기 · 큰 수익 알림은 Rust 가 (rust/server/src/withdraw.rs)
+                await check_once(live, client)
         except Exception as e:
             print(f"[withdraw-notice] 확인 실패: {e}")
         await asyncio.sleep(LOOP_SEC)

@@ -75,6 +75,13 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
 - 알림 차트 그림은 아직 Python (`oneway.chart_png` - Rust 가 봉 · 다리를 `/internal/push` 로 넘김)
 - `/원웨이` 명령 (지금 상태 · 지난 날짜 · 설정 바꾸기) 은 아직 Python · 끄려면 `data/rust_oneway.off`
 
+## 💸 출금 알림 (다음 배포 ~)
+
+- `src/withdraw.rs` - 장 바뀌기 전 출금 가능 알림 · 출금 확인 알림 · 큰 수익 알림 + 출금 가능액 계산 (`get_withdraw_rule` 과 같음 - 재입금 · 출금 실패 · 스톱아웃 포함, 120번 맞춰 봄)
+- 보내기는 Python 중요도 규칙 그대로 (`/internal/send-html`) · 상태 `data/withdraw_notice.json` 은 Rust 가 맡은 동안 Rust 만
+- 새 입금 알림 · 기부 몫 · `/출금` 명령은 아직 Python · 끄려면 `data/rust_withdraw.off`
+- 장 성격 알림은 지금 꺼져 있어(설정 기본) 옮기지 않음 - 켜면 그때 옮기기
+
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 
 - 1단계: **봇 메시지를 Rust 가 받음** (getUpdates · `rust/server/src/tg.rs`) → 받은 것은 Python 에게 그대로 넘김 (`/internal/tg-update` - Python 의 원래 처리)

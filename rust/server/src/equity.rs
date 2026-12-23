@@ -178,6 +178,10 @@ fn flush(data: &Path) {
     }
 }
 
+pub fn parse_time_pub(v: &Value) -> Option<f64> {
+    parse_time(v)
+}
+
 /// Python datetime.fromisoformat (+ 'Z') → 유닉스 초 · 시간대가 없으면 한국 시간
 fn parse_time(v: &Value) -> Option<f64> {
     match v {
