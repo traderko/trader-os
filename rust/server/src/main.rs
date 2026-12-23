@@ -22,6 +22,7 @@
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
 mod lock;
+mod misc;
 mod trades;
 mod retrace;
 
@@ -381,13 +382,51 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 13] = [
+const ROUTES: [&str; 15] = [
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
     "GET /live/prefs", "GET /live/drawings/{group}",
     "GET /notes", "GET /trade-groups/{group_id}",
+    "GET /lock/loss-events", "GET /trade-notes/sources",
 ];
+
+/// 🔒 GET /rs/lock/loss-events?account_number&year&month - 일일 손실 한도 기록 (src/misc.rs)
+async fn loss_events(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let g = |k: &str| q.get(k).and_then(|v| v.trim().parse::<i64>().ok());
+    let (Some(n), Some(y), Some(m)) = (g("account_number"), g("year"), g("month")) else {
+        return err(StatusCode::UNPROCESSABLE_ENTITY, "account_number · year · month 가 필요해요");
+    };
+    let id = match account_id(&s, n.to_string()).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    match misc::loss_events(&s.data, id, y, m) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err(StatusCode::CONFLICT, &e),
+    }
+}
+
+/// 📋 GET /rs/trade-notes/sources?kind=o|c&exclude=1,2&limit=20 (src/misc.rs)
+async fn note_sources(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    let kind = q.get("kind").map(|k| k.as_str()).filter(|k| *k == "o" || *k == "c").map(|k| k.to_string());
+    let limit = match q.get("limit") {
+        None => 20,
+        Some(v) => match v.trim().parse::<i64>() {
+            Ok(x) => x.clamp(1, 50),
+            Err(_) => return err(StatusCode::UNPROCESSABLE_ENTITY, "limit 이 숫자가 아니에요"),
+        },
+    };
+    let ex_raw = q.get("exclude").cloned().unwrap_or_default();
+    if !ex_raw.is_ascii() {
+        return err(StatusCode::CONFLICT, "exclude 모양이 애매해요 - Python 이 답함");
+    }
+    let ex: Vec<i64> = ex_raw.split(',').map(|x| x.trim()).filter(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit())).filter_map(|x| x.parse().ok()).collect();
+    match with_db(&s, move |c| misc::sources(c, kind.as_deref(), &ex, limit)).await {
+        Ok(v) => Json(v).into_response(),
+        Err(r) => r,
+    }
+}
 
 /// 📘 GET /rs/notes?book=me|mudda|pro|jikill - services/notes.py info() 와 같음 {text, updated, book}
 ///   파일이 없거나 (기본 글) · 예전 노트 나누기(_migrate)가 필요하면 409 → Python 이 답함
@@ -525,6 +564,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/live/drawings/{group}", get(live_drawings))
         .route("/rs/notes", get(notes_get))
         .route("/rs/trade-groups/{group_id}", get(trade_group))
+        .route("/rs/lock/loss-events", get(loss_events))
+        .route("/rs/trade-notes/sources", get(note_sources))
         .with_state(state)
 }
 

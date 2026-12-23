@@ -9,13 +9,13 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 
 [dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time", "sync"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }   # 키 순서를 Python 처럼 넣은 순서대로
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
