@@ -227,7 +227,8 @@ async def status() -> dict:
         from services.worker_client import shared_client
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
-        return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [], "starts": _starts}
+        return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [],
+                "tg_handled": j.get("tg_handled"), "starts": _starts}
     except Exception as e:
         return {"on": False, "why": f"응답 없음 ({type(e).__name__})", "starts": _starts}
 
@@ -242,7 +243,7 @@ async def status_line() -> str:
         if "retrace" in (s.get("jobs") or []):
             line += "\n🦀 ↩️ 1시간봉 되돌림 알림은 Rust 가 보냄"
         if "telegram_poll" in (s.get("jobs") or []):
-            line += "\n🦀 💬 봇 메시지는 Rust 가 받아 Python 에게 넘김 (명령 처리는 아직 Python)"
+            line += f"\n🦀 💬 봇 메시지는 Rust 가 받음 · Rust 가 직접 답한 명령 {s.get('tg_handled') or 0}번 (/노트) · 나머지는 Python"
     else:
         line = f"🦀 Rust 서버 꺼짐 · {s.get('why', '')}"
     sh = shadow_line()

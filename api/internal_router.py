@@ -58,4 +58,4 @@ async def tg_takeover(request: Request):
 async def tg_update(body: dict, request: Request):
     _local(request)
     from services.telegram_live import live
-    return await live.inject(body.get("update") or {})
+    return await live.inject(body.get("update") or {}, bool(body.get("handled")), body.get("sent") or [])

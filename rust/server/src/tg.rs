@@ -14,6 +14,8 @@ use serde_json::{json, Value};
 
 pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
+/// Rust 가 직접 처리한 명령 수 (/rs/health)
+pub static HANDLED: AtomicI64 = AtomicI64::new(0);
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -28,19 +30,33 @@ fn mask(e: &str, token: &str) -> String {
     if token.is_empty() { e.to_string() } else { e.replace(token, "***") }
 }
 
-async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64)> {
+async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64, String)> {
     let r = http.post(format!("{py}/internal/tg-takeover")).timeout(Duration::from_secs(60)).send().await.ok()?;
     if !r.status().is_success() {
         return None;
     }
     let v: Value = r.json().await.ok()?;
-    Some((v.get("token")?.as_str()?.to_string(), v.get("offset")?.as_i64()?))
+    Some((v.get("token")?.as_str()?.to_string(), v.get("offset")?.as_i64()?, v.get("chat_id").and_then(|c| c.as_str()).unwrap_or("").to_string()))
 }
 
-pub async fn run(http: reqwest::Client, py: String) {
+/// 보내기 (Python live._send 와 같게: HTML · 링크 미리보기 끔) → 보낸 메시지 번호
+async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str) -> Option<i64> {
+    let r = tg.post(format!("{base}/bot{token}/sendMessage"))
+        .json(&json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true}))
+        .send().await.ok()?;
+    let v: Value = r.json().await.ok()?;
+    if v.get("ok") != Some(&Value::Bool(true)) {
+        eprintln!("[rs tg] 보내기 실패: {}", mask(v.get("description").and_then(|d| d.as_str()).unwrap_or(""), token));
+        return None;
+    }
+    v.get("result")?.get("message_id")?.as_i64()
+}
+
+pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
     tokio::time::sleep(Duration::from_secs(std::env::var("TRADEROS_TG_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(20))).await;   // Python 서버가 먼저 다 켜지도록
     let tg = reqwest::Client::builder().timeout(Duration::from_secs(40)).build().expect("tg client");
     let mut token = String::new();
+    let mut main_chat = String::new();
     let mut offset: i64 = 0;
     let mut last_take: i64 = 0;
     let mut fails = 0u32;
@@ -59,7 +75,8 @@ pub async fn run(http: reqwest::Client, py: String) {
             ACTIVE.store(true, Ordering::SeqCst);
             LAST_OK.store(now(), Ordering::SeqCst);
             match takeover(&http, &py).await {
-                Some((t, off)) => {
+                Some((t, off, chat)) => {
+                    main_chat = chat;
                     if t != token {
                         println!("[rs tg] 💬 봇 메시지를 Rust 가 받음 (offset {off})");
                     }
@@ -113,8 +130,17 @@ pub async fn run(http: reqwest::Client, py: String) {
         LAST_OK.store(now(), Ordering::SeqCst);
         for u in v.get("result").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             let Some(id) = u.get("update_id").and_then(|x| x.as_i64()) else { continue };
-            // 지금은 전부 Python 에게 (앞으로 Rust 가 직접 처리할 명령은 여기서 먼저 가로챔)
-            let ok = match http.post(format!("{py}/internal/tg-update")).json(&json!({"update": u})).timeout(Duration::from_secs(180)).send().await {
+            // Rust 가 직접 처리하는 명령 (src/tgcmd.rs) - 보낸 뒤 Python 에게는 '처리했음' 으로 알림 (Python 은 기록만)
+            let mut body = json!({"update": u});
+            if !main_chat.is_empty() {
+                if let Some((cid, text)) = crate::tgcmd::decide(&data, &u, &main_chat) {
+                    let sent = send(&tg, &base, &token, &cid, &text).await;
+                    body["handled"] = json!(true);
+                    body["sent"] = json!(sent.map(|m| vec![json!([cid, m])]).unwrap_or_default());
+                    HANDLED.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            let ok = match http.post(format!("{py}/internal/tg-update")).json(&body).timeout(Duration::from_secs(180)).send().await {
                 Ok(r) => r.status().is_success(),
                 Err(_) => false,
             };

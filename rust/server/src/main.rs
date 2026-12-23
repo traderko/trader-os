@@ -28,6 +28,7 @@ mod trades;
 mod writes;
 mod retrace;
 mod tg;
+mod tgcmd;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -61,6 +62,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "uptime_s": s.started.elapsed().as_secs(),
         "pid": std::process::id(),
         "jobs": jobs(),
+        "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES,
         "shadow": SHADOW,
@@ -1034,7 +1036,7 @@ async fn main() {
         tokio::spawn(retrace::run(retrace::Job::new(data.clone(), http.clone(), py.clone())));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)
         if !data.join("rust_tg.off").exists() {
-            tokio::spawn(tg::run(http.clone(), py));
+            tokio::spawn(tg::run(http.clone(), py, data.clone()));
         }
     }
     let state = Arc::new(AppState { data, started: Instant::now(), http });

@@ -1556,10 +1556,11 @@ class TelegramLive:
             print("[telegram-live] 🦀 Rust 가 봇 메시지를 받음 - Python 은 넘겨받은 것만 처리")
         key = token.split(":", 1)[0]
         off = max(self.state.get("offsets", {}).get(key, 0), self.seen.get(key, -1) + 1)
-        return {"token": token, "offset": off}
+        return {"token": token, "offset": off, "chat_id": str(chat_id)}
 
-    async def inject(self, u: dict) -> dict:
-        """Rust 가 받은 메시지 · 버튼 하나 - 이미 처리한 번호면 건너뜀 (Rust 가 다시 보내도 한 번만)"""
+    async def inject(self, u: dict, handled: bool = False, sent: list | None = None) -> dict:
+        """Rust 가 받은 메시지 · 버튼 하나 - 이미 처리한 번호면 건너뜀 (Rust 가 다시 보내도 한 번만)
+        handled=True: Rust 가 이미 답함 (텔레그램 2단계 - src/tgcmd.rs) → Python 은 기록만 (마지막 메시지 · 최근 대화방)"""
         cfg = telegram_cfg()
         token = cfg["bot_token"]
         if not token or not isinstance(u, dict) or not isinstance(u.get("update_id"), int):
@@ -1575,12 +1576,31 @@ class TelegramLive:
             self.state.pop("offset", None)
             self._save()
             status["last_poll_ok"], status["error"] = time.time(), None
+            if handled:
+                self._note_only(u, sent or [])
+                return {"ok": True, "handled": True}
             client = self._client or httpx.AsyncClient()
             try:
                 await self.handle_update(client, token, u)
             except Exception as e:
                 print(f"[telegram-live] 🦀 넘겨받은 메시지 처리 오류: {e}")
         return {"ok": True}
+
+    def _note_only(self, u: dict, sent: list) -> None:
+        """Rust 가 답한 메시지 - handle_update 맨 앞의 기록만 똑같이 (고정 현황을 아래로 내릴지 · 관리 화면 최근 대화방)"""
+        msg = u.get("message")
+        if msg and msg.get("chat"):
+            chat = msg["chat"]
+            if not msg.get("pinned_message"):
+                note_message(chat["id"], msg.get("message_id"))
+            name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) or chat.get("username") or ""
+            recent_chats[:] = [c for c in recent_chats if c["chat_id"] != str(chat["id"])][-4:]
+            recent_chats.append({"chat_id": str(chat["id"]), "name": name, "at": time.time()})
+        for x in sent:
+            try:
+                note_message(x[0], x[1])
+            except (TypeError, IndexError):
+                pass
 
     async def handle_update(self, client: httpx.AsyncClient, token: str, u: dict) -> None:
         """봇에게 온 메시지 · 버튼 하나 처리 - poll() 과 🦀 Rust 가 넘겨준 것(inject) 이 같이 씀"""
