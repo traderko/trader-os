@@ -439,7 +439,7 @@ async def status() -> dict:
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
         return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [],
-                "tg_handled": j.get("tg_handled"), "starts": _starts}
+                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "starts": _starts}
     except Exception as e:
         return {"on": False, "why": f"응답 없음 ({type(e).__name__})", "starts": _starts}
 
@@ -463,6 +463,8 @@ async def status_line() -> str:
             line += "\n🦀 📏 원웨이 확인 · 알림은 Rust 가 (차트 그림 · /원웨이 명령은 Python)"
         if "withdraw" in (s.get("jobs") or []):
             line += "\n🦀 💸 출금 알림 (장 바뀌기 전 · 출금 확인 · 큰 수익) 은 Rust 가"
+        if "wallets" in (s.get("jobs") or []):
+            line += "\n🦀 📥 지갑 입금 알림 (바이낸스 · 개인 지갑) 은 Rust 가 (/잔고 · 은행은 Python)"
         if "equity" in (s.get("jobs") or []):
             line += "\n🦀 📈 평가금 1분 기록 · 입출금 확인은 Rust 가 (Python 은 DB 에서 읽기만)"
         if "telegram_poll" in (s.get("jobs") or []):
@@ -481,6 +483,8 @@ async def status_line() -> str:
     fl = front_line()
     if fl:
         line += "\n" + fl
+        if s.get("lock_fallbacks"):
+            line += f" · Python 이 다시 켜지는 동안 EA 잠금 확인에 Rust 가 대신 답한 수 {s['lock_fallbacks']}번"
     if FIRST["rust"] or FIRST["python"]:
         line += f"\n🦀 Rust 먼저 (웹 주소 {len(_jobs['routes'])}개): Rust 가 {FIRST['rust']}번 답함 · Python 이 {FIRST['python']}번 대신 답함"
     try:

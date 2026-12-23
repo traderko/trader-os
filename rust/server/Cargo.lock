@@ -1428,7 +1428,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "traderos_server"
-version = "0.28.0"
+version = "0.29.0"
 dependencies = [
  "aes",
  "axum",

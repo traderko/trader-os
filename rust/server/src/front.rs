@@ -4,17 +4,83 @@
 //!     이 PC(127.0.0.1)에서 온 요청은 머리말을 그대로 - nginx 가 붙인 X-Forwarded-For 도 그대로, EA 처럼 머리말이 없으면 Python 이 '이 PC' 로 봄
 //!     바깥(공유기 · Tailscale)에서 바로 온 요청은 X-Forwarded-For · X-Real-IP 를 진짜 주소로 덮어씀 (흉내 못 내게)
 //!   Python 이 대답하지 않으면 502
+//!   🔒 단, EA 잠금 확인(이 PC 에서 온 GET /lock/status)은 Python 이 다시 켜지는 동안 Rust 가 대신 답함 (lock_fallback)
+//!     잠금 판단은 Rust 것(src/lock.rs - Python 과 맞춰 보는 그 판단) · 설정은 Python 이 마지막으로 보낸 것 (10분 안)
+//!     일일 손실 · 수동 잠금 종류는 Python 이 마지막으로 답한 값 · Python 이 10분 넘게 안 물었으면 대신 안 함
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 pub struct Front {
     pub to: String,
     pub http: reqwest::Client,
+    pub data: PathBuf,
+}
+
+/// Python 이 /rs/lock/state 로 마지막에 보낸 잠금 설정 · 강조 단어 (main.rs lock_state 가 넣음)
+pub static LOCK_CFG: Mutex<Option<(Value, Vec<String>, Instant)>> = Mutex::new(None);
+/// 계좌 번호 → Python 이 마지막으로 답한 잠금 상태 (일일 손실 · 수동 잠금 종류를 빌려 씀)
+static LAST: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
+static FAILS: AtomicU64 = AtomicU64::new(0);
+pub static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+const CFG_FRESH_SEC: u64 = 600;
+
+pub fn remember_cfg(cfg: &Value, hl: &[String]) {
+    if let Ok(mut g) = LOCK_CFG.lock() {
+        *g = Some((cfg.clone(), hl.to_vec(), Instant::now()));
+    }
+}
+
+fn account_number(pq: &str) -> Option<String> {
+    let q = pq.split_once('?')?.1;
+    q.split('&').find_map(|kv| kv.strip_prefix("account_number=")).and_then(|v| v.trim().parse::<i64>().ok()).map(|n| n.to_string())
+}
+
+fn now_us() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0)
+}
+
+/// Python 이 없을 때 EA 잠금 확인에 Rust 가 대신 답함 - 못 하면 None (그럼 예전처럼 502)
+async fn lock_fallback(f: &Front, num: &str) -> Option<Value> {
+    let (cfg, hl) = {
+        let g = LOCK_CFG.lock().ok()?;
+        let (c, h, at) = g.as_ref()?;
+        if at.elapsed().as_secs() > CFG_FRESH_SEC {
+            return None;
+        }
+        (c.clone(), h.clone())
+    };
+    let last = LAST.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(num).cloned()));
+    let path = f.data.join("traderos.db");
+    let n = num.to_string();
+    let mut out = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let c = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+        c.busy_timeout(std::time::Duration::from_secs(2)).ok()?;
+        let aid: i64 = c.query_row("SELECT id FROM accounts WHERE account_number = ?", [&n], |r| r.get(0)).ok()?;
+        crate::lock::state(&crate::lock::Sqlite(&c), aid, now_us(), &cfg, &hl).ok()
+    }).await.ok()??;
+    let o = out.as_object_mut()?;
+    o.remove("_manual_lock_until");
+    if let Some(l) = last.as_ref() {
+        if let Some(d) = l.get("daily_loss") {
+            o.insert("daily_loss".into(), d.clone());
+        }
+        if o.get("reason").and_then(|v| v.as_str()) == Some("manual") && o.get("locked") == Some(&Value::Bool(true)) {
+            if let Some(k) = l.get("manual_kind") {
+                o.insert("manual_kind".into(), k.clone());
+            }
+        }
+    }
+    Some(out)
 }
 
 const HOP: [&str; 8] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
@@ -34,6 +100,9 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
     let pq = parts.uri.path_and_query().map(|x| x.as_str()).unwrap_or("/");
     let url = format!("{}{pq}", f.to);
     let local = addr.ip().is_loopback();
+    // EA 잠금 확인 (Python access_service.is_local 과 같은 '이 PC' - 머리말에 주소가 없음)
+    let lock_num = if parts.method == axum::http::Method::GET && parts.uri.path() == "/lock/status" && local
+        && !["x-forwarded-for", "x-real-ip", "forwarded"].iter().any(|h| parts.headers.contains_key(*h)) { account_number(pq) } else { None };
     let mut headers = HeaderMap::new();
     for (k, v) in parts.headers.iter() {
         let n = k.as_str();
@@ -59,7 +128,20 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
     let r = match f.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("[rs front] Python 에게 못 넘김: {e}");
+            if let Some(num) = lock_num.as_deref() {
+                if let Some(v) = lock_fallback(&f, num).await {
+                    if FALLBACKS.fetch_add(1, Ordering::SeqCst) % 100 == 0 {
+                        println!("[rs front] 🔒 Python 이 없어 EA 잠금 확인에 Rust 가 대신 답함 ({}번째)", FALLBACKS.load(Ordering::SeqCst));
+                    }
+                    let mut r = axum::Json(v).into_response();
+                    r.headers_mut().insert("x-traderos-answer", HeaderValue::from_static("rust-fallback"));
+                    return r;
+                }
+            }
+            let n = FAILS.fetch_add(1, Ordering::SeqCst);
+            if n < 5 || n % 100 == 0 {
+                eprintln!("[rs front] Python 에게 못 넘김 ({}번째): {e}", n + 1);
+            }
             return (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({"detail": "서버(Python)가 아직 준비되지 않았어요. 잠시 뒤 다시 해 주세요."}))).into_response();
         }
     };
@@ -70,10 +152,25 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
         }
         out = out.header(k, v);
     }
+    if let (Some(num), true) = (lock_num, r.status().is_success()) {
+        // 잠금 상태는 작음 - 받아 두고 그대로 돌려줌 (일일 손실 · 수동 잠금 종류를 Python 없을 때 빌려 씀)
+        let b = match r.bytes().await {
+            Ok(b) => b,
+            Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+        };
+        if let Ok(v) = serde_json::from_slice::<Value>(&b) {
+            if v.is_object() {
+                if let Ok(mut g) = LAST.lock() {
+                    g.get_or_insert_with(HashMap::new).insert(num, v);
+                }
+            }
+        }
+        return out.body(Body::from(b)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+    }
     out.body(Body::from_stream(r.bytes_stream())).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }
 
-pub async fn serve(bind: String, to: String) {
+pub async fn serve(bind: String, to: String, data: PathBuf) {
     let addr: SocketAddr = match bind.parse() {
         Ok(a) => a,
         Err(e) => {
@@ -89,7 +186,7 @@ pub async fn serve(bind: String, to: String) {
         }
     };
     println!("[rs] 🚪 정문 {addr} → {to}");
-    let st = Arc::new(Front { to, http: client() });
+    let st = Arc::new(Front { to, http: client(), data });
     let app = axum::Router::new().fallback(proxy).with_state(st);
     let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
 }

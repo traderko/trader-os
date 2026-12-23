@@ -96,7 +96,10 @@ Python 서버(FastAPI)는 그대로 두고, 작은 부분부터 Rust 가 넘겨�
   - 접속 주소: 이 PC 에서 온 요청은 머리말 그대로 (EA 는 '이 PC', nginx 가 붙인 진짜 주소도 그대로) · 바깥에서 바로 온 요청은 X-Forwarded-For 를 진짜 주소로 덮어씀 → Python 로그인 · 접속 규칙 그대로
   - 다른 주소로 넘기지 않음(리디렉트 그대로) · 쿠키 여러 개 · 큰 파일 내려받기 · 25MB 까지 올리기
 - Rust 정문이 10초 넘게 안 열리면 Python 이 8000 을 대신 엶 (`rust_server.front_guard`) - EA 잠금 확인이 끊기지 않게 · `/update` '🚪 정문'
-- 다음: EA 잠금 확인(`/lock/status`) · 체결 보고(`POST /trades`) 를 정문에서 Rust 가 바로 처리
+- 🔒 Python 이 다시 켜지는 동안(업데이트 · 재시작) EA 잠금 확인(이 PC 에서 온 `GET /lock/status`)은 Rust 가 대신 답함
+  - 잠금 판단은 Rust 것(Python 과 늘 맞춰 보는 그 판단) · 설정은 Python 이 마지막으로 보낸 것(10분 안) · 일일 손실 · 수동 잠금 종류는 Python 의 마지막 답
+  - 바깥에서 온 요청 · nginx 를 거친 요청은 대신 안 함 (로그인 규칙은 Python) · `/update` 에 대신 답한 수
+- 다음: 체결 보고(`POST /trades`) 를 정문에서 Rust 가 바로 처리
 
 ## 💬 텔레그램 봇 (v0.18.240 ~)
 

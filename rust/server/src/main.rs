@@ -80,6 +80,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "pid": std::process::id(),
         "jobs": jobs(),
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
+        "lock_fallbacks": front::FALLBACKS.load(std::sync::atomic::Ordering::SeqCst),
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
         "routes": ROUTES.iter().chain(WATCH.iter()).collect::<Vec<_>>(),
         "watch": WATCH,
@@ -399,6 +400,7 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
     };
     let cfg = v["cfg"].clone();
     let hl: Vec<String> = v["highlight"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+    front::remember_cfg(&cfg, &hl);   // 🚪 Python 이 다시 켜지는 동안 EA 잠금 확인에 쓸 설정
     match with_db(&s, move |c| Ok(lock::state(&lock::Sqlite(c), aid, now, &cfg, &hl))).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -1163,7 +1165,7 @@ async fn main() {
     }
     // 🚪 정문 (--front 0.0.0.0:8000 --front-to http://127.0.0.1:8001) - 받은 요청을 Python 에게 (src/front.rs)
     if let (Some(bind), Some(to)) = (arg("--front"), arg("--front-to")) {
-        tokio::spawn(front::serve(bind, to));
+        tokio::spawn(front::serve(bind, to, data.clone()));
     }
     let state = Arc::new(AppState { data, started: Instant::now(), http });
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
