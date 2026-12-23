@@ -69,6 +69,7 @@ mod lvl;
 mod rr;
 mod gd;
 mod ad;
+mod ev;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -562,6 +563,9 @@ fn jobs() -> Vec<&'static str> {
     }
     if ad::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
         j.push("addon");
+    }
+    if ev::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) {
+        j.push("economic");
     }
     if dbl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst) && chart::font_ok() {
         j.push("double_pattern");
@@ -1883,6 +1887,24 @@ fn app(state: Shared) -> Router {
             ad::tick(&s.data, &s.http, &py_base()).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/econ/health", get(|| async move { Json(ev::health()) }))
+        .route("/rs/debug/econ", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            if v["reset"].as_bool().unwrap_or(false) {
+                ev::reset();
+            }
+            let now = v["now"].as_f64().unwrap_or(0.0);
+            match v["what"].as_str().unwrap_or("") {
+                "check" => ev::check(&s.data, &s.http, &py_base(), now).await,
+                "ff" => ev::check_ff(&s.data, &s.http, &py_base(), now).await,
+                "due" => ev::fire_due(&s.data, &s.http, &py_base(), now).await,
+                _ => {}
+            }
+            Json(json!({"health": ev::health(), "jobs": ev::jobs_dbg()})).into_response()
+        }))
         .route("/rs/debug/reason", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1976,6 +1998,8 @@ async fn main() {
         tokio::spawn(rr::run(data.clone(), http.clone(), py.clone()));
         // 📌 트레이딩 지침 주기 확인 (src/gd.rs) - data/rust_guide.off 가 있으면 안 함
         tokio::spawn(gd::run(data.clone(), http.clone(), py.clone()));
+        // 📅 경제지표 일정 받기 · 발표 전 알림 (src/ev.rs) - data/rust_econ.off 가 있으면 안 함
+        tokio::spawn(ev::run(data.clone(), http.clone(), py.clone()));
         // ➕ 추가 리밋 정리 (src/ad.rs) - data/rust_addon.off 가 있으면 안 함
         tokio::spawn(ad::run(data.clone(), http.clone(), py.clone()));
         // 💬 텔레그램 봇 메시지 받기 (src/tg.rs) - data/rust_tg.off 파일이 있으면 안 함 (Python 이 계속 받음)

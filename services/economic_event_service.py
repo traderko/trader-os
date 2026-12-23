@@ -65,7 +65,19 @@ class EconomicEventService:
         # 엔진이 붙어 있는 메인 이벤트 루프로 넘겨서 실행한다. (lifespan 안에서 생성된다는 전제)
         self.loop = asyncio.get_running_loop()
 
+    def _rust(self) -> bool:
+        """🦀 Rust 가 일정 받기 · 알림을 맡고 있나 (rust/server/src/ev.rs) - 모르면 False (Python 이 그대로)"""
+        try:
+            from services import rust_server
+            if self.loop.is_closed():
+                return False
+            return asyncio.run_coroutine_threadsafe(rust_server.handles("economic"), self.loop).result(timeout=10)
+        except Exception:
+            return False
+
     def check(self):
+        if self._rust():
+            return
         try:
             saved = self._check_einfomax()
         except Exception as e:
@@ -142,6 +154,8 @@ class EconomicEventService:
             pass
 
     def check_forexfactory(self):
+        if self._rust():
+            return
         try:
             saved = self._check_forexfactory()
         except Exception as e:
@@ -265,6 +279,8 @@ class EconomicEventService:
 
     def _notify(self, event_name, currency, minutes_before):
         """보낼 때 '주요 지표'인지 봄 (관리 화면에서 강조 단어를 바꾸면 이미 잡힌 알림에도 바로 적용)"""
+        if self._rust():
+            return                    # Rust 가 같은 알림을 보냄 (넘겨받기 전에 잡아 둔 알림)
         from services import key_events
         name = event_name.replace("[FF] ", "")
         if key_events.is_key(event_name):
@@ -299,4 +315,4 @@ class EconomicEventService:
         response.raise_for_status()
 
         return response.json()
-    
+    

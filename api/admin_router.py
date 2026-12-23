@@ -582,10 +582,19 @@ async def week_events(db: AsyncSession = Depends(get_db)):
     def h(src):
         x = ev.health[src]
         return {"ok_at": x["ok_at"], "saved": x["saved"], "error": x["error"], "fail_since": x["fail_since"]}
+    health = {"einfomax": h("einfomax"), "ff": h("ff")}
+    from services import rust_server
+    if await rust_server.handles("economic"):         # 🦀 Rust 가 받는 중 (rust/server/src/ev.rs)
+        try:
+            from services.worker_client import shared_client
+            j = (await shared_client().get(rust_server.BASE + "/rs/econ/health", timeout=3)).json()
+            health = {k: j[k] for k in ("einfomax", "ff")}
+        except Exception:
+            pass
     return {"days": out, "total": sum(len(d["events"]) for d in out), "highlight": key_events.words(),
             "key_total": sum(1 for d in out for e in d["events"] if e["key"]),
             "event_sessions": [x["name"] for x in sessions],
-            "health": {"einfomax": h("einfomax"), "ff": h("ff")}}
+            "health": health}
 
 
 # ── 트레이딩 지침 (services/guidelines.py) ─────────────────────────────

@@ -301,6 +301,11 @@ pub async fn push_photo(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, b
 }
 
 /// TelegramService.send(title, body, kind=..) - 텔레그램만 (앱 푸시 없음)
+/// TelegramService().send(title, body) - 종류 없이 (텔레그램만)
+pub async fn tg_plain(c: &Ctx<'_>, title: &str, body: &str) -> bool {
+    push_inner(c, title, body, &json!({}), None, None, false).await
+}
+
 pub async fn tg_send(c: &Ctx<'_>, title: &str, body: &str, kind: &str) -> bool {
     push_inner(c, title, body, &json!({"type": kind}), None, None, false).await
 }
