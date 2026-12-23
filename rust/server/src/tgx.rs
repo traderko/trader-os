@@ -1,5 +1,5 @@
 //! 💬 텔레그램 보기 명령 중 시세를 물어 계산하는 것 (여러 메시지) - 계산을 다 끝낸 뒤 보냄 (하나라도 실패하면 None → Python 이 원래대로)
-//!   /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
+//!   /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
 
 use serde_json::Value;
 use std::path::Path;
@@ -82,6 +82,13 @@ async fn edge(data: &Path, http: &reqwest::Client, arg: &str, at: Option<f64>) -
 
 /// (소문자 명령 글, 인자) → 보낼 메시지들
 pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Msgs> {
+    if text.starts_with("/예측") || text.starts_with("/forecast") {
+        if !split(arg).is_empty() {
+            return None;                               // 켜기 · 끄기 · 기록 · 내 예측 넣기는 Python
+        }
+        let (t, kb) = crate::fc::cmd_view(data, http).await?;
+        return Some(vec![(t, Some(kb))]);
+    }
     if text.starts_with("/우위표") || text.starts_with("/edge") {
         return edge(data, http, arg, at).await;
     }

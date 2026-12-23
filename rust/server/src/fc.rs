@@ -500,6 +500,9 @@ fn text(v: &Map<String, Value>) -> Option<String> {
         }
         let s = |k: &str| a[k].as_str().map(String::from);
         let (sz, sh, dr) = (s("size")?, s("shape")?, s("dir")?);
+        if !a["p"].is_object() || !a["base"].is_object() {
+            return None;                               // Python 은 여기서 KeyError
+        }
         l.push(format!("🤖 <b>{} · {} · 방향 {}</b>", kr(SIZE_KR, &sz), kr(SHAPE_KR, &sh), if dr != "none" { kr(DIR_KR, &dr) } else { "우세 없음".into() }));
         let n = |o: &str, k: &str| -> String { crate::settings::py_str(&a[o][k]) };
         l.push(format!("   큰 장 {}% (평소 {}%) · 추세일 {}% (평소 {}%) · 상승 {}%", n("p", "big"), n("base", "big"), n("p", "trend"), n("base", "trend"), n("p", "up")));
@@ -542,6 +545,23 @@ fn markup(st: &Value, groups: &[String]) -> Value {
                          {"text": "▲", "callback_data": format!("fc:{g}:dir:up")}, {"text": "▼", "callback_data": format!("fc:{g}:dir:down")}]));
     }
     json!({"inline_keyboard": rows})
+}
+
+/// 텔레그램 /예측 (인자 없이) - 새로 매기고 저장한 뒤 오늘 예측 글 · 버튼 (forecast.cmd 의 보기). 하나라도 실패하면 None → Python
+pub async fn cmd_view(data: &Path, http: &reqwest::Client) -> Option<(String, Value)> {
+    let st = crate::settings::get(data).ok()?;
+    let c = cfg(&st)?;
+    let mut d = load(data)?;
+    for g in &c.groups {
+        if let Err(e) = refresh(data, http, g, &mut d).await {
+            eprintln!("[rs forecast] /예측 {g}: {e} - Python 에게");
+            return None;
+        }
+    }
+    save(data, &mut d);
+    let Some(v) = crate::views::forecast_view(data, &st, &Value::Object(d.clone()), &c.groups) else { eprintln!("[rs forecast] /예측 보기 못 만듦 - Python 에게"); return None };
+    let t = text(&v)? + "\n\n<i>/예측 나스닥 큰 추세 상승 [메모] · /예측 기록 · /예측 켜기 · 끄기 (아침 메시지)</i>";
+    Some((t, markup(&st, &c.groups)))
 }
 
 pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
