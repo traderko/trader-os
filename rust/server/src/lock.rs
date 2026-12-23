@@ -63,7 +63,7 @@ fn us_dst(year: i64) -> (i64, i64) {
 }
 
 /// 브로커 UTC 오프셋 (Mt5Client._get_broker_offset) - 마이크로초로
-fn broker_off(utc: i64) -> i64 {
+pub fn broker_off(utc: i64) -> i64 {
     let (s, e) = us_dst(year_of(utc));
     if s <= utc && utc < e { 3 * HOUR } else { 2 * HOUR }
 }

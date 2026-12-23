@@ -59,3 +59,53 @@ async def tg_update(body: dict, request: Request):
     _local(request)
     from services.telegram_live import live
     return await live.inject(body.get("update") or {}, bool(body.get("handled")), body.get("sent") or [])
+
+
+# 🦀 설정 저장 부탁 - Rust 가 텔레그램 설정 명령(/자동손절 배수 0.6 등)을 읽어 바꿀 값만 정하고, 저장은 Python 이
+#   (settings.json 은 Python 혼자 씀 - 두 프로그램이 같이 쓰면 바꾼 것이 덮일 수 있어서 · 저장 규칙도 모듈 그대로)
+SAVERS = {
+    "auto_sl": ("services.auto_sl", "save_cfg"), "no_avg": ("services.no_avg", "save_cfg"),
+    "nosl_guard": ("services.nosl_guard", "save_cfg"), "trail_sl": ("services.trail_sl", "save_cfg"),
+    "profit_lock": ("services.profit_lock", "save_cfg"), "trade_chart": ("services.trade_chart", "save"),
+    "ma_touch": ("services.ma_touch", "save_cfg"), "double_pattern": ("services.double_pattern", "save_cfg"),
+    "countertrend": ("services.countertrend", "save_cfg"),
+    "alerts": ("services.alert_level", "save"), "retrace": ("services.retrace", "save_cfg"),
+}
+
+
+@router.post("/internal/save")
+async def save_cfg(body: dict, request: Request):
+    _local(request)
+    import importlib
+    mod, patch = body.get("mod"), body.get("patch")
+    if mod == "rooms_add":                       # /알림방 추가 이름 chat (Rust 가 그 방에 시험 글을 보낸 뒤)
+        from services import rooms
+        name, v = str(body.get("name") or "")[:20], str(body.get("chat") or "")
+        xs = rooms.extras()
+        hit = next((x for x in xs if x["name"] == name), None)
+        if hit:
+            hit["chat"] = v
+        else:
+            if len(xs) >= rooms.EXTRA_MAX:
+                return {"ok": False, "error": f"❌ 내 방은 {rooms.EXTRA_MAX}개까지예요. /알림방 지우기 이름"}
+            n = 1
+            while any(x["key"] == f"x{n}" for x in xs):
+                n += 1
+            xs.append({"key": f"x{n}", "name": name, "chat": v})
+        rooms.save_extras(xs)
+        return {"ok": True}
+    if mod == "rooms_del":                       # /알림방 지우기 이름
+        from services import rooms
+        name = str(body.get("name") or "")
+        xs = rooms.extras()
+        gone = [x["key"] for x in xs if x["name"] == name]
+        if not gone:
+            return {"ok": False, "error": f"❌ '{name}' 방이 없어요"}
+        rooms.save_extras([x for x in xs if x["key"] not in gone])
+        rooms.save_routes({k: None for k, v in rooms.routes().items() if v in gone})
+        return {"ok": True}
+    if mod not in SAVERS or not isinstance(patch, dict):
+        raise HTTPException(422, f"모르는 설정: {mod}")
+    m, fn = SAVERS[mod]
+    getattr(importlib.import_module(m), fn)(patch)
+    return {"ok": True}

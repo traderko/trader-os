@@ -142,6 +142,15 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
             if !main_chat.is_empty() {
                 let mut hit = crate::tgcmd::decide(&data, &u, &main_chat, alert_ok);
                 if hit.is_none() {
+                    // 설정 바꾸기 명령 (src/tgset.rs) - 저장은 Python 에게 부탁
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                        let ctx = crate::tgset::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
+                        if let Some((t, kb)) = crate::tgset::handle(&ctx, &text, &arg, alert_ok).await {
+                            hit = Some((cid, t, kb));
+                        }
+                    }
+                }
+                if hit.is_none() {
                     if let Some((cid, "retrace")) = crate::tgcmd::wants_live(&u, &main_chat) {
                         if let Some(t) = crate::retrace::view(data.clone(), http.clone()).await {
                             hit = Some((cid, t, None));

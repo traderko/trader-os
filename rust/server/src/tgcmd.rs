@@ -208,6 +208,33 @@ fn donation_board(data: &Path) -> Option<String> {
     Some(l.join("\n"))
 }
 
+/// 메인 대화방의 명령 → (방, 소문자 글, 나머지 인자) - 고정 안내 · 다른 방 · '도움말' 붙은 것은 None
+pub fn command(u: &Value, main_chat: &str) -> Option<(String, String, String)> {
+    let msg = u.get("message")?;
+    let chat = msg.get("chat")?;
+    let cid = match chat.get("id")? {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        _ => return None,
+    };
+    if cid != main_chat || msg.get("pinned_message").is_some() {
+        return None;
+    }
+    let raw = py_strip(msg.get("text")?.as_str()?);
+    if !raw.is_ascii() && raw.chars().any(|c| c.is_uppercase() && !c.is_ascii()) {
+        return None;
+    }
+    let w = py_split(raw);
+    if w.len() >= 2 && ["도움말", "help"].contains(&w[1].to_lowercase().as_str()) {
+        return None;
+    }
+    let arg = match raw.find(py_space) {
+        Some(i) => raw[i..].trim_start_matches(py_space).to_string(),
+        None => String::new(),
+    };
+    Some((cid, raw.to_lowercase(), arg))
+}
+
 /// 시세가 필요한 명령 (기다려야 함) - 지금은 /되돌림 (인자 없이) · 메인 대화방
 pub fn wants_live(u: &Value, main_chat: &str) -> Option<(String, &'static str)> {
     let msg = u.get("message")?;
@@ -260,6 +287,53 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str, alert_ok: bool) -> Option
             Err(_) => Value::Null,
         };
         let (t, kb) = crate::alerts::view(&st)?;
+        return Some((cid, t, Some(kb)));
+    }
+    if text.starts_with("/역방향") || text.starts_with("/countertrend") {
+        if w.len() != 1 {
+            return None;
+        }
+        return Some((cid, crate::alerts::countertrend_view(data)?, None));
+    }
+    if text.starts_with("/목표") || text.starts_with("/target") {
+        if w.len() != 1 {
+            return None;
+        }
+        let st: Value = match std::fs::read(data.join("settings.json")) {
+            Ok(b) => serde_json::from_slice(&b).ok()?,
+            Err(_) => Value::Null,
+        };
+        // 계좌 목록 (Python select(Account) - 저장된 순서)
+        let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let mut q = c.prepare("SELECT id, account_number, archived FROM accounts").ok()?;
+        let accs: Vec<(i64, String, bool)> = q.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.unwrap_or_default(), r.get::<_, Option<i64>>(2)?.unwrap_or(0) != 0)))
+            .ok()?.collect::<rusqlite::Result<_>>().ok()?;
+        return Some((cid, crate::alerts::target_view(&st, data, &accs)?, None));
+    }
+    for (pre, en, f) in [("/자동손절", "/autosl", crate::alerts::auto_sl_view as fn(&Value) -> Option<String>), ("/물타기", "/noavg", crate::alerts::no_avg_view),
+                           ("/손절없음", "/nosl", crate::alerts::nosl_view), ("/트레일", "/trail", crate::alerts::trail_view),
+                           ("/체결차트", "/tradechart", crate::alerts::trade_chart_view), ("/장기", "/matouch", crate::alerts::ma_touch_view),
+                           ("/쌍봉", "/double", crate::alerts::double_view)] {
+        if text.starts_with(pre) || text.starts_with(en) {
+            if w.len() != 1 {
+                return None;                           // 설정 바꾸기는 Python
+            }
+            let st: Value = match std::fs::read(data.join("settings.json")) {
+                Ok(b) => serde_json::from_slice(&b).ok()?,
+                Err(_) => Value::Null,
+            };
+            return Some((cid, f(&st)?, None));
+        }
+    }
+    if text.starts_with("/알림방") || text.starts_with("/alertroom") {
+        if w.len() != 1 || !alert_ok {
+            return None;                               // 추가 · 지우기, 알림 목록이 다를 때는 Python
+        }
+        let st: Value = match std::fs::read(data.join("settings.json")) {
+            Ok(b) => serde_json::from_slice(&b).ok()?,
+            Err(_) => Value::Null,
+        };
+        let (t, kb) = crate::alerts::rooms_view(&st)?;
         return Some((cid, t, Some(kb)));
     }
     if text.starts_with("/기부") || text.starts_with("/donate") {

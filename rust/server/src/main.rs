@@ -28,8 +28,10 @@ mod trades;
 mod writes;
 mod retrace;
 mod alerts;
+mod pyfmt;
 mod tg;
 mod tgcmd;
+mod tgset;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -387,6 +389,11 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Err(r) => r,
     }
+}
+
+/// 브로커 오프셋 (초) - 미국 서머타임 3시간 · 아니면 2시간
+pub(crate) fn lock_broker_off_s(utc_s: i64) -> i64 {
+    lock::broker_off(utc_s * 1_000_000) / 1_000_000
 }
 
 /// 스스로 하고 있는 일 - Python 은 이 목록에 있는 일을 쉼 (되돌림 알림 · 봇 메시지 받기)

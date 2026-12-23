@@ -166,3 +166,33 @@ pub fn notes_put(data: &Path, book: Option<&str>, body: &Value) -> Result<(), Fa
     let (_, file) = note_file(book);
     write_atomic(&data.join(file), bytes.as_bytes())
 }
+
+/// services/notes.py add_memo - 내 노트 맨 아래 '## 메모' 묶음에 '- 내용 (월/일)' 한 줄 (없으면 묶음을 만듦)
+///   예전 노트 나누기가 필요하거나 노트 파일이 없으면(기본 글) None → Python 이
+pub fn add_memo(data: &Path, line: &str) -> Option<()> {
+    if !data.join("notes_jikill.md").exists() && data.join("notes.md").exists() {
+        return None;
+    }
+    let p = data.join("notes.md");
+    let raw = String::from_utf8(std::fs::read(&p).ok()?).ok()?.replace("\r\n", "\n").replace('\r', "\n");
+    let text = raw.trim_end_matches('\n');
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64 + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(now.div_euclid(86_400));
+    let ws = |c: char| matches!(c, '\t' | '\n' | '\x0b' | '\x0c' | '\r' | '\x1c' | '\x1d' | '\x1e' | '\x1f' | ' ' | '\u{85}' | '\u{a0}' | '\u{1680}'
+        | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}');
+    let item = format!("- {} ({m:02}/{d:02})", line.trim_matches(ws));
+    let last = text.rfind("\n## ");
+    let memo_last = last.map(|i| text[i + 4..].split('\n').next().unwrap_or("").trim_matches(ws) == "메모").unwrap_or(false);
+    let mut t = text.to_string();
+    if (text.starts_with("## 메모") && last.is_none()) || memo_last {
+        t.push('\n');
+        t.push_str(&item);
+    } else {
+        t.push_str("\n\n## 메모\n");
+        t.push_str(&item);
+    }
+    t.push('\n');
+    let t: String = t.chars().take(200_000).collect();
+    let bytes = if cfg!(windows) { t.replace('\n', "\r\n") } else { t };
+    write_atomic(&p, bytes.as_bytes()).ok()
+}
