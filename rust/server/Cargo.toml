@@ -9,7 +9,7 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.39.0"
+version = "0.40.0"
 edition = "2021"
 
 [dependencies]

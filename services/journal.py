@@ -736,10 +736,24 @@ H1_BARS = 40              # 1시간봉 차트가 넓어서 봉이 이보다 적�
 
 def render(group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: list[dict], z: dict | None,
            levels: list[tuple[str, float]], oboxes, rv: dict, acc_name: str, m1: list[dict] | None = None) -> bytes:
+    """일지 그림 PNG - 🦀 Rust 로 먼저 (services/rsplot.py 가 아래 그리기 호출을 적어 넘김) · 안 되면 matplotlib"""
+    args = (group, sess, rs, c5, c1h, z, levels, oboxes, rv, acc_name, m1)
+    try:
+        from services import rsplot, rust_server
+        if rust_server.available():
+            return _render(rsplot, *args)
+    except Exception as e:
+        print(f"[journal] Rust 그림 실패 (matplotlib 으로): {e}")
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     _font()
+    return _render(plt, *args)
+
+
+def _render(plt, group: str, sess: list[dict], rs: list[dict], c5: list[dict], c1h: list[dict], z: dict | None,
+            levels: list[tuple[str, float]], oboxes, rv: dict, acc_name: str, m1: list[dict] | None = None) -> bytes:
+    """그리기 - plt 는 matplotlib.pyplot 또는 services.rsplot (같은 호출)"""
     t0, t1 = min(t["open"] for t in sess), max(t["close"] for t in sess)
     w5 = [c for c in c5 if t0 - 3 * 3600 <= c["t"] <= t1 + 5400][-420:]
     # 1시간봉: 그 거래일 시작 조금 전 ~ 청산 뒤 8시간 (트레이딩뷰에서 오늘 봉이 크게 보이게 찍는 것처럼)

@@ -9,8 +9,12 @@ use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Rect, Stro
 
 const DPI: f32 = 110.0;
 
+thread_local! {
+    static DPI_NOW: std::cell::Cell<f32> = const { std::cell::Cell::new(DPI) };     // 그림마다 dpi (일지 그림은 100)
+}
+
 fn pt(v: f32) -> f32 {
-    v * DPI / 72.0
+    v * DPI_NOW.with(|d| d.get()) / 72.0
 }
 
 fn load(paths: &[&str]) -> Option<FontArc> {
@@ -81,6 +85,7 @@ pub enum V {
 
 struct Canvas {
     pm: Pixmap,
+    clip: Option<tiny_skia::Mask>,      // 축 안쪽만 (그림 모드)
 }
 
 impl Canvas {
@@ -94,12 +99,18 @@ impl Canvas {
         if let Some((on, off)) = dash {
             st.dash = StrokeDash::new(vec![on * w, off * w], 0.0);
         }
-        self.pm.stroke_path(&path, &paint(color), &st, Transform::identity(), None);
+        self.pm.stroke_path(&path, &paint(color), &st, Transform::identity(), self.clip.as_ref());
     }
 
     fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: Color) {
         if let Some(r) = Rect::from_ltrb(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1).max(y0.min(y1) + 1.0)) {
-            self.pm.fill_rect(r, &paint(color), Transform::identity(), None);
+            match &self.clip {
+                Some(m) => {
+                    let path = PathBuilder::from_rect(r);
+                    self.pm.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), Some(m));
+                }
+                None => self.pm.fill_rect(r, &paint(color), Transform::identity(), None),
+            }
         }
     }
 
@@ -111,7 +122,7 @@ impl Canvas {
         }
         pb.close();
         if let Some(path) = pb.finish() {
-            self.pm.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), None);
+            self.pm.fill_path(&path, &paint(color), FillRule::Winding, Transform::identity(), self.clip.as_ref());
         }
     }
 
@@ -266,7 +277,7 @@ pub fn oneway_png(c: &Value) -> Option<Vec<u8>> {
     y1 += pad;
     let n = w.len();
     let (wpx, hpx) = (1100u32, 682u32);
-    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)? };
+    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)?, clip: None };
     cv.pm.fill(hex("#131722", 1.0));
     let (left, right, top, bottom) = (30.0f32, wpx as f32 - 75.0, 52.0f32, hpx as f32 - 47.0);
     let xs = |x: f64| -> f32 { left + ((x + 1.0) / (n as f64 + 3.0)) as f32 * (right - left) };
@@ -401,7 +412,7 @@ pub fn double_png(label: &str, tf: &str, ev: &Value, cs: &Value) -> Option<Vec<u
     let pad = (hi - lo) * 0.08 + atr * 0.5;
     let (y0, y1) = (lo - pad, hi + pad);
     let (wpx, hpx) = (1100u32, 682u32);
-    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)? };
+    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)?, clip: None };
     cv.pm.fill(hex("#131722", 1.0));
     let (left, right, top_, bottom) = (30.0f32, wpx as f32 - 80.0, 50.0f32, hpx as f32 - 47.0);
     let xs = |x: f64| -> f32 { left + ((x + 1.0) / (n as f64 + 3.0)) as f32 * (right - left) };
@@ -501,7 +512,7 @@ pub fn compound_png(v: &Value) -> Option<Vec<u8>> {
     let pady = (hi - lo).max(1.0) * 0.05;
     let (ax0, ax1, ay0, ay1) = (x0 - padx, x1 + padx, lo - pady, hi + pady);
     let (wpx, hpx) = (990u32, 550u32);
-    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)? };
+    let mut cv = Canvas { pm: Pixmap::new(wpx, hpx)?, clip: None };
     cv.pm.fill(hex("#141414", 1.0));
     let (yt, _) = nice_ticks(ay0, ay1);
     let lab = |t: f64| format!("${}", crate::live::fc(t, 0, false));
@@ -564,13 +575,16 @@ pub fn compound_png(v: &Value) -> Option<Vec<u8>> {
 ///   여러 칸(위아래): {w, panel_h, bg, panels:[한 칸, …]}
 ///   items: band · hline · vline · seg · text · poly · fill · marker · box · atext - 적힌 순서대로 (bars_at 번째에 캔들)
 pub fn spec_png(v: &Value) -> Option<Vec<u8>> {
+    if v["fig"].as_bool().unwrap_or(false) {
+        return fig_png(v);
+    }
     let panels: Vec<Value> = match v["panels"].as_array() {
         Some(a) if !a.is_empty() => a.clone(),
         _ => vec![v.clone()],
     };
     let wpx = v["w"].as_u64().unwrap_or(1100) as u32;
     let ph = v["panel_h"].as_u64().or_else(|| v["h"].as_u64()).unwrap_or(682) as u32;
-    let mut cv = Canvas { pm: Pixmap::new(wpx, ph * panels.len() as u32)? };
+    let mut cv = Canvas { pm: Pixmap::new(wpx, ph * panels.len() as u32)?, clip: None };
     cv.pm.fill(hex(v["bg"].as_str().unwrap_or("#131722"), 1.0));
     for (pi, p) in panels.iter().enumerate() {
         draw_panel(&mut cv, p, wpx as f32, (pi as u32 * ph) as f32, ph as f32)?;
@@ -790,6 +804,364 @@ fn draw_panel(cv: &mut Canvas, v: &Value, wpx: f32, oy: f32, hpx: f32) -> Option
     }
     if let Some(t) = v["title"]["text"].as_str() {
         cv.text(bold, v["title"]["size"].as_f64().unwrap_or(20.0) as f32, left, top - 9.0, &strip_emoji(t), hex("#E6E8EE", 1.0), H::L, V::Bottom);
+    }
+    Some(())
+}
+
+
+// ── 그림 모드: matplotlib 그림(figure) 을 그대로 옮긴 것 (services/rsplot.py 가 matplotlib 호출을 적어 보냄) ──
+//   {fig:true, w, h, dpi, bg, axes:[{rect:[x,y,w,h] px, face, off, xlim, ylim, items, yticks:{at,labels,side,size,color},
+//    xticks:{at,labels,size,color}, grid:{color,width,axis}, frame, title:{text,size,color,bold,pad}}], texts:[…], tables:[…]}
+
+fn dash_of(it: &Value, key: &str, lw: f32) -> Option<(f32, f32)> {
+    let d = &it[key];
+    if let Some(a) = d.as_array() {
+        let _ = lw;
+        return Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32));     // matplotlib 처럼 선 굵기 배수
+    }
+    match d.as_str() {
+        Some(":") => Some((1.0, 1.65)),
+        Some("--") => Some((3.7, 1.6)),
+        Some("-.") => Some((6.4, 1.6)),
+        _ => None,
+    }
+}
+
+/// matplotlib 처럼 글자 높이 = 'l' 윗끝 · 'p' 아랫끝 (px, 둘 다 양수)
+fn lp(font: &FontArc, size: f32) -> (f32, f32) {
+    let scale = em(font, size);
+    let sf = font.as_scaled(scale);
+    let b = |c: char| font.outline_glyph(sf.glyph_id(c).with_scale_and_position(scale, ab_glyph::point(0.0, 0.0))).map(|o| o.px_bounds());
+    let a = b('l').map(|r| -r.min.y).unwrap_or(pt(size) * 0.76);
+    let d = b('p').map(|r| r.max.y).unwrap_or(pt(size) * 0.22);
+    (a, d)
+}
+
+/// matplotlib va 맞춤으로 한 줄 (x = 왼쪽)
+fn put(cv: &mut Canvas, font: &FontArc, size: f32, x: f32, y: f32, s: &str, col: Color, va: &str) {
+    let (a, d) = lp(font, size);
+    let base = match va { "top" => y + a, "center" | "center_baseline" => y + (a - d) / 2.0, "bottom" => y - d, _ => y };
+    let desc = font.as_scaled(em(font, size)).descent();
+    cv.text(font, size, x, base - desc, s, col, H::L, V::Bottom);
+}
+
+fn wrap_lines(font: &FontArc, size: f32, s: &str, wmax: f32) -> Vec<String> {
+    let mut out = vec![];
+    for para in s.split('\n') {
+        if wmax <= 0.0 || Canvas::measure(font, size, para) <= wmax {
+            out.push(para.to_string());
+            continue;
+        }
+        let mut cur = String::new();
+        for word in para.split(' ') {
+            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if !cur.is_empty() && Canvas::measure(font, size, &cand) > wmax {
+                out.push(std::mem::take(&mut cur));
+                cur = word.to_string();
+            } else {
+                cur = cand;
+            }
+        }
+        out.push(cur);
+    }
+    out
+}
+
+/// 글자 한 덩어리 (여러 줄 · 배경 · 줄 간격) - x, y = 기준점 px
+#[allow(clippy::too_many_arguments)]
+fn text_block(cv: &mut Canvas, it: &Value, x: f32, y: f32, clip: Option<(f32, f32, f32, f32)>) {
+    let Some((reg, bold)) = fonts() else { return };
+    let font = if it["bold"].as_bool().unwrap_or(false) { bold } else { reg };
+    let size = it["size"].as_f64().unwrap_or(12.0) as f32;
+    let s = it["s"].as_str().unwrap_or("");
+    let lines = wrap_lines(font, size, &strip_emoji(s), it["wrap"].as_f64().unwrap_or(0.0) as f32);
+    let ls = it["linespacing"].as_f64().unwrap_or(1.2) as f32;
+    let (a, d) = lp(font, size);
+    let lh = pt(size) * ls;                                  // 줄 간격 = 글자 크기 × linespacing (matplotlib)
+    let total = lh * (lines.len().max(1) as f32 - 1.0) + a + d;
+    let va = it["va"].as_str().unwrap_or("baseline");
+    let first = match va { "top" => y, "center" | "center_baseline" => y - total / 2.0, "baseline" => y - a, _ => y - total };   // 덩어리 윗끝
+    let ha = it["ha"].as_str().unwrap_or("left");
+    let col = hex(it["color"].as_str().unwrap_or("#FFFFFF"), it["alpha"].as_f64().unwrap_or(1.0) as f32);
+    let wmax = lines.iter().map(|l| Canvas::measure(font, size, l)).fold(0.0f32, f32::max);
+    let xa0 = match ha { "right" => x - wmax, "center" => x - wmax / 2.0, _ => x };
+    if let Some((l, t, r, b)) = clip {
+        if xa0 > r || xa0 + wmax < l || first > b || first + total < t {
+            return;
+        }
+    }
+    if let Some(bg) = it["bg"].as_str() {
+        let pad = pt(it["pad"].as_f64().unwrap_or(1.5) as f32 * if it["pad_em"].as_bool().unwrap_or(false) { size } else { 1.0 });
+        let keep = cv.clip.take();
+        cv.rect(xa0 - pad, first - pad, xa0 + wmax + pad, first + total + pad, hex(bg, it["bg_alpha"].as_f64().unwrap_or(1.0) as f32));
+        cv.clip = keep;
+    }
+    for (k, l) in lines.iter().enumerate() {
+        let yy = first + lh * k as f32;
+        let tw = Canvas::measure(font, size, l);
+        let xa = match ha { "right" => x - tw, "center" => x - tw / 2.0, _ => x };
+        put(cv, font, size, xa, yy, l, col, "top");
+    }
+}
+
+fn fig_png(v: &Value) -> Option<Vec<u8>> {
+    let dpi = v["dpi"].as_f64().unwrap_or(100.0) as f32;
+    let old = DPI_NOW.with(|d| d.replace(dpi));
+    let out = (|| {
+        let (reg, _) = fonts()?;
+        let (w, h) = (v["w"].as_u64()? as u32, v["h"].as_u64()? as u32);
+        let mut cv = Canvas { pm: Pixmap::new(w, h)?, clip: None };
+        cv.pm.fill(hex(v["bg"].as_str().unwrap_or("#131722"), 1.0));
+        for ax in v["axes"].as_array().cloned().unwrap_or_default() {
+            draw_ax(&mut cv, &ax, reg)?;
+        }
+        for t in v["tables"].as_array().cloned().unwrap_or_default() {
+            draw_table(&mut cv, &t);
+        }
+        for t in v["texts"].as_array().cloned().unwrap_or_default() {
+            let (x, y) = (t["x"].as_f64()? as f32, t["y"].as_f64()? as f32);
+            text_block(&mut cv, &t, x, y, None);
+        }
+        cv.pm.encode_png().ok()
+    })();
+    DPI_NOW.with(|d| d.set(old));
+    out
+}
+
+fn draw_table(cv: &mut Canvas, t: &Value) {
+    let Some((reg, _)) = fonts() else { return };
+    let (x0, y0) = (t["x"].as_f64().unwrap_or(0.0) as f32, t["y"].as_f64().unwrap_or(0.0) as f32);
+    let rh = t["row_h"].as_f64().unwrap_or(24.0) as f32;
+    let size = t["size"].as_f64().unwrap_or(12.0) as f32;
+    let cw: Vec<f32> = t["col_w"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
+    let edge = hex(t["edge"].as_str().unwrap_or("#2A2E39"), 1.0);
+    for (i, row) in t["rows"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+        let y = y0 + rh * i as f32;
+        let mut x = x0;
+        for (j, c) in row.as_array().cloned().unwrap_or_default().iter().enumerate() {
+            let w = *cw.get(j).unwrap_or(&60.0);
+            if let Some(bg) = c["bg"].as_str() {
+                cv.rect(x, y, x + w, y + rh, hex(bg, 1.0));
+            }
+            for (a, b, c2, d) in [(x, y, x + w, y), (x, y + rh, x + w, y + rh), (x, y, x, y + rh), (x + w, y, x + w, y + rh)] {
+                cv.line(a, b, c2, d, edge, 0.75, None);
+            }
+            let s = c["s"].as_str().unwrap_or("");
+            let tw = Canvas::measure(reg, size, s);
+            cv.text(reg, size, x + (w - tw) / 2.0, y + rh / 2.0, s, hex(c["color"].as_str().unwrap_or("#D1D4DC"), 1.0), H::L, V::Center);
+            x += w;
+        }
+    }
+}
+
+fn draw_ax(cv: &mut Canvas, v: &Value, reg: &FontArc) -> Option<()> {
+    let r = v["rect"].as_array()?;
+    let (left, top) = (r[0].as_f64()? as f32, r[1].as_f64()? as f32);
+    let (right, bottom) = (left + r[2].as_f64()? as f32, top + r[3].as_f64()? as f32);
+    let off = v["off"].as_bool().unwrap_or(false);
+    let (xl0, xl1) = (v["xlim"][0].as_f64().unwrap_or(0.0), v["xlim"][1].as_f64().unwrap_or(1.0));
+    let (y0, y1) = (v["ylim"][0].as_f64().unwrap_or(0.0), v["ylim"][1].as_f64().unwrap_or(1.0));
+    let xs = |x: f64| -> f32 { left + ((x - xl0) / (xl1 - xl0)) as f32 * (right - left) };
+    let ys = |y: f64| -> f32 { bottom - ((y - y0) / (y1 - y0)) as f32 * (bottom - top) };
+    if !off {
+        if let Some(f) = v["face"].as_str() {
+            cv.rect(left, top, right, bottom, hex(f, 1.0));
+        }
+        // 격자
+        let g = &v["grid"];
+        if let Some(gc) = g["color"].as_str() {
+            let gcol = hex(gc, 1.0);
+            let gw = g["width"].as_f64().unwrap_or(0.6) as f32;
+            let axis = g["axis"].as_str().unwrap_or("both");
+            if axis != "y" {
+                for x in v["xticks"]["at"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| x.as_f64()) {
+                    if (xl0.min(xl1)..=xl0.max(xl1)).contains(&x) {
+                        cv.line(xs(x), top, xs(x), bottom, gcol, gw, None);
+                    }
+                }
+            }
+            if axis != "x" {
+                for y in v["yticks"]["at"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| x.as_f64()) {
+                    if (y0..=y1).contains(&y) {
+                        cv.line(left, ys(y), right, ys(y), gcol, gw, None);
+                    }
+                }
+            }
+        }
+    }
+    // 축 안쪽만 그리게
+    let mut m = tiny_skia::Mask::new(cv.pm.width(), cv.pm.height())?;
+    let rr = Rect::from_ltrb(left, top, right, bottom)?;
+    m.fill_path(&PathBuilder::from_rect(rr), FillRule::Winding, false, Transform::identity());
+    let clip_box = (left, top, right, bottom);
+    for it in v["items"].as_array().cloned().unwrap_or_default() {
+        let clip_on = it["clip"].as_bool().unwrap_or(true);
+        cv.clip = if clip_on { Some(m.clone()) } else { None };
+        let col = hex(it["color"].as_str().unwrap_or("#FFFFFF"), it["alpha"].as_f64().unwrap_or(1.0) as f32);
+        let lw = it["width"].as_f64().unwrap_or(1.0) as f32;
+        let dash = dash_of(&it, "dash", lw);
+        match it["type"].as_str().unwrap_or("") {
+            "rect" => {
+                let (x0, x1) = (it["x0"].as_f64()?, it["x1"].as_f64()?);
+                let (lo, hi) = (it["lo"].as_f64()?, it["hi"].as_f64()?);
+                let (xa, xb, ya, yb) = (xs(x0), xs(x1), ys(hi), ys(lo));
+                if it["color"].is_string() {
+                    cv.rect(xa, ya, xb, yb, col);
+                }
+                if let Some(ec) = it["edge"].as_str() {
+                    let ew = it["edge_width"].as_f64().unwrap_or(1.0) as f32;
+                    let ecol = hex(ec, it["edge_alpha"].as_f64().unwrap_or(1.0) as f32);
+                    let ed = dash_of(&it, "edge_dash", ew);
+                    let (ya, yb) = (ya.min(yb), ya.max(yb));
+                    if yb - ya < 1.5 {
+                        cv.rect(xa, ya, xb, yb.max(ya + pt(ew)), ecol);
+                    } else {
+                        for (a, b, c2, d) in [(xa, ya, xb, ya), (xb, ya, xb, yb), (xb, yb, xa, yb), (xa, yb, xa, ya)] {
+                            cv.line(a, b, c2, d, ecol, ew, ed);
+                        }
+                    }
+                }
+            }
+            "hspan" => {
+                let (lo, hi) = (it["lo"].as_f64()?, it["hi"].as_f64()?);
+                cv.rect(left, ys(hi), right, ys(lo), col);
+            }
+            "hline" => {
+                let y = ys(it["y"].as_f64()?);
+                cv.line(left, y, right, y, col, lw, dash);
+            }
+            "line" => {
+                let pts: Vec<(f32, f32)> = it["pts"].as_array()?.iter().filter_map(|p| Some((xs(p[0].as_f64()?), ys(p[1].as_f64()?)))).collect();
+                if pts.len() >= 2 {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(pts[0].0, pts[0].1);
+                    for p in &pts[1..] {
+                        pb.line_to(p.0, p.1);
+                    }
+                    if let Some(path) = pb.finish() {
+                        let w = pt(lw);
+                        let cap = match it["cap"].as_str() { Some("butt") => LineCap::Butt, Some("round") => LineCap::Round, _ => LineCap::Square };
+                        let mut st = Stroke { width: w, line_cap: cap, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+                        if let Some((on, off)) = dash {
+                            st.dash = StrokeDash::new(vec![on * w, off * w], 0.0);
+                            st.line_cap = LineCap::Butt;
+                        }
+                        cv.pm.stroke_path(&path, &paint(col), &st, Transform::identity(), cv.clip.as_ref());
+                    }
+                }
+            }
+            "fill" => {
+                let xv = it["xs"].as_array()?;
+                let (lov, hiv) = (it["lo"].as_array()?, it["hi"].as_array()?);
+                if xv.len() >= 2 && lov.len() == xv.len() && hiv.len() == xv.len() {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(xs(xv[0].as_f64()?), ys(hiv[0].as_f64()?));
+                    for k in 1..xv.len() {
+                        pb.line_to(xs(xv[k].as_f64()?), ys(hiv[k].as_f64()?));
+                    }
+                    for k in (0..xv.len()).rev() {
+                        pb.line_to(xs(xv[k].as_f64()?), ys(lov[k].as_f64()?));
+                    }
+                    pb.close();
+                    if let Some(path) = pb.finish() {
+                        cv.pm.fill_path(&path, &paint(col), FillRule::Winding, Transform::identity(), cv.clip.as_ref());
+                    }
+                }
+            }
+            "marker" => {
+                let (x, y) = (xs(it["x"].as_f64()?), ys(it["y"].as_f64()?));
+                let r = it["r"].as_f64().unwrap_or(8.0) as f32;
+                let shape = it["shape"].as_str().unwrap_or("o");
+                let pts: Vec<(f32, f32)> = match shape {
+                    "^" => vec![(x, y - r), (x + r, y + r), (x - r, y + r)],      // matplotlib 삼각형 (가로 · 세로 ±r)
+                    "v" => vec![(x, y + r), (x + r, y - r), (x - r, y - r)],
+                    _ => vec![],
+                };
+                let ew = it["edge_width"].as_f64().unwrap_or(0.0) as f32;
+                if pts.is_empty() {
+                    let mut pb = PathBuilder::new();
+                    pb.push_circle(x, y, r);
+                    if let Some(path) = pb.finish() {
+                        cv.pm.fill_path(&path, &paint(col), FillRule::Winding, Transform::identity(), cv.clip.as_ref());
+                    }
+                } else {
+                    cv.poly(&pts, col);
+                    if let (Some(ec), true) = (it["edge"].as_str(), ew > 0.0) {
+                        for k in 0..pts.len() {
+                            let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                            cv.line(a.0, a.1, b.0, b.1, hex(ec, 1.0), ew, None);
+                        }
+                    }
+                }
+            }
+            "text" | "atext" | "ytext" => {
+                let (x, y) = match it["type"].as_str()? {
+                    "atext" => (left + it["x"].as_f64()? as f32 * (right - left), bottom - it["y"].as_f64()? as f32 * (bottom - top)),
+                    "ytext" => (left + it["x"].as_f64()? as f32 * (right - left), ys(it["y"].as_f64()?)),
+                    _ => (xs(it["x"].as_f64()?), ys(it["y"].as_f64()?)),
+                };
+                let keep = cv.clip.take();
+                text_block(cv, &it, x, y, if clip_on { Some(clip_box) } else { None });
+                cv.clip = keep;
+            }
+            _ => {}
+        }
+    }
+    cv.clip = None;
+    if off {
+        return Some(());
+    }
+    let fc = hex(v["frame"].as_str().unwrap_or("#2A2E39"), 1.0);
+    for (a, b, c2, d) in [(left, top, right, top), (left, bottom, right, bottom), (left, top, left, bottom), (right, top, right, bottom)] {
+        cv.line(a, b, c2, d, fc, 0.8, None);
+    }
+    // 눈금 글자 (눈금 선 3.5pt + 간격 3.5pt)
+    let gap = pt(7.0);
+    let tk = pt(3.5);
+    let yt = &v["yticks"];
+    let ysz = yt["size"].as_f64().unwrap_or(10.0) as f32;
+    let ycol = hex(yt["color"].as_str().unwrap_or("#D1D4DC"), 1.0);
+    let side_left = yt["side"].as_str() == Some("left");
+    let ylabels = yt["labels"].as_array().cloned().unwrap_or_default();
+    for (k, y) in yt["at"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+        let Some(y) = y.as_f64() else { continue };
+        if !(y0..=y1).contains(&y) {
+            continue;
+        }
+        let py = ys(y);
+        let lbl = ylabels.get(k).and_then(|x| x.as_str()).unwrap_or("");
+        if side_left {
+            cv.line(left - tk, py, left, py, ycol, 0.8, None);
+            let tw = Canvas::measure(reg, ysz, lbl);
+            put(cv, reg, ysz, left - gap - tw, py, lbl, ycol, "center_baseline");
+        } else {
+            cv.line(right, py, right + tk, py, ycol, 0.8, None);
+            put(cv, reg, ysz, right + gap, py, lbl, ycol, "center_baseline");
+        }
+    }
+    let xt = &v["xticks"];
+    let xsz = xt["size"].as_f64().unwrap_or(10.0) as f32;
+    let xcol = hex(xt["color"].as_str().unwrap_or("#D1D4DC"), 1.0);
+    let xlabels = xt["labels"].as_array().cloned().unwrap_or_default();
+    for (k, x) in xt["at"].as_array().cloned().unwrap_or_default().iter().enumerate() {
+        let Some(x) = x.as_f64() else { continue };
+        if !(xl0.min(xl1)..=xl0.max(xl1)).contains(&x) {
+            continue;
+        }
+        let px = xs(x);
+        cv.line(px, bottom, px, bottom + tk, xcol, 0.8, None);
+        let lbl = xlabels.get(k).and_then(|x| x.as_str()).unwrap_or("");
+        if !lbl.is_empty() {
+            let tw = Canvas::measure(reg, xsz, lbl);
+            put(cv, reg, xsz, px - tw / 2.0, bottom + gap, lbl, xcol, "top");
+        }
+    }
+    if let Some(t) = v["title"]["text"].as_str() {
+        let tv = &v["title"];
+        let (r2, b2) = fonts()?;
+        let f = if tv["bold"].as_bool().unwrap_or(false) { b2 } else { r2 };
+        put(cv, f, tv["size"].as_f64().unwrap_or(12.0) as f32, left, top - pt(6.0), &strip_emoji(t),
+            hex(tv["color"].as_str().unwrap_or("#D1D4DC"), 1.0), "baseline");
     }
     Some(())
 }
