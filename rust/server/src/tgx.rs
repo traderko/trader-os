@@ -1,5 +1,5 @@
 //! 💬 텔레그램 보기 명령 중 시세를 물어 계산하는 것 (여러 메시지) - 계산을 다 끝낸 뒤 보냄 (하나라도 실패하면 None → Python 이 원래대로)
-//!   /계좌 · /매물대 [종목] [N일] · /날씨 · /시나리오 [종목] · /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
+//!   /손익 · /통계 · /계좌 · /매물대 [종목] [N일] · /날씨 · /시나리오 [종목] · /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
 
 use serde_json::Value;
 use std::path::Path;
@@ -138,6 +138,12 @@ fn accounts_view(data: &Path) -> Option<(String, Value)> {
 
 /// (소문자 명령 글, 인자) → 보낼 메시지들
 pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Msgs> {
+    if text.starts_with("/손익") || text.starts_with("/pnl") || text.starts_with("/통계") || text.starts_with("/stats") {
+        let v = if text.starts_with("/손익") || text.starts_with("/pnl") { "p" } else { "s" };
+        let now = at.unwrap_or_else(now_s).floor() as i64;
+        let (t, kb) = crate::rp::cmd(data, http, v, arg, now).await?;
+        return Some(vec![(t, Some(kb))]);
+    }
     if text.starts_with("/계좌") || text.starts_with("/accounts") {
         if split(arg).first().map(|x| x == "이름" || x == "name").unwrap_or(false) {
             return None;                               // 이름 붙이기는 Python

@@ -40,6 +40,13 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
         save(http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
         return Some(Btn { answer: msg.into(), edit: None, help: false });
     }
+    if d.starts_with("rp:") {
+        // 📅 /손익 · /통계 기간 · 계좌 · 화면 바꾸기 (src/rp.rs)
+        let (v, c, acc) = crate::rp::parse_btn(d);
+        let now = crate::tgev::now_s().floor() as i64;
+        let e = crate::rp::view(data, http, &v, &c, acc, now).await?;
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+    }
     if d.starts_with("ev:") {
         // 📅 /지표 주요만 · 전체 · 새로고침 (src/tgev.rs)
         let key_only = d == "ev:key";

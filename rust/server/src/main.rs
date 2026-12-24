@@ -72,6 +72,7 @@ mod ad;
 mod ev;
 mod tgev;
 mod tgx;
+mod rp;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -1119,65 +1120,69 @@ async fn equity_drawdown(State(s): State<Shared>, axum::extract::Path(n): axum::
         return err(StatusCode::CONFLICT, "Python 이");
     };
     let aid = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
-    let p = s.data.join("equity.db");
-    let r = tokio::task::spawn_blocking(move || -> Option<Value> {
-        let c = rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        c.busy_timeout(std::time::Duration::from_secs(3)).ok()?;
-        let mut q1 = c.prepare("SELECT ts, balance, equity, equity_min, equity_max FROM equity WHERE account_id=? AND ts>=? AND ts<? ORDER BY ts").ok()?;
-        let rows: Vec<(i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>)> = q1.query_map(rusqlite::params![aid, f, t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
-        if rows.is_empty() {
-            return Some(Value::Null);
-        }
-        let mut q2 = c.prepare("SELECT ts, amount FROM flows WHERE account_id=? AND ts>=? AND ts<? ORDER BY ts").ok()?;
-        let flows: Vec<(i64, Option<f64>)> = q2.query_map(rusqlite::params![aid, rows[0].0, t], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
-        let (mut fi, mut cum) = (0usize, 0.0f64);
-        let mut skip_until = -1i64;
-        let (mut peak, mut peak_raw, mut peak_at): (Option<f64>, Option<f64>, Option<i64>) = (None, None, None);
-        let mut worst: Option<(f64, Option<f64>, Option<f64>, f64, Option<i64>, i64)> = None;
-        let (mut fl_min, mut fl_at, mut fl_pct): (f64, Option<i64>, Option<f64>) = (0.0, None, None);
-        for (ts, bal, eq, lo, hi) in &rows {
-            while fi < flows.len() && flows[fi].0 < ts + 60 {
-                cum += flows[fi].1?;
-                fi += 1;
-                skip_until = ts + 60;
-            }
-            if *ts <= skip_until {
-                continue;
-            }
-            let (bal, eq) = ((*bal)?, (*eq)?);
-            let lo = lo.unwrap_or(eq);
-            let hi = hi.unwrap_or(eq);
-            if lo - bal < fl_min {
-                fl_min = lo - bal;
-                fl_at = Some(*ts);
-                fl_pct = if bal != 0.0 && bal > 0.0 { Some((lo - bal) / bal) } else { None };
-            }
-            let (a_hi, a_lo) = (hi - cum, lo - cum);
-            if peak.is_none() || a_hi > peak.unwrap() {
-                peak = Some(a_hi);
-                peak_raw = Some(hi);
-                peak_at = Some(*ts);
-            }
-            let d = peak.unwrap() - a_lo;
-            if d > 0.0 && worst.map(|w| d > w.0).unwrap_or(true) {
-                let base = peak_raw.filter(|b| *b != 0.0 && *b > 0.0);
-                worst = Some((d, base.map(|b| d / b), peak_raw, lo, peak_at, *ts));
-            }
-        }
-        let mut out = json!({"since": rows[0].0, "minutes": rows.len(), "float_min": fl_min, "float_min_at": fl_at, "float_min_pct": fl_pct});
-        let w = match worst {
-            Some((a, p, pk, tr, pa, ta)) => json!({"amount": a, "pct": p, "peak": pk, "trough": tr, "peak_at": pa, "trough_at": ta}),
-            None => json!({"amount": 0.0, "pct": 0.0, "peak": null, "trough": null, "peak_at": null, "trough_at": null}),
-        };
-        for (k, v) in w.as_object()?.clone() {
-            out[k] = v;
-        }
-        Some(out)
-    }).await;
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || equity_dd(&data, aid, f, t)).await;
     match r {
         Ok(Some(v)) => Json(v).into_response(),
         _ => err(StatusCode::CONFLICT, "Python 이"),
     }
+}
+
+/// services/equity_log.drawdown(aid, from, to) - 기록이 없으면 Some(null) · 읽기 실패는 None
+pub(crate) fn equity_dd(data: &std::path::Path, aid: i64, f: i64, t: i64) -> Option<Value> {
+    let p = data.join("equity.db");
+    let c = rusqlite::Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    c.busy_timeout(std::time::Duration::from_secs(3)).ok()?;
+    let mut q1 = c.prepare("SELECT ts, balance, equity, equity_min, equity_max FROM equity WHERE account_id=? AND ts>=? AND ts<? ORDER BY ts").ok()?;
+    let rows: Vec<(i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>)> = q1.query_map(rusqlite::params![aid, f, t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
+    if rows.is_empty() {
+        return Some(Value::Null);
+    }
+    let mut q2 = c.prepare("SELECT ts, amount FROM flows WHERE account_id=? AND ts>=? AND ts<? ORDER BY ts").ok()?;
+    let flows: Vec<(i64, Option<f64>)> = q2.query_map(rusqlite::params![aid, rows[0].0, t], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
+    let (mut fi, mut cum) = (0usize, 0.0f64);
+    let mut skip_until = -1i64;
+    let (mut peak, mut peak_raw, mut peak_at): (Option<f64>, Option<f64>, Option<i64>) = (None, None, None);
+    let mut worst: Option<(f64, Option<f64>, Option<f64>, f64, Option<i64>, i64)> = None;
+    let (mut fl_min, mut fl_at, mut fl_pct): (f64, Option<i64>, Option<f64>) = (0.0, None, None);
+    for (ts, bal, eq, lo, hi) in &rows {
+        while fi < flows.len() && flows[fi].0 < ts + 60 {
+            cum += flows[fi].1?;
+            fi += 1;
+            skip_until = ts + 60;
+        }
+        if *ts <= skip_until {
+            continue;
+        }
+        let (bal, eq) = ((*bal)?, (*eq)?);
+        let lo = lo.unwrap_or(eq);
+        let hi = hi.unwrap_or(eq);
+        if lo - bal < fl_min {
+            fl_min = lo - bal;
+            fl_at = Some(*ts);
+            fl_pct = if bal != 0.0 && bal > 0.0 { Some((lo - bal) / bal) } else { None };
+        }
+        let (a_hi, a_lo) = (hi - cum, lo - cum);
+        if peak.is_none() || a_hi > peak.unwrap() {
+            peak = Some(a_hi);
+            peak_raw = Some(hi);
+            peak_at = Some(*ts);
+        }
+        let d = peak.unwrap() - a_lo;
+        if d > 0.0 && worst.map(|w| d > w.0).unwrap_or(true) {
+            let base = peak_raw.filter(|b| *b != 0.0 && *b > 0.0);
+            worst = Some((d, base.map(|b| d / b), peak_raw, lo, peak_at, *ts));
+        }
+    }
+    let mut out = json!({"since": rows[0].0, "minutes": rows.len(), "float_min": fl_min, "float_min_at": fl_at, "float_min_pct": fl_pct});
+    let w = match worst {
+        Some((a, p, pk, tr, pa, ta)) => json!({"amount": a, "pct": p, "peak": pk, "trough": tr, "peak_at": pa, "trough_at": ta}),
+        None => json!({"amount": 0.0, "pct": 0.0, "peak": null, "trough": null, "peak_at": null, "trough_at": null}),
+    };
+    for (k, v) in w.as_object()?.clone() {
+        out[k] = v;
+    }
+    Some(out)
 }
 
 fn sql_json(v: rusqlite::types::Value) -> Value {
