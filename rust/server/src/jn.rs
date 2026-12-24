@@ -1509,6 +1509,74 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64)
     }
 }
 
+/// journal._parse_day → 거래일 (날짜 번호) · 못 읽으면 None
+fn parse_day(a: &str, now: f64) -> Option<i64> {
+    let td = ((now.floor() as i64) + 9 * 3600 - 7 * 3600).div_euclid(86400);
+    if a.is_empty() || a == "오늘" || a == "today" {
+        return Some(td);
+    }
+    if a == "어제" || a == "yesterday" {
+        return Some(td - 1);
+    }
+    let a = a.replace('/', "-").replace('.', "-");
+    let p: Vec<&str> = a.split('-').filter(|x| !x.is_empty()).collect();
+    let int = |x: &str| -> Option<i64> { let t = x.trim(); if t.is_empty() || !t.chars().all(|c| c.is_ascii_digit() || c == '+' || c == '-') { None } else { t.parse().ok() } };
+    let valid = |y: i64, m: i64, d: i64| -> Option<i64> {
+        if !(1..=12).contains(&m) || d < 1 || y < 1 || y > 9999 {
+            return None;
+        }
+        let day = crate::lock::days_from_civil(y, m, d);
+        let (yy, mm, dd) = crate::lock::civil_from_days(day);
+        if (yy, mm, dd) == (y, m, d) { Some(day) } else { None }
+    };
+    let (ty, _, _) = crate::lock::civil_from_days(td);
+    match p.len() {
+        2 => {
+            let (m, d) = (int(p[0])?, int(p[1])?);
+            let x = valid(ty, m, d)?;
+            if x <= td { Some(x) } else { valid(ty - 1, m, d) }
+        }
+        3 => {
+            let y = int(p[0])?;
+            valid(if y < 100 { y + 2000 } else { y }, int(p[1])?, int(p[2])?)
+        }
+        _ => None,
+    }
+}
+
+/// 텔레그램 /일지 [오늘 · 어제 · 12-10] - (글, 사진) 들 · 다 그린 뒤 보냄 · 하나라도 못 그리면 None → Python (matplotlib)
+pub async fn cmd_media(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<Vec<(String, Option<Vec<u8>>)>> {
+    let a = arg.trim_matches(crate::tgset::py_space);
+    let first = a.split(crate::tgset::py_space).find(|x| !x.is_empty()).unwrap_or("");
+    if ["나쁜순", "나쁜", "최악", "순위", "worst"].contains(&first) || a.starts_with("자동") {
+        return None;
+    }
+    if a.chars().any(|c| c.is_numeric() && !c.is_ascii_digit()) {
+        return None;
+    }
+    let d = parse_day(a, now)?;
+    let stg = crate::settings::get(data).ok()?;
+    let f = (d * 86400 + 7 * 3600 - 9 * 3600) as f64;
+    let mut tr = trades(data, &stg, f, f + 86400.0)?;
+    let (_, m, dd) = crate::lock::civil_from_days(d);
+    if tr.is_empty() {
+        return Some(vec![(format!("📒 {m:02}/{dd:02} (한국 07:00 기준 하루) 에 청산한 거래가 없어요."), None)]);
+    }
+    tr.sort_by(|x, y| x.0.cmp(&y.0));
+    let mut jobs = vec![];
+    for ((aid, g), ts) in &tr {
+        for s in sessions(ts) {
+            jobs.push((*aid, g.clone(), s));
+        }
+    }
+    let mut out = vec![(format!("📒 {m:02}/{dd:02} 매매일지 · 묶음 {}개 그리는 중…", jobs.len()), None)];
+    for (aid, g, s) in &jobs {
+        let (png, msg, _) = build_session(data, http, &stg, *aid, g, s, now).await.ok()?;
+        out.push((msg.chars().take(1000).collect(), Some(png?)));
+    }
+    Some(out)
+}
+
 /// 시험용: 봉 → osc 값들
 pub fn debug_osc(v: &Value) -> Value {
     let cs: Vec<B> = v.as_array().map(|a| a.iter().map(|x| B { t: x["t"].as_i64().unwrap_or(0), o: x["o"].as_f64(), h: x["h"].as_f64().unwrap_or(0.0), l: x["l"].as_f64().unwrap_or(0.0), c: x["c"].as_f64() }).collect()).unwrap_or_default();

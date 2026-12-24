@@ -136,6 +136,14 @@ fn accounts_view(data: &Path) -> Option<(String, Value)> {
     Some((lines.join("\n"), serde_json::json!({"inline_keyboard": kb})))
 }
 
+/// 사진이 들어가는 명령 (글, 사진) - /일지
+pub async fn handle_media(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Vec<(String, Option<Vec<u8>>)>> {
+    if (text.starts_with("/일지") || text.starts_with("/journal")) && !text.starts_with("/일지방") && !text.starts_with("/journalroom") {
+        return crate::jn::cmd_media(data, http, arg, at.unwrap_or_else(now_s)).await;
+    }
+    None
+}
+
 /// (소문자 명령 글, 인자) → 보낼 메시지들
 pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Msgs> {
     if text.starts_with("/장성격") || text.starts_with("/regime") {

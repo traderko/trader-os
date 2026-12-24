@@ -206,6 +206,32 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         }
                     }
                 }
+                if hit.is_none() && body.get("handled").is_none() {
+                    // 사진이 들어가는 명령 (src/tgx.rs handle_media) - 글은 HTML, 사진은 설명 글자 그대로 (Python 과 같게)
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                        if let Some(msgs) = crate::tgx::handle_media(&data, &http, &text, &arg, None).await {
+                            let mut sent = vec![];
+                            for (t, png) in msgs {
+                                match png {
+                                    None => {
+                                        if let Some(m) = send(&tg, &base, &token, &cid, &t, None).await {
+                                            sent.push(json!([cid, m]));
+                                        }
+                                    }
+                                    Some(p) => {
+                                        if let Ok(part) = reqwest::multipart::Part::bytes(p).file_name("journal.png").mime_str("image/png") {
+                                            let form = reqwest::multipart::Form::new().text("chat_id", cid.clone()).text("caption", t).part("photo", part);
+                                            let _ = tg.post(format!("{base}/bot{token}/sendPhoto")).multipart(form).timeout(Duration::from_secs(60)).send().await;
+                                        }
+                                    }
+                                }
+                            }
+                            body["handled"] = json!(true);
+                            body["sent"] = json!(sent);
+                            HANDLED.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
                 if let Some((cid, text, kb)) = hit {
                     let sent = send(&tg, &base, &token, &cid, &text, kb).await;
                     body["handled"] = json!(true);

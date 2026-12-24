@@ -1936,6 +1936,15 @@ fn app(state: Shared) -> Router {
                 None => Json(Value::Null).into_response(),
             }
         }))
+        .route("/rs/debug/media", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            match tgx::handle_media(&s.data, &s.http, v["text"].as_str().unwrap_or(""), v["arg"].as_str().unwrap_or(""), v["now"].as_f64()).await {
+                Some(m) => Json(json!(m.into_iter().map(|(t, p)| json!([t, p.map(|p| { use sha2::Digest; sha2::Sha256::digest(&p).iter().map(|b| format!("{b:02x}")).collect::<String>() })])).collect::<Vec<_>>())).into_response(),
+                None => Json(Value::Null).into_response(),
+            }
+        }))
         .route("/rs/debug/tgev", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
                 return (axum::http::StatusCode::NOT_FOUND, "").into_response();
