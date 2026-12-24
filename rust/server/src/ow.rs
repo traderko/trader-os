@@ -199,6 +199,11 @@ pub(crate) fn btn_now() -> f64 {
 }
 
 pub(crate) async fn ktrs(http: &reqwest::Client, aid: i64, group: &str, sid: &str, opened: i64, now: f64) -> Vec<(String, f64)> {
+    ktrs_x(http, aid, group, sid, opened, now, false).await.unwrap_or_default()
+}
+
+/// strict = 봉을 못 받으면 Err (Python _ktrs 는 그때 예외)
+pub(crate) async fn ktrs_x(http: &reqwest::Client, aid: i64, group: &str, sid: &str, opened: i64, now: f64, strict: bool) -> Result<Vec<(String, f64)>, ()> {
     let mut out = vec![];
     for tf in TFS {
         let key = (group.to_string(), sid.to_string(), opened, tf.to_string());
@@ -210,7 +215,11 @@ pub(crate) async fn ktrs(http: &reqwest::Client, aid: i64, group: &str, sid: &st
             continue;
         }
         let (s, e) = sess::window(opened, tf, now);
-        let Ok(cs) = sess::candles(http, aid, group, tf, s, e).await else { continue };
+        let cs = match sess::candles(http, aid, group, tf, s, e).await {
+            Ok(v) => v,
+            Err(_) if strict => return Err(()),
+            Err(_) => continue,
+        };
         let Some(k) = sess::ktr_from(&cs, sid, opened, tf) else { continue };
         if k > 0.0 {
             KTR_CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, k);
@@ -219,7 +228,7 @@ pub(crate) async fn ktrs(http: &reqwest::Client, aid: i64, group: &str, sid: &st
     }
     let old = now as i64 - 2 * 86400;
     KTR_CACHE.lock().unwrap().get_or_insert_with(HashMap::new).retain(|k, _| k.2 >= old);
-    out
+    Ok(out)
 }
 
 fn past_opens(sid: &str, opened: i64, n: usize) -> Vec<i64> {

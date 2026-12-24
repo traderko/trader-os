@@ -585,7 +585,8 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 35] = [
+const ROUTES: [&str; 36] = [
+    "GET /live/regime",
     "GET /live/retrace",
     "GET /journal/rank",
     "GET /live/{account_number}/check",
@@ -1310,6 +1311,16 @@ async fn live_retrace(State(s): State<Shared>, axum::extract::Query(q): Q) -> Re
     }
 }
 
+/// 🧭 GET /rs/live/regime - 장 성격 상태판 (src/rg.rs board) · 봉을 못 받으면 409
+async fn live_regime(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match rg::board(&s.data, &s.http, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
 /// FastAPI int 쿼리 (없으면 기본) - 애매하면 None
 fn q_int(q: &std::collections::HashMap<String, String>, k: &str, d: i64) -> Option<i64> {
     match q.get(k) {
@@ -1701,6 +1712,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/live/forecast", get(live_forecast))
         .route("/rs/journal/rank", get(journal_rank))
         .route("/rs/live/retrace", get(live_retrace))
+        .route("/rs/live/regime", get(live_regime))
         .route("/rs/live/{account_number}/check", get(live_check))
         .route("/rs/market/sessions", get(market_sessions))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {

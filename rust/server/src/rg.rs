@@ -129,12 +129,9 @@ struct M {
     from_open: f64,
 }
 
+/// Python 3.12+ sum() (Neumaier 보정 합)
 fn psum(xs: impl IntoIterator<Item = f64>) -> f64 {
-    let mut s = 0.0;
-    for x in xs {
-        s += x;
-    }
-    s
+    crate::live::fsum(xs)
 }
 
 fn bbw(cl: &[f64], i: usize) -> Option<f64> {
@@ -212,14 +209,17 @@ fn classify(m: Option<&M>, p: Sens) -> &'static str {
 }
 
 struct Row {
+    t: i64,
     raw: &'static str,
     state: &'static str,
+    since: Option<i64>,
     m: Option<M>,
 }
 
 fn run_states(cs: &[C], tf: &str, k: f64, bx: Option<(f64, f64)>, so: Option<f64>, p: Sens, start: usize) -> Vec<Row> {
     let mut out = vec![];
     let (mut state, mut cand, mut cnt): (&'static str, Option<&'static str>, i64) = ("mixed", None, 0);
+    let mut since: Option<i64> = None;
     for i in start..cs.len() {
         let m = metrics(cs, i, tf, k, bx, so);
         let raw = classify(m.as_ref(), p);
@@ -235,11 +235,12 @@ fn run_states(cs: &[C], tf: &str, k: f64, bx: Option<(f64, f64)>, so: Option<f64
         if let Some(cd) = cand {
             if cnt >= p.confirm {
                 state = cd;
+                since = Some(cs[i].t);
                 cand = None;
                 cnt = 0;
             }
         }
-        out.push(Row { raw, state, m });
+        out.push(Row { t: cs[i].t, raw, state, since, m });
     }
     out
 }
@@ -269,6 +270,10 @@ fn describe(st: &str, m: Option<&M>) -> (String, String) {
 }
 
 struct TfRes {
+    raw: Option<&'static str>,
+    since: Option<i64>,
+    t: Option<i64>,
+    k: Option<f64>,
     state: Option<&'static str>,
     name: String,
     why: String,
@@ -277,6 +282,7 @@ struct TfRes {
 }
 
 struct GRes {
+    sid: &'static str,
     opened: String,
     session: &'static str,
     tfs: Vec<(String, TfRes)>,
@@ -290,27 +296,33 @@ fn kst_iso(t: i64) -> String {
 }
 
 async fn measure(http: &reqwest::Client, aid: i64, group: &str, p: Sens, now: f64) -> Option<GRes> {
-    let sid = sess::current_session(now)?;
-    let opened = sess::session_open(sid, now)?;
-    let ks = crate::ow::ktrs(http, aid, group, sid, opened, now).await;
-    let mut out = GRes { opened: kst_iso(opened), session: sess::session_name(sid), tfs: vec![] };
+    measure_x(http, aid, group, p, now, false).await.ok()?
+}
+
+/// strict = 봉을 못 받으면 Err (Python 은 예외 → 오류 글)
+async fn measure_x(http: &reqwest::Client, aid: i64, group: &str, p: Sens, now: f64, strict: bool) -> Result<Option<GRes>, ()> {
+    let Some(sid) = sess::current_session(now) else { return Ok(None) };
+    let Some(opened) = sess::session_open(sid, now) else { return Ok(None) };
+    let ks = crate::ow::ktrs_x(http, aid, group, sid, opened, now, strict).await?;
+    let mut out = GRes { sid, opened: kst_iso(opened), session: sess::session_name(sid), tfs: vec![] };
     for tf in TFS {
         let Some(k) = ks.iter().find(|x| x.0 == tf).map(|x| x.1).filter(|x| *x != 0.0) else {
-            out.tfs.push((tf.into(), TfRes { state: None, name: "장 시작 봉 대기".into(), why: "이 장의 KTR 이 아직 안 정해졌어요".into(), m: None, elapsed: None }));
+            out.tfs.push((tf.into(), TfRes { raw: None, since: None, t: None, k: None, state: None, name: "장 시작 봉 대기".into(), why: "이 장의 KTR 이 아직 안 정해졌어요".into(), m: None, elapsed: None }));
             continue;
         };
         let sec = sess::tf_min(tf) * 60;
         let raw = match sess::candles(http, aid, group, tf, (opened - sec * 130) as f64, now).await {
             Ok(v) => v,
+            Err(_) if strict => return Err(()),
             Err(e) => {
-                out.tfs.push((tf.into(), TfRes { state: None, name: "봉 못 받음".into(), why: format!("MT5 봉을 받지 못했습니다: {e}"), m: None, elapsed: None }));
+                out.tfs.push((tf.into(), TfRes { raw: None, since: None, t: None, k: None, state: None, name: "봉 못 받음".into(), why: format!("MT5 봉을 받지 못했습니다: {e}"), m: None, elapsed: None }));
                 continue;
             }
         };
         let cs: Vec<C> = raw.iter().filter(|x| x.c.is_some() && ((x.t + sec) as f64) <= now).map(|x| C { t: x.t, h: x.h, l: x.l, c: x.c.unwrap(), o: x.o }).collect();
         let i0 = (0..cs.len()).rev().find(|&i| cs[i].t <= opened && opened < cs[i].t + sec).or_else(|| cs.iter().position(|x| x.t >= opened));
         let Some(i0) = i0 else {
-            out.tfs.push((tf.into(), TfRes { state: None, name: "봉 대기".into(), why: "장 시작 봉이 아직 없어요".into(), m: None, elapsed: None }));
+            out.tfs.push((tf.into(), TfRes { raw: None, since: None, t: None, k: None, state: None, name: "봉 대기".into(), why: "장 시작 봉이 아직 없어요".into(), m: None, elapsed: None }));
             continue;
         };
         let used: Vec<&C> = if sid == "asia" && i0 > 0 { cs[i0 - 1..=i0].iter().collect() } else { vec![&cs[i0]] };
@@ -320,10 +332,9 @@ async fn measure(http: &reqwest::Client, aid: i64, group: &str, p: Sens, now: f6
         let last = tr.last();
         let st = last.map(|r| r.state).unwrap_or("mixed");
         let (name, why) = describe(st, last.and_then(|r| r.m.as_ref()));
-        let _ = last.map(|r| r.raw);
-        out.tfs.push((tf.into(), TfRes { state: Some(st), name, why, m: last.and_then(|r| r.m), elapsed: Some(cs.len() as i64 - 1 - i0 as i64) }));
+        out.tfs.push((tf.into(), TfRes { raw: last.map(|r| r.raw), since: last.and_then(|r| r.since), t: last.map(|r| r.t), k: Some(k), state: Some(st), name, why, m: last.and_then(|r| r.m), elapsed: Some(cs.len() as i64 - 1 - i0 as i64) }));
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 fn load_json(p: &Path) -> Value {
@@ -559,4 +570,59 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         check_once(&data, &http, &py, n, n).await;
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
+}
+
+fn m_json(m: &M) -> Value {
+    json!({"er": m.er, "net": m.net, "pb": m.pb, "hold_up": m.hold_up, "hold_dn": m.hold_dn, "inside": m.inside, "bbr": m.bbr, "from_open": m.from_open})
+}
+
+/// 웹 GET /live/regime (regime.board) - 봉을 못 받으면 None → Python
+pub async fn board(data: &Path, http: &reqwest::Client, now: f64) -> Option<Value> {
+    let st = crate::settings::get(data).ok()?;
+    let c = cfg(&st)?;
+    let cu = c.custom;
+    let cj = json!({"enabled": c.enabled, "mode": c.mode, "groups": c.groups, "tfs": c.tfs, "sens": c.sens,
+                    "custom": {"er": cu.er, "net": cu.net, "pb": cu.pb, "hold": cu.hold, "confirm": cu.confirm}});
+    let mut res = json!({"cfg": cj, "modes": Map::from_iter(MODES.iter().map(|(k, v)| (k.to_string(), json!(v)))),
+                         "sens_list": {"fast": "빠르게", "bal": "균형", "acc": "정확하게", "custom": "직접 설정"},
+                         "states": {"up": ["↗", "상승 추세"], "down": ["↘", "하락 추세"], "vol": ["⚡", "변동성 확대"], "range": ["↔", "횡보"], "quiet": ["💤", "응축"], "mixed": ["·", "혼조"]},
+                         "tf_kr": {"5m": "5분", "10m": "10분", "1h": "1시간"}, "groups": {}});
+    let groups = if c.groups.is_empty() { vec!["nasdaq".to_string(), "gold".to_string()] } else { c.groups.clone() };
+    let Some(aid) = first_lock_account(data) else {
+        res["error"] = json!("잠금을 켠 계좌가 없어 시세를 못 받아요");
+        return Some(res);
+    };
+    let p = sens_of(&c.sens, c.custom);
+    let stats = match load_json(&data.join("regime_stats.json")) { v @ Value::Object(_) => v, _ => json!({}) };
+    let man = match load_json(&data.join("regime_manual.json")) { Value::Object(m) => m.get("current").cloned().unwrap_or(json!({})), _ => json!({}) };
+    let mut gm = Map::new();
+    for g in &groups {
+        let r = tokio::time::timeout(std::time::Duration::from_secs(25), measure_x(http, aid, g, p, now, true)).await.ok()?.ok()??;
+        let mut tm = Map::new();
+        for (tf, x) in &r.tfs {
+            let mut v = match x.state {
+                None => json!({"state": null, "name": x.name, "why": x.why}),
+                Some(s) => json!({"state": s, "raw": x.raw, "since": x.since, "t": x.t, "name": x.name, "why": x.why, "K": x.k,
+                                  "m": x.m.as_ref().map(m_json), "elapsed": x.elapsed}),
+            };
+            v["stat"] = json!(stat_line(&stats, g, tf, &c.sens, x.state)?);
+            tm.insert(tf.clone(), v);
+        }
+        let lab = match &st.get("symbols") {
+            _ => {
+                let custom = match st.get("symbols") {
+                    Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => Some(a.clone()),
+                    _ => None,
+                };
+                match custom {
+                    Some(a) => match a.iter().find(|x| x["key"].as_str() == Some(g)) { Some(x) => x.get("label").cloned().unwrap_or(json!(g)), None => json!(g) },
+                    None => json!(match g.as_str() { "gold" => "골드", "nasdaq" => "나스닥", "oil" => "오일", "btc" => "비트", o => o }),
+                }
+            }
+        };
+        let mg = man.get(g.as_str()).cloned().unwrap_or(Value::Null);
+        gm.insert(g.clone(), json!({"label": lab, "sid": r.sid, "session": r.session, "opened": r.opened, "tfs": tm, "manual": mg}));
+    }
+    res["groups"] = Value::Object(gm);
+    Some(res)
 }
