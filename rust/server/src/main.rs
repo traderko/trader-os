@@ -1931,6 +1931,11 @@ fn app(state: Shared) -> Router {
                 notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
                 gd::RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
             }
+            if let Some(t) = v["now"].as_f64() {
+                if ow::TEST_NOW.swap(t.to_bits(), std::sync::atomic::Ordering::SeqCst) != t.to_bits() {
+                    ow::reset_ktr_cache();
+                }
+            }
             if let Some(a) = v["script"].as_array() {
                 gd::reset();
                 gd::script(a.iter().filter_map(|x| x.as_f64()).collect());

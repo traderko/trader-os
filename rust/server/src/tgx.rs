@@ -201,6 +201,9 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let (t, kb) = crate::fc::cmd_view(data, http).await?;
         return Some(vec![(t, Some(kb))]);
     }
+    if text.starts_with("/원웨이") || text.starts_with("/oneway") {
+        return crate::ow::cmd_view(data, http, arg, at.unwrap_or_else(now_s)).await;
+    }
     if text.starts_with("/수렴") || text.starts_with("/squeeze") {
         let aid = lock_aid(data)?;
         return Some(crate::sq::cmd(data, http, arg, aid, at.unwrap_or_else(now_s)).await?.into_iter().map(|t| (t, None)).collect());
