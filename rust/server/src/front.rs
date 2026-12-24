@@ -109,6 +109,14 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
     // EA 잠금 확인 (Python access_service.is_local 과 같은 '이 PC' - 머리말에 주소가 없음)
     let lock_num = if parts.method == axum::http::Method::GET && parts.uri.path() == "/lock/status" && local
         && !["x-forwarded-for", "x-real-ip", "forwarded"].iter().any(|h| parts.headers.contains_key(*h)) { account_number(pq) } else { None };
+    // 🔌 EA 연결 기록 (data/rust_ea.on 일 때만 - src/ea.rs) - 누가 답하든 Rust 가 적음
+    if parts.method == axum::http::Method::GET && parts.uri.path() == "/lock/status" && crate::ea::on(&f.data) {
+        if let Some(num) = account_number(pq) {
+            let ua = parts.headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            let (d, h, py, pq2) = (f.data.clone(), f.http.clone(), f.to.clone(), pq.to_string());
+            tokio::spawn(async move { crate::ea::on_lock_status(&d, &h, &py, &num, &pq2, &ua).await });
+        }
+    }
     // 🔒 EA 잠금 확인을 Rust 가 직접 (data/rust_lockst.on 일 때만 - src/lockx.rs)
     if let Some(num) = &lock_num {
         let ua = parts.headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -138,6 +146,26 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
         Ok(b) => b,
         Err(_) => return (StatusCode::PAYLOAD_TOO_LARGE, "요청이 너무 커요").into_response(),
     };
+    // 🛡 바깥 접속 검사 (src/access.rs) - Python 이 볼 모양(127.0.0.1 + 넘긴 머리말)으로 판단
+    let acc = crate::access::decide(&f.data, &headers, parts.uri.path());
+    if crate::access::on(&f.data) {
+        if let Some((false, c, why)) = &acc {
+            return crate::access::block(*c, why);
+        }
+        if let Some(r) = crate::access::auth(&f.data, &parts.method, parts.uri.path(), &headers, &bytes).await {
+            return r;
+        }
+    }
+    // 🛠 관리 화면 :8000/admin/ 화면 · 로그인 (src/access.rs admin - data/rust_admin_page.on)
+    if let Some(r) = crate::access::admin(&f.data, &parts.method, parts.uri.path(), &headers, &bytes).await {
+        return r;
+    }
+    // 🗂 웹 화면 파일 (src/webfiles.rs - data/rust_static.on) - 접속 검사를 Rust 가 통과로 본 것만
+    if matches!(&acc, Some((true, _, _))) && crate::webfiles::on(&f.data) {
+        if let Some(r) = crate::webfiles::serve(&f.data, &parts.method, parts.uri.path(), &parts.headers).await {
+            return r;
+        }
+    }
     // 🧾 체결 보고를 Rust 가 받아 저장 (data/rust_trades.on 일 때만) → EA 에 바로 답 · 기록한 뒤 할 일은 Python 에게 (없으면 모아 뒀다가)
     if parts.method == axum::http::Method::POST && parts.uri.path() == "/trades" && crate::tshadow::enabled(&f.data) {
         if let Some(d) = crate::tshadow::parse(&bytes) {
@@ -203,6 +231,18 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
             continue;
         }
         out = out.header(k, v);
+    }
+    if let Some(a) = &acc {
+        let st = r.status().as_u16();
+        if st == 401 || st == 403 {
+            let b = match r.bytes().await {
+                Ok(b) => b,
+                Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
+            };
+            crate::access::compare(&f.data, parts.uri.path(), a, st, Some(&b));
+            return out.body(Body::from(b)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+        }
+        crate::access::compare(&f.data, parts.uri.path(), a, st, None);
     }
     if let Some(p) = shadow {
         let st = r.status().as_u16();

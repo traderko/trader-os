@@ -274,7 +274,7 @@ pub async fn lock_status(data: &Path, http: &reqwest::Client, py: &str, num: &st
     let src = q_get(pq, "src");
     let ua = ua.to_lowercase();
     let browser = ["mozilla", "dart", "okhttp", "cfnetwork"].iter().any(|x| ua.contains(x));
-    if src.as_deref() != Some("web") && (ea.as_deref().map(|x| !x.is_empty()).unwrap_or(false) || !browser) {
+    if !crate::ea::on(data) && src.as_deref() != Some("web") && (ea.as_deref().map(|x| !x.is_empty()).unwrap_or(false) || !browser) {
         let body = json!({"account_id": aid, "ea": ea, "account_number": num, "notify": lock_enabled, "ip": "127.0.0.1"});
         let (http, py) = (http.clone(), py.to_string());
         tokio::spawn(async move {
@@ -283,4 +283,8 @@ pub async fn lock_status(data: &Path, http: &reqwest::Client, py: &str, num: &st
     }
     DIRECT.fetch_add(1, Ordering::Relaxed);
     Some(out)
+}
+
+pub fn q_get_pub(pq: &str, k: &str) -> Option<String> {
+    q_get(pq, k)
 }

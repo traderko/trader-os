@@ -280,6 +280,12 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         let pc = crate::tpos::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
                         let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
                         did = crate::tpos::calc(&pc, &cid, &arg).await;
+                    } else if (low.starts_with("/서버") || low.starts_with("/server")) && !data.join("rust_server_cmd.off").exists() {
+                        // 🖥 /서버 (src/srvinfo.rs) - 못 읽으면 Python (services/telegram_server.py)
+                        if let Some(t) = crate::srvinfo::text(&data, &http).await {
+                            crate::tg::send(&tg, &base, &token, &cid, &t, None).await;
+                            did = true;
+                        }
                     } else if low.starts_with("/cancel") {
                         did = crate::tgp::cancel(&pt, &cid).await;
                     } else {

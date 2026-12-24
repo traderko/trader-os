@@ -610,6 +610,14 @@ async def status_line() -> str:
         line += "\n" + fl
         if s.get("lock_fallbacks"):
             line += f" · Python 이 다시 켜지는 동안 EA 잠금 확인에 Rust 가 대신 답한 수 {s['lock_fallbacks']}번"
+        if s.get("lock_direct") or s.get("lock_direct_off"):
+            line += (f"\n🔒 EA 잠금 확인을 Rust 가 직접 답함: {s.get('lock_direct', 0)}번"
+                     + (" · ⚠️ Python 과 달라 지금은 Python 이 답함 (서버를 다시 켤 때까지)" if s.get("lock_direct_off") else ""))
+        ac = s.get("access") or {}
+        if ac.get("same") or ac.get("diff"):
+            line += (f"\n🛡 바깥 접속 검사 그림자 (Rust 판단 ↔ Python): 같음 {ac.get('same', 0)} · 다름 {ac.get('diff', 0)}"
+                     + (" - logs\\rust_access_shadow.log" if ac.get("diff") else "")
+                     + (f" · Rust 가 막음 {ac.get('blocked')}번" if ac.get("blocked") else ""))
         ts = s.get("trades_shadow") or {}
         if ts.get("same") or ts.get("diff"):
             line += (f"\n🧾 체결 보고 그림자 (Rust 가 미리 계산한 거래 기록 ↔ Python 이 저장한 것): 같음 {ts.get('same', 0)} · 다름 {ts.get('diff', 0)}"

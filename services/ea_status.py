@@ -41,15 +41,34 @@ def _active(account_id: int) -> dict[tuple, float]:
     return {k: t for k, t in (_src.get(account_id) or {}).items() if now - t <= ACTIVE_SEC}
 
 
+_FLAG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "rust_ea.on")
+
+
+def _rust(account_id: int, started: float = 0.0) -> dict | None:
+    """🦀 data/rust_ea.on 이면 Rust 정문이 기록함 (rust/server/src/ea.rs) - 못 물으면 None (여기 기록으로)"""
+    if not os.path.exists(_FLAG):
+        return None
+    try:
+        import httpx
+        from services import rust_server
+        r = httpx.get(f"{rust_server.BASE}/rs/ea/{int(account_id)}", params={"started": started}, timeout=1)
+        j = r.json()
+        return j if r.status_code == 200 and j.get("on") else None
+    except Exception:
+        return None
+
+
 def mark(account_id: int, version: str | None = None, account_number: str = "", notify: bool = True,
          ip: str = "") -> None:
+    if os.path.exists(_FLAG):
+        return              # 🦀 Rust 정문이 같은 요청을 보고 적음 (예전 EA 알림도 Rust 가)
     now = time.time()
     v = (version or "").strip()[:20]
     _seen[account_id] = now
     _ver[account_id] = v
     _first.setdefault(account_id, now)
     _src.setdefault(account_id, {})[(v, ip or "")] = now
-    info = version_info(account_id)
+    info = _version_info(account_id)
     if info["outdated"]:
         _bad_at[account_id] = now
     elif now - _bad_at.get(account_id, 0) > 600:
@@ -78,6 +97,13 @@ def mark(account_id: int, version: str | None = None, account_number: str = "", 
 
 
 def version_info(account_id: int) -> dict:
+    rs = _rust(account_id)
+    if rs is not None:
+        return rs["version_info"]
+    return _version_info(account_id)
+
+
+def _version_info(account_id: int) -> dict:
     """{"version": 마지막으로 받은 값 ('' = 예전 EA, None = 아직 요청 없음), "latest", "outdated",
         "dup": 새 EA 와 예전 EA 가 같이 돌고 있음, "sources": [{version, ip}] 최근 30초 안에 물어본 EA 들}"""
     latest = latest_version()
@@ -94,10 +120,13 @@ def version_info(account_id: int) -> dict:
 
 
 def state(account_id: int, server_started_at: float) -> dict:
+    rs = _rust(account_id, server_started_at)
+    if rs is not None:
+        return rs["state"]
     now = time.time()
     last = _seen.get(account_id)
     if last is not None and now - last <= FRESH_SEC:
-        return {"state": "ok", "ago_sec": int(now - last), **version_info(account_id)}
+        return {"state": "ok", "ago_sec": int(now - last), **_version_info(account_id)}
     if now - server_started_at < GRACE_SEC:
         return {"state": "waiting", "ago_sec": None if last is None else int(now - last)}
     return {"state": "none", "ago_sec": None if last is None else int(now - last)}

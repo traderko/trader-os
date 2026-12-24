@@ -95,6 +95,10 @@ mod mt5run;
 mod saves;
 mod admin;
 mod lockx;
+mod access;
+mod srvinfo;
+mod ea;
+mod webfiles;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -130,6 +134,9 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "jobs": jobs(),
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         "lock_fallbacks": front::FALLBACKS.load(std::sync::atomic::Ordering::SeqCst),
+        "lock_direct": lockx::DIRECT.load(std::sync::atomic::Ordering::SeqCst),
+        "access": {"same": access::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": access::DIFF.load(std::sync::atomic::Ordering::SeqCst), "blocked": access::BLOCKED.load(std::sync::atomic::Ordering::SeqCst)},
+        "lock_direct_off": lockx::OFF.load(std::sync::atomic::Ordering::SeqCst),
         "notify_sent": notify::SENT.load(std::sync::atomic::Ordering::SeqCst),
         "chart_font": chart::font_ok(),
         "trades_shadow": {"same": tshadow::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": tshadow::DIFF.load(std::sync::atomic::Ordering::SeqCst), "skip": tshadow::SKIP.load(std::sync::atomic::Ordering::SeqCst), "recorded": tshadow::RECORDED.load(std::sync::atomic::Ordering::SeqCst)},
@@ -612,9 +619,9 @@ const ONCE: [&str; 8] = ["POST /lock/confirm", "POST /lock/manual-lock",
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 96] = [
+const ROUTES: [&str; 99] = [
     "GET /admin/api/events",
-    "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
+    "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /symbols", "GET /debug-check", "GET /events/week", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
     "PUT /admin/api/settings", "PUT /admin/api/no-avg", "PUT /admin/api/guidelines", "POST /admin/api/guidelines/to-phrases", "POST /admin/api/guidelines/test", "PUT /admin/api/alerts", "POST /admin/api/alerts/test", "GET /admin/api/access", "PUT /admin/api/access", "GET /admin/api/admin-remote", "PUT /admin/api/admin-remote",
     "GET /admin/api/settings", "GET /admin/api/settings/defaults", "GET /admin/api/guidelines", "GET /admin/api/phrases/defaults", "GET /admin/api/no-avg", "GET /admin/api/alerts",
     "GET /admin/api/logs", "GET /admin/api/logs/{name}", "GET /admin/api/brokers", "GET /admin/api/phrases",
@@ -2197,6 +2204,10 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
+        .route("/rs/ea/{id}", get(|State(s): State<Shared>, Path(id): Path<i64>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            let started = q.get("started").and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+            Json(json!({"on": ea::on(&s.data), "state": ea::state(&s.data, id, started), "version_info": ea::version_info(&s.data, id)}))
+        }))
         .route("/rs/lock/off", axum::routing::post(|| async { lockx::turn_off("Python 이 Rust 판단과 다르다고 함"); "ok" }))
         .route("/rs/settings/update", axum::routing::post(settings_update))
         .route("/rs/chart/{kind}", axum::routing::post(chart_route))
@@ -2389,6 +2400,9 @@ fn app(state: Shared) -> Router {
         }))
         .route("/rs/admin/api/logs", get(admin::logs))
         .route("/rs/admin/api/events", get(admin::events))
+        .route("/rs/events/week", get(admin::events))
+        .route("/rs/symbols", get(admin::symbols))
+        .route("/rs/debug-check", get(|| async { Json(json!({"debug_mode": true})) }))
         .route("/rs/admin/api/settings", get(admin::settings).put(admin::settings_put))
         .route("/rs/admin/api/guidelines/to-phrases", axum::routing::post(admin::guidelines_to_phrases))
         .route("/rs/admin/api/guidelines/test", axum::routing::post(admin::guidelines_test))
@@ -2455,6 +2469,16 @@ fn app(state: Shared) -> Router {
                 _ => json!(null),
             };
             Json(json!({"r": r})).into_response()
+        }))
+        .route("/rs/debug/access", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let mut h = axum::http::HeaderMap::new();
+            for x in v["headers"].as_array().cloned().unwrap_or_default() {
+                if let (Some(k), Some(val)) = (x[0].as_str(), x[1].as_str()) {
+                    if let (Ok(k), Ok(val)) = (axum::http::HeaderName::from_bytes(k.as_bytes()), axum::http::HeaderValue::from_str(val)) { h.append(k, val); }
+                }
+            }
+            Json(json!({"r": access::decide(&s.data, &h, v["path"].as_str().unwrap_or("/"))})).into_response()
         }))
         .route("/rs/debug/wallet", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
@@ -2957,6 +2981,7 @@ async fn main() {
     if let (Some(bind), Some(to)) = (arg("--front"), arg("--front-to")) {
         tokio::spawn(front::serve(bind, to, data.clone()));
     }
+    srvinfo::mark_start();
     let state = Arc::new(AppState { data, started: Instant::now(), http });
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(addr).await {
