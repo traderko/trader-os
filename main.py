@@ -571,6 +571,7 @@ _watch_tasks: set = set()
 class _RustFirst:
     """🦀 Rust 먼저 · Python 보조 - Rust 서버가 '내가 받는다'고 한 주소(/rs/health 의 routes)는 Rust 에게 먼저 넘김
     Rust 가 성공(2xx)하면 그 답을 그대로, 실패(꺼짐 · 시간 초과 · 오류 · 4xx 포함 모든 그 밖)하면 Python 이 원래대로 답함
+    주문 주소(/rs/health 의 once)는 다름: Rust 의 답(오류 포함)을 그대로 - Python 은 Rust 가 409 이거나 연결이 안 될 때만
     로그인 검사(_AccessGuard)는 이 바깥에서 먼저 끝남 · 주소는 그대로라 웹 · 앱은 바뀔 것 없음 (답 머리에 x-served-by: rust)"""
 
     def __init__(self, app):
@@ -616,17 +617,34 @@ class _RustFirst:
                 body += m.get("body", b"")
                 more = m.get("more_body", False)
         r = None
+        # 🧱 주문 주소(once): Rust 가 받으면 끝까지 Rust 답 - 실패해도 Python 이 다시 하지 않음 (주문이 두 번 들어가지 않게)
+        #   Python 이 하는 경우는 Rust 가 409(아무것도 안 했음)일 때와 Rust 에 닿지도 못했을 때(연결 안 됨)뿐
         try:
+            once = await rust_server.once_for(scope["method"], path)
+        except Exception:
+            once = False
+        try:
+            import httpx as _hx
             from services.worker_client import shared_client
             qs = scope.get("query_string", b"").decode("latin-1")
             r = await shared_client().request(scope["method"], f"{rust_server.BASE}/rs{path}" + (f"?{qs}" if qs else ""),
                                               content=body if scope["method"] in ("PUT", "POST") else None,
                                               headers={"Content-Type": "application/json"} if scope["method"] in ("PUT", "POST") else None,
-                                              timeout=8)
-            if not (200 <= r.status_code < 300):
+                                              timeout=60 if once else 8)
+            if once:
+                if r.status_code == 409:
+                    r = None
+            elif not (200 <= r.status_code < 300):
                 r = None
-        except Exception:
+        except Exception as e:
             r = None
+            if once and not isinstance(e, _hx.ConnectError):
+                import json as _json
+                msg = _json.dumps({"detail": "주문 서버(Rust) 답이 없어요. 주문이 들어갔는지 MT5 에서 먼저 확인하세요."}, ensure_ascii=False).encode()
+                await send({"type": "http.response.start", "status": 504,
+                            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(msg)).encode()), (b"x-served-by", b"rust")]})
+                await send({"type": "http.response.body", "body": msg})
+                return
         if r is not None:
             rust_server.FIRST["rust"] += 1
             await send({"type": "http.response.start", "status": r.status_code,

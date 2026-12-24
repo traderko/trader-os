@@ -595,7 +595,9 @@ fn jobs() -> Vec<&'static str> {
 /// 🧱 주문 주소 (주문을 넣는 것) - Rust 가 받으면 끝까지 Rust · 실패해도 Python 이 다시 하지 않음
 const ONCE: [&str; 0] = [];
 
-const ROUTES: [&str; 53] = [
+const ROUTES: [&str; 55] = [
+    "GET /accounts/{account_number}/grid/detail",
+    "POST /accounts/{account_number}/grid/plan",
     "POST /analysis/{account_number}/excursions",
     "GET /analysis/{account_number}",
     "GET /journal/chart/{key}",

@@ -141,7 +141,7 @@ def front_line() -> str | None:
     return f"🚪 정문(:{PUBLIC_PORT})은 Rust · Python 은 127.0.0.1:{PY_PORT}"
 
 
-_jobs: dict = {"at": 0.0, "jobs": [], "routes": [], "shadow": [], "watch": []}
+_jobs: dict = {"at": 0.0, "jobs": [], "routes": [], "shadow": [], "watch": [], "once": []}
 
 
 async def _refresh() -> None:
@@ -158,8 +158,9 @@ async def _refresh() -> None:
         _jobs["routes"] = pat(j.get("routes"))
         _jobs["shadow"] = pat(j.get("shadow"))
         _jobs["watch"] = pat(j.get("watch"))
+        _jobs["once"] = pat(j.get("once"))
     except Exception:
-        _jobs["jobs"], _jobs["routes"], _jobs["shadow"], _jobs["watch"] = [], [], [], []
+        _jobs["jobs"], _jobs["routes"], _jobs["shadow"], _jobs["watch"], _jobs["once"] = [], [], [], [], []
 
 
 def _match(pat: list[str], segs: list[str]) -> bool:
@@ -174,6 +175,15 @@ async def route_for(method: str, path: str) -> bool:
     await _refresh()
     segs = path.strip("/").split("/")
     return any(m == method and _match(p, segs) and f"{m} /" + "/".join(p) not in LATCHED for m, p in _jobs["routes"])
+
+
+async def once_for(method: str, path: str) -> bool:
+    """🧱 주문 주소인가 (Rust /rs/health 의 once) - Rust 답을 끝까지 그대로 (실패해도 Python 이 다시 주문하지 않게)"""
+    if not available():
+        return False
+    await _refresh()
+    segs = path.strip("/").split("/")
+    return any(m == method and _match(p, segs) for m, p in _jobs.get("once") or [])
 
 
 async def watch_for(method: str, path: str) -> str | None:
