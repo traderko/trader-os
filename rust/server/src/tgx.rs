@@ -201,6 +201,16 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let (t, kb) = crate::fc::cmd_view(data, http).await?;
         return Some(vec![(t, Some(kb))]);
     }
+    if text.starts_with("/베스트") || text.starts_with("/best") {
+        return Some(vec![(crate::jn::best_cmd(data, http, arg, at.unwrap_or_else(now_s)).await?, None)]);
+    }
+    if (text.starts_with("/일지") || text.starts_with("/journal")) && !text.starts_with("/일지방") && !text.starts_with("/journalroom") {
+        let w = split(arg);
+        if w.first().map(|x| crate::jn::WORST_WORDS.contains(&x.as_str())).unwrap_or(false) {
+            return crate::jn::worst_cmd(data, http, &w[1..].join(" "), at.unwrap_or_else(now_s)).await;
+        }
+        return None;
+    }
     if text.starts_with("/우위표") || text.starts_with("/edge") {
         return edge(data, http, arg, at).await;
     }

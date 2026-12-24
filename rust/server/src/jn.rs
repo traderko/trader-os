@@ -100,6 +100,7 @@ fn kst_wd(t: f64) -> i64 {
 // ══ 거래 ══
 #[derive(Clone, Debug)]
 pub struct Tr {
+    pub id: i64,
     pub ticket: i64,
     pub open: f64,
     pub close: f64,
@@ -131,22 +132,28 @@ fn sql_dt(t: f64) -> String {
 
 /// journal._trades - (계좌, 종목 묶음) → 거래들 (청산이 이 기간 안 · 보관한 계좌 빼고)
 fn trades(data: &Path, st: &Value, f: f64, t: f64) -> Option<Vec<((i64, String), Vec<Tr>)>> {
+    trades_for(data, st, f, t, None)
+}
+
+/// journal._trades(f, t, aid)
+pub(crate) fn trades_for(data: &Path, st: &Value, f: f64, t: f64, aid: Option<i64>) -> Option<Vec<((i64, String), Vec<Tr>)>> {
     let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    let mut q = c.prepare("SELECT trades.ticket, trades.symbol, trades.position, trades.volume, trades.price_open, trades.price_close, trades.profit, \
-                           trades.open_time, trades.close_time, trades.commission, trades.balance_before, trades.account_id \
+    let mut q = c.prepare(&("SELECT trades.ticket, trades.symbol, trades.position, trades.volume, trades.price_open, trades.price_close, trades.profit, \
+                           trades.open_time, trades.close_time, trades.commission, trades.balance_before, trades.account_id, trades.id \
                            FROM trades JOIN accounts ON accounts.id = trades.account_id \
-                           WHERE accounts.archived = 0 AND trades.close_time >= ? AND trades.close_time < ?").ok()?;
+                           WHERE accounts.archived = 0 AND trades.close_time >= ? AND trades.close_time < ?".to_string()
+                           + &aid.map(|a| format!(" AND trades.account_id = {a}")).unwrap_or_default())).ok()?;
     let mut out: Vec<((i64, String), Vec<Tr>)> = vec![];
     let rows = q.query_map(rusqlite::params![sql_dt(f), sql_dt(t)], |r| {
         Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<f64>>(3)?,
             r.get::<_, Option<f64>>(4)?, r.get::<_, Option<f64>>(5)?, r.get::<_, Option<f64>>(6)?, r.get::<_, Option<String>>(7)?,
-            r.get::<_, Option<String>>(8)?, r.get::<_, Option<f64>>(9)?, r.get::<_, Option<f64>>(10)?, r.get::<_, Option<i64>>(11)?))
+            r.get::<_, Option<String>>(8)?, r.get::<_, Option<f64>>(9)?, r.get::<_, Option<f64>>(10)?, r.get::<_, Option<i64>>(11)?, r.get::<_, i64>(12)?))
     }).ok()?;
     for x in rows {
-        let (ticket, sym, pos, vol, po, pc, profit, ot, ct, com, bal, aid) = x.ok()?;
+        let (ticket, sym, pos, vol, po, pc, profit, ot, ct, com, bal, aid, id) = x.ok()?;
         let Some(g) = crate::syms::group_of(st, sym.as_deref().unwrap_or("")) else { continue };
         let (Some(ot), Some(ct)) = (ot, ct) else { continue };
-        let tr = Tr { ticket: ticket.unwrap_or(0), open: db_ts(&ot)?, close: db_ts(&ct)?, side: pos.unwrap_or_default().to_uppercase(), vol: vol.unwrap_or(0.0),
+        let tr = Tr { id, ticket: ticket.unwrap_or(0), open: db_ts(&ot)?, close: db_ts(&ct)?, side: pos.unwrap_or_default().to_uppercase(), vol: vol.unwrap_or(0.0),
                       po: po.unwrap_or(0.0), pc: pc.unwrap_or(0.0), pnl: profit.unwrap_or(0.0) + com.unwrap_or(0.0), bal: bal.unwrap_or(0.0) };
         let key = (aid.unwrap_or(0), g);
         match out.iter_mut().find(|e| e.0 == key) {
@@ -261,13 +268,13 @@ fn zone_spot(is_buy: bool, price: f64, z: Option<&ZR>) -> &'static str {
     if f <= 1.0 / 3.0 { "끝자락" } else if f <= 2.0 / 3.0 { "중간" } else { "불리" }
 }
 
-fn sess_bal(sess: &[Tr]) -> f64 {
+pub(crate) fn sess_bal(sess: &[Tr]) -> f64 {
     let mut ts = sess.to_vec();
     ts.sort_by(|a, b| a.close.partial_cmp(&b.close).unwrap());
     ts.iter().find(|t| t.bal != 0.0).map(|t| t.bal).unwrap_or(0.0)
 }
 
-fn r_of(pnl: f64, bal: f64) -> Option<f64> {
+pub(crate) fn r_of(pnl: f64, bal: f64) -> Option<f64> {
     if bal != 0.0 && bal >= R_MIN_BAL { Some(pnl / (bal * 0.01)) } else { None }
 }
 
@@ -288,6 +295,10 @@ struct Review {
     good: Option<String>,
     bal: f64,
     pnl: f64,
+    unit: f64,
+    dd: f64,
+    flips: usize,
+    revenge: usize,
 }
 
 fn review(group: &str, sess: &[Tr], rs: &mut [Row], m1: &[B], cs: f64, z: Option<&ZR>, money: bool) -> Review {
@@ -397,7 +408,7 @@ fn review(group: &str, sess: &[Tr], rs: &mut [Row], m1: &[B], cs: f64, z: Option
         format!("#{} {} {}lot → {p} ({:+.1}pt){}", bi + 1, b.side, crate::pyfmt::g(b.vol), (b.pc - b.po) * dir(&b.side),
                 if fav != 0.0 && (b.pc - b.po).abs() >= 0.5 * fav { " · 비중을 지킨 채 길게 들고 감" } else { "" })
     });
-    Review { lines, bad, good, bal, pnl }
+    Review { lines, bad, good, bal, pnl, unit, dd: dd_pct, flips, revenge }
 }
 
 // ══ 시가박스 · 가격선 ══
@@ -1609,4 +1620,339 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
+}
+
+// ══ /베스트 (journal.ranked · rank_text) · /일지 나쁜순 (journal.worst_cmd) ══
+const RANK_MAX_DAYS: i64 = 366;
+const WORST_TOP: usize = 10;
+pub(crate) const WORST_WORDS: [&str; 5] = ["나쁜순", "나쁜", "최악", "순위", "worst"];
+
+fn trading_day(now: f64) -> i64 {
+    ((now.floor() as i64) + 9 * 3600 - 7 * 3600).div_euclid(86400)
+}
+
+fn day_range(d: i64) -> (f64, f64) {
+    let a = (d * 86400 - 2 * 3600) as f64;
+    (a, a + 86400.0)
+}
+
+fn iso_day(d: i64) -> String {
+    let (y, m, dd) = crate::lock::civil_from_days(d);
+    format!("{y:04}-{m:02}-{dd:02}")
+}
+
+fn sess_key(d: i64, aid: i64, g: &str, sess: &[Tr]) -> String {
+    let mut tk: Vec<i64> = sess.iter().map(|t| t.ticket).collect();
+    tk.sort();
+    format!("{}_{aid}_{g}_{}_{}_{}", iso_day(d).replace('-', ""), tk[0], tk[tk.len() - 1], tk.len())
+}
+
+struct RItem {
+    label: String,
+    account_id: i64,
+    group: String,
+    t0: f64,
+    t1: f64,
+    n: usize,
+    win: usize,
+    loss: usize,
+    side: &'static str,
+    val: f64,
+    ids: Vec<i64>,
+    tags: Vec<String>,
+    causes: Vec<String>,
+}
+
+fn sv_truthy(v: &rusqlite::types::Value) -> bool {
+    use rusqlite::types::Value as V;
+    match v { V::Null => false, V::Integer(i) => *i != 0, V::Real(f) => *f != 0.0, V::Text(t) => !t.is_empty(), V::Blob(b) => !b.is_empty() }
+}
+
+/// journal._rank_tags - 진입 근거 (내가 고른 것 + ❔ 추정) 최대 4개
+fn rank_tags(data: &Path, items: &mut [&mut RItem]) -> Option<()> {
+    let ids: Vec<i64> = items.iter().flat_map(|x| x.ids.clone()).collect();
+    if ids.is_empty() {
+        return Some(());
+    }
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let qs = vec!["?"; ids.len()].join(", ");
+    let sql = format!("SELECT trade_tag_map.trade_id, trade_tags.name, trade_tag_map.auto \nFROM trade_tag_map JOIN trade_tags ON trade_tags.id = trade_tag_map.tag_id \nWHERE trade_tag_map.trade_id IN ({qs}) AND trade_tags.type = ?");
+    let mut ps: Vec<rusqlite::types::Value> = ids.iter().map(|i| rusqlite::types::Value::Integer(*i)).collect();
+    ps.push(rusqlite::types::Value::Text("entry".into()));
+    let mut q = c.prepare(&sql).ok()?;
+    let rows = q.query_map(rusqlite::params_from_iter(ps.iter()), |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, rusqlite::types::Value>(2)?))).ok()?;
+    let mut by: Vec<(i64, Vec<String>)> = vec![];
+    for x in rows {
+        let (tid, name, auto) = x.ok()?;
+        let tid = tid?;
+        let nm = name? + if sv_truthy(&auto) { "❔" } else { "" };
+        match by.iter_mut().find(|e| e.0 == tid) {
+            Some(e) => e.1.push(nm),
+            None => by.push((tid, vec![nm])),
+        }
+    }
+    for x in items.iter_mut() {
+        let mut seen: Vec<String> = vec![];
+        for i in &x.ids {
+            if let Some(e) = by.iter().find(|e| e.0 == *i) {
+                for nm in &e.1 {
+                    if !seen.contains(nm) && !seen.iter().any(|s| s == nm.trim_end_matches('❔')) {
+                        seen.push(nm.clone());
+                    }
+                }
+            }
+        }
+        seen.truncate(4);
+        x.tags = seen;
+    }
+    Some(())
+}
+
+/// journal.ranked + rank_text (aid = 전부 · causes = 켬)
+async fn rank(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: usize, money: bool, k: usize, now: f64) -> Option<String> {
+    let st = crate::settings::get(data).ok()?;
+    let d_from = if d_to - d_from > RANK_MAX_DAYS { d_to - RANK_MAX_DAYS } else { d_from };
+    let mut items: Vec<RItem> = vec![];
+    let mut skipped = 0;
+    for d in d_from..=d_to {
+        let (f, t) = day_range(d);
+        for ((a, g), ts) in trades_for(data, &st, f, t, None)? {
+            for s_ in sessions(&ts) {
+                let pnl = fsum(s_.iter().map(|x| x.pnl));
+                let r = r_of(pnl, sess_bal(&s_));
+                if r.is_none() && !money {
+                    skipped += 1;
+                    continue;
+                }
+                let vb = fsum(s_.iter().filter(|x| x.side.starts_with('B')).map(|x| x.vol));
+                let vs = fsum(s_.iter().filter(|x| x.side.starts_with('S')).map(|x| x.vol));
+                let val = if money { crate::settings::py_round(pnl, 2) } else { crate::settings::py_round(r?, 2) };
+                items.push(RItem { label: label_of(&g), account_id: a, group: g.clone(), t0: s_.iter().map(|x| x.open).fold(f64::INFINITY, f64::min),
+                                   t1: s_.iter().map(|x| x.close).fold(f64::NEG_INFINITY, f64::max), n: s_.len(),
+                                   win: s_.iter().filter(|x| x.pnl > 0.0).count(), loss: s_.iter().filter(|x| x.pnl < 0.0).count(),
+                                   side: if vb > vs { "매수" } else if vs > vb { "매도" } else { "양쪽" }, val,
+                                   ids: s_.iter().filter(|x| x.id != 0).map(|x| x.id).collect(), tags: vec![], causes: vec![] });
+            }
+        }
+    }
+    items.sort_by(|a, b| b.val.partial_cmp(&a.val).unwrap());
+    let count = items.len();
+    let pos_sum = crate::settings::py_round(fsum(items.iter().filter(|x| x.val > 0.0).map(|x| x.val)), 2);
+    let neg_sum = crate::settings::py_round(fsum(items.iter().filter(|x| x.val < 0.0).map(|x| x.val)), 2);
+    let nb = items.iter().filter(|x| x.val > 0.0).count().min(n);
+    let nw = items.iter().filter(|x| x.val < 0.0).count().min(n);
+    let mut best: Vec<RItem> = vec![];
+    let mut worst: Vec<RItem> = vec![];
+    let total = items.len();
+    for (i, x) in items.into_iter().enumerate() {
+        if x.val > 0.0 && best.len() < nb {
+            best.push(x);
+        } else if x.val < 0.0 && i + nw >= total {
+            worst.push(x);
+        }
+    }
+    worst.reverse();
+    {
+        let mut all: Vec<&mut RItem> = best.iter_mut().chain(worst.iter_mut()).collect();
+        rank_tags(data, &mut all)?;
+    }
+    let mut cache = crate::lc::Cache::new();
+    for x in worst.iter_mut() {
+        x.causes = crate::lc::for_session(data, http, &mut cache, x.account_id, &x.group, x.side, x.t0, x.t1, now).await.ok()?;
+    }
+    let u = |v: f64| if money { format!("{}$", crate::live::fc(v, 2, true)) } else { format!("{v:+.2}R") };
+    let line = |i: usize, x: &RItem| {
+        let hold = ((x.t1 - x.t0) / 60.0).floor() as i64;
+        let tags = if x.tags.is_empty() { " · 근거 없음".to_string() } else { format!(" · {}", x.tags.iter().map(|t| crate::et::esc(t)).collect::<Vec<_>>().join(", ")) };
+        let cz: String = x.causes.iter().take(3).map(|c| format!("\n   🔍 {}", crate::et::esc(c))).collect();
+        format!("{i}. <b>{}</b> {} {} {} {}건 {}승 {}패 · {}시간 {}분{tags}{cz}", u(x.val), kst(x.t0, "%m/%d %H:%M"), crate::et::esc(&x.label), x.side,
+                x.n, x.win, x.loss, hold.div_euclid(60), hold.rem_euclid(60))
+    };
+    let mut l = vec![format!("🏆 <b>잘한 거래 · 잘못한 거래</b> · {} ~ {} · 묶음 {count}개", &iso_day(d_from)[5..], &iso_day(d_to)[5..]), String::new(), "<b>👍 가장 잘한</b>".into()];
+    let bl: Vec<String> = best.iter().take(k).enumerate().map(|(i, x)| line(i + 1, x)).collect();
+    if bl.is_empty() { l.push("없음".into()) } else { l.extend(bl) }
+    l.push(String::new());
+    l.push("<b>👎 가장 잘못한</b>".into());
+    let wl: Vec<String> = worst.iter().take(k).enumerate().map(|(i, x)| line(i + 1, x)).collect();
+    if wl.is_empty() { l.push("없음".into()) } else { l.extend(wl) }
+    if pos_sum != 0.0 && neg_sum != 0.0 {
+        let bs = fsum(best.iter().take(k).map(|x| x.val));
+        let ws = fsum(worst.iter().take(k).map(|x| x.val));
+        l.push(String::new());
+        l.push(format!("<i>위 {}개가 이익의 {:.0}% · 아래 {}개가 손실의 {:.0}%</i>", k.min(best.len()), bs / pos_sum * 100.0, k.min(worst.len()), ws / neg_sum * 100.0));
+    }
+    if skipped > 0 {
+        l.push(format!("<i>잔고가 작아(${} 미만) R 이 없는 묶음 {skipped}개는 뺌</i>", crate::pyfmt::g(R_MIN_BAL)));
+    }
+    l.push("<i>/베스트 [일수] [개수] [금액] - 예: /베스트 90 10 · 끝에 금액을 붙이면 수익금 순 · 웹 일지 탭 🏆 에서 차트로 · 🔍 = 손절 원인 (/손절원인)</i>".into());
+    Some(crate::rp::cut(&l.join("\n")))
+}
+
+/// 숫자 글자 → 정수 (아주 크면 넉넉히 큰 값 - 어차피 범위로 자름)
+fn big_int(s: &str) -> i64 {
+    let t = s.trim_start_matches('0');
+    if t.len() > 15 { i64::MAX / 4 } else if t.is_empty() { 0 } else { t.parse().unwrap_or(i64::MAX / 4) }
+}
+
+fn all_digits(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
+}
+
+/// 텔레그램 /베스트 [일수] [개수] [금액]
+pub async fn best_cmd(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<String> {
+    if arg.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
+        return None;                                   // 아라비아 숫자 아닌 숫자 글자 - Python 이 그대로 처리 (오류 글)
+    }
+    let (mut n, mut k, mut plain, mut m) = (30i64, 5i64, vec![], false);
+    for x in arg.split(crate::tgset::py_space).filter(|x| !x.is_empty()) {
+        if ["금액", "돈", "$", "money"].contains(&x) {
+            m = true;
+        } else if let Some(h) = x.strip_suffix('개').filter(|h| all_digits(h)) {
+            k = big_int(h);
+        } else if let Some(h) = x.strip_suffix('일').filter(|h| all_digits(h)) {
+            n = big_int(h);
+        } else if all_digits(x) {
+            plain.push(big_int(x));
+        }
+    }
+    if let Some(p) = plain.first() {
+        n = *p;
+    }
+    if plain.len() > 1 {
+        k = plain[1];
+    }
+    let n = n.clamp(1, RANK_MAX_DAYS);
+    let k = k.clamp(1, 20) as usize;
+    let to = trading_day(now);
+    rank(data, http, to - (n - 1), to, k, m, k, now).await
+}
+
+fn info_num(v: Option<&Value>) -> Option<f64> {
+    match v {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Some(0.0),
+        Some(Value::Bool(true)) => Some(1.0),
+        Some(Value::Number(x)) => x.as_f64(),
+        _ => None,
+    }
+}
+
+/// journal.badness → (점수, 이유들)
+fn badness(group: &str, unit: f64, vols: &[f64], dd: f64, flips: i64, revenge: i64, pnl: f64, bal: f64) -> (f64, Vec<String>) {
+    let ml = if group == "nasdaq" { 0.1 } else { 0.01 };
+    let ueff = if unit != 0.0 { if ml > unit { ml } else { unit } } else { 0.0 };
+    let maxe = if ueff != 0.0 { vols.iter().map(|v| v / ueff).fold(None, |a: Option<f64>, x| Some(match a { Some(a) if a >= x => a, _ => x })).unwrap_or(0.0) } else { 0.0 };
+    let loss = if pnl < 0.0 && bal > 0.0 { -pnl / bal * 100.0 } else { 0.0 };
+    let a20 = if dd > 10.0 { 20.0 } else { 0.0 };
+    let ax = if maxe > WARN_X { ((maxe - WARN_X) * 4.0).min(30.0) } else { 0.0 };
+    let sc = dd + a20 + ax + 4.0 * flips as f64 + 4.0 * revenge as f64 + loss;
+    let mut why = vec![];
+    if dd > 10.0 {
+        why.push(format!("묶음 손실 최대 {dd:.0}% (한도 10%)"));
+    } else if dd >= 3.0 {
+        why.push(format!("묶음 손실 최대 {dd:.0}%"));
+    }
+    if maxe > WARN_X {
+        why.push(format!("비중 기준의 {maxe:.1}배"));
+    }
+    if flips != 0 {
+        why.push(format!("30분 안 반대 진입 {flips}번"));
+    }
+    if revenge != 0 {
+        why.push(format!("손절 5분 안 재진입 {revenge}번"));
+    }
+    (sc, why)
+}
+
+/// /일지 나쁜순 [7일 · 30일 · 오늘 · 어제 · 12-10] → (보낼 글, 버튼) 들 · 못 하면 None → Python
+pub async fn worst_cmd(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<Vec<(String, Option<Value>)>> {
+    let a = arg.trim_matches(crate::tgset::py_space);
+    if a.chars().any(|c| !c.is_ascii() && (c.is_numeric() || c.is_whitespace())) {
+        return None;
+    }
+    let st = crate::settings::get(data).ok()?;
+    let money = st.get("journal").map(|j| crate::pyfmt::truthy(j.get("show_money"))).unwrap_or(false);
+    let td = trading_day(now);
+    let re = regex::Regex::new(r"^([0-9]+)[ \t\n\r\x0b\x0c]*일$").ok()?;
+    let (d_from, d_to, span) = if a.is_empty() || re.is_match(a) {
+        let n = re.captures(a).map(|c| big_int(&c[1])).unwrap_or(7).clamp(1, 60);
+        (td - (n - 1), td, format!("최근 {n}일"))
+    } else {
+        match parse_day(a, now) {
+            Some(d) => {
+                let (_, m, dd) = crate::lock::civil_from_days(d);
+                (d, d, format!("{m:02}/{dd:02}"))
+            }
+            None => return Some(vec![("예: <code>/일지 나쁜순</code> (최근 7일) · <code>/일지 나쁜순 30일</code> · <code>/일지 나쁜순 오늘</code> · <code>/일지 나쁜순 12-10</code>".into(), None)]),
+        }
+    };
+    let mut out: Vec<(String, Option<Value>)> = vec![(format!("📒 {span} 묶음을 잘못된 순으로 고르는 중…"), None)];
+    struct W { key: String, aid: i64, group: String, t0: f64, n: usize, pnl: f64, bal: f64, score: f64, why: Vec<String> }
+    let mut items: Vec<W> = vec![];
+    let sfx = if money { "" } else { ".r" };
+    for d in d_from..=d_to {
+        let (f, t) = day_range(d);
+        let mut tr = trades_for(data, &st, f, t, None)?;
+        tr.sort_by(|a, b| a.0.cmp(&b.0));
+        for ((aid, g), ts) in tr {
+            for s in sessions(&ts) {
+                let key = sess_key(d, aid, &g, &s);
+                let info: Option<Value> = std::fs::read(data.join("journal").join(format!("{key}{sfx}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                let info = match info {
+                    Some(v) if crate::pyfmt::truthy(Some(&v)) => {
+                        if !v.is_object() {
+                            continue;                  // Python: 점수 실패 - 그 묶음만 뺌
+                        }
+                        v
+                    }
+                    _ => {
+                        let t0 = s.iter().map(|x| x.open).fold(f64::INFINITY, f64::min);
+                        let t1 = s.iter().map(|x| x.close).fold(f64::NEG_INFINITY, f64::max);
+                        let m1v = m1(data, http, &st, aid, &g, t0 - 120.0, t1 + 60.0, now).await.unwrap_or_default();
+                        let mut rs = rows(&s);
+                        let rv = review(&g, &s, &mut rs, &m1v, point_of(&st, &g), None, money);
+                        json!({"unit": rv.unit, "bal": rv.bal, "pnl": rv.pnl, "dd": rv.dd, "flips": rv.flips, "revenge": rv.revenge,
+                               "rows": rs.iter().map(|r| json!({"vol": r.vol})).collect::<Vec<_>>()})
+                    }
+                };
+                let pnl = info_num(info.get("pnl"))?;
+                let bal = info_num(info.get("bal"))?;
+                let mut vols = vec![];
+                match info.get("rows") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::Array(a)) => {
+                        for r in a {
+                            vols.push(r.get("vol").and_then(|v| v.as_f64())?);
+                        }
+                    }
+                    _ => return None,
+                }
+                let (sc, why) = badness(&g, info_num(info.get("unit"))?, &vols, info_num(info.get("dd"))?, info_num(info.get("flips"))?.trunc() as i64,
+                                        info_num(info.get("revenge"))?.trunc() as i64, pnl, bal);
+                items.push(W { key, aid, group: g.clone(), t0: s.iter().map(|x| x.open).fold(f64::INFINITY, f64::min), n: s.len(), pnl, bal, score: sc, why });
+            }
+        }
+    }
+    if items.is_empty() {
+        out.push((format!("📒 {span} 에 청산한 거래가 없어요."), None));
+        return Some(out);
+    }
+    items.sort_by(|a, b| (-a.score).partial_cmp(&-b.score).unwrap().then(a.pnl.partial_cmp(&b.pnl).unwrap()));
+    let top = &items[..items.len().min(WORST_TOP)];
+    let mut accs: Vec<i64> = items.iter().map(|x| x.aid).collect();
+    accs.sort();
+    accs.dedup();
+    let names: HashMap<i64, String> = if accs.len() > 1 { accs.iter().map(|a| (*a, acc_names(data, *a).1)).collect() } else { HashMap::new() };
+    let mut lines = vec![format!("📒 <b>잘못된 순 · {span}</b> · 묶음 {}개{}", items.len(), if items.len() > top.len() { format!(" 중 {}개", top.len()) } else { String::new() }), String::new()];
+    for (i, x) in top.iter().enumerate() {
+        let who = names.get(&x.aid).map(|n| format!("{n} · ")).unwrap_or_default();
+        let wd = ["월", "화", "수", "목", "금", "토", "일"][kst_wd(x.t0) as usize];
+        lines.push(format!("<b>{}.</b> {}({wd}) {} · {who}{} · {}건 · <b>{}</b>", i + 1, kst(x.t0, "%m/%d"), kst(x.t0, "%H:%M"), label_of(&x.group), x.n, pnl_txt(x.pnl, x.bal, money)));
+        lines.push(format!("   ✋ {}", if x.why.is_empty() { "큰 문제 없음".to_string() } else { x.why.join(" · ") }));
+    }
+    lines.push(String::new());
+    lines.push("<i>번호를 누르면 그 묶음 일지(그림)를 보내요 · 점수 = 묶음 손실 최대 % + 비중 초과 + 반대 진입 · 재진입 + 손실 %</i>".into());
+    let btns: Vec<Value> = top.iter().enumerate().filter(|(_, x)| format!("jr:{}", x.key).len() <= 64).map(|(i, x)| json!({"text": (i + 1).to_string(), "callback_data": format!("jr:{}", x.key)})).collect();
+    let kb: Vec<Value> = btns.chunks(5).map(|c| json!(c)).collect();
+    out.push((lines.join("\n"), if kb.is_empty() { None } else { Some(json!({"inline_keyboard": kb})) }));
+    Some(out)
 }

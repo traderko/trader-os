@@ -217,7 +217,7 @@ fn esc(s: &str) -> String {
 }
 
 /// ktr_now.get(g, tf) - analysis.db 에 저장된 최근 4일 안 KTR
-fn ktr_now(data: &Path, g: &str, tf: &str, now: f64) -> Option<f64> {
+pub(crate) fn ktr_now(data: &Path, g: &str, tf: &str, now: f64) -> Option<f64> {
     let p = data.join("analysis.db");
     if !p.exists() {
         return None;
