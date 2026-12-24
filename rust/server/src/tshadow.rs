@@ -461,6 +461,96 @@ pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &
             ev["done"] = serde_json::json!(["close_info"]);
         }
     }
+    // 😤 손실 직후 빠른 재진입 (api/trade.py _after 의 진입 쪽 - 지침 '손절 직후 재진입'이 켜져 있으면 그쪽이 자세히)
+    if d.entry == "OPEN" && !data_dir.join("rust_notify.off").exists() {
+        let dd = data_dir.to_path_buf();
+        let (num, sym) = (d.account_number, d.symbol.clone());
+        let at = crate::lock::from_wall_pub(d.time * 1_000_000);
+        let hit = tokio::task::spawn_blocking(move || -> Option<bool> {
+            let st = crate::settings::get(&dd).ok()?;
+            let g = &st["guidelines"];
+            let on = g.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true)
+                && crate::pyfmt::truthy(g.get("rules").and_then(|r| r.get("revenge")).and_then(|r| r.get("enabled")));
+            if on {
+                return Some(false);
+            }
+            let aid = aid_of(&dd, num)?;
+            let c = rusqlite::Connection::open_with_flags(dd.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            let (p, ct): (Option<f64>, Option<String>) = match c.query_row(
+                "SELECT profit, close_time FROM trades WHERE account_id = ? AND symbol = ? AND close_time IS NOT NULL ORDER BY close_time DESC LIMIT 1",
+                rusqlite::params![aid, sym], |r| Ok((r.get(0)?, r.get(1)?))) {
+                Ok(x) => x,
+                Err(_) => return Some(false),
+            };
+            let ct = crate::an::db_us(&ct?)?;
+            Some(p? < 0.0 && ((at - ct) as f64 / 1e6) < 180.0)
+        }).await.ok().flatten();
+        if let Some(h) = hit {
+            if h {
+                let nc = crate::notify::Ctx { data: data_dir, http, py };
+                let (t, b) = ("감정매매 주의".to_string(), format!("{} 손실 직후 빠른 재진입 감지", d.symbol));
+                if !crate::notify::push(&nc, &t, &b, &serde_json::json!({"type": "loss_reentry"}), None).await {
+                    let _ = http.post(format!("{py}/internal/push")).json(&serde_json::json!({"title": t, "body": b, "type": "loss_reentry"})).send().await;
+                }
+            }
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("reentry"));
+            ev["done"] = Value::Array(done);
+        }
+    }
+    // 📌 트레이딩 지침 - 진입 체결 직후 (src/gd.rs on_open) · 주기 확인을 Rust 가 맡고 있을 때만
+    if d.entry == "OPEN" && crate::gd::can_open(data_dir) {
+        let dd = data_dir.to_path_buf();
+        let num = d.account_number;
+        if let Some(aid) = tokio::task::spawn_blocking(move || aid_of(&dd, num)).await.ok().flatten() {
+            let kst = crate::lock::from_wall_pub(d.time * 1_000_000);
+            tokio::spawn(crate::gd::on_open(data_dir.to_path_buf(), http.clone(), py.to_string(), aid, d.account_number.to_string(), d.symbol.clone(), d.position.clone(), d.volume, kst));
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("guide"));
+            ev["done"] = Value::Array(done);
+        }
+    }
+    // 🏷 진입 근거 추정 (src/tgu.rs)
+    if d.entry == "OPEN" && crate::tgu::enabled(data_dir) {
+        let dd = data_dir.to_path_buf();
+        let num = d.account_number;
+        if let Some(aid) = tokio::task::spawn_blocking(move || aid_of(&dd, num)).await.ok().flatten() {
+            crate::tgu::on_open(data_dir.to_path_buf(), http.clone(), aid, trade_id, d.symbol.clone(), d.position.clone(), d.price, d.magic);
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("guess"));
+            ev["done"] = Value::Array(done);
+        }
+    }
+    // ➕ 첫 진입 추가 리밋 (src/ad.rs on_open) - 주문을 거는 일 · 잠금 설정을 받아 뒀고 MT5 KTR 일 때만
+    if d.entry == "OPEN" && crate::ad::can_open(data_dir) {
+        let dd = data_dir.to_path_buf();
+        let num = d.account_number;
+        if let Some(aid) = tokio::task::spawn_blocking(move || aid_of(&dd, num)).await.ok().flatten() {
+            crate::ad::on_open(data_dir.to_path_buf(), http.clone(), py.to_string(), aid, d.account_number.to_string(), d.symbol.clone(), d.position.clone(), d.magic);
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("addon"));
+            ev["done"] = Value::Array(done);
+        }
+    }
+    // 🔒 잠금 강제청산 알림 (모아서 한 번) - 잠금 설정을 못 받았으면 Python
+    if d.entry == "CLOSE" && d.magic == LOCK_CLOSE_MAGIC && !data_dir.join("rust_notify.off").exists() {
+        let dd = data_dir.to_path_buf();
+        let (num, dp) = (d.account_number, d.position.clone());
+        let got = tokio::task::spawn_blocking(move || -> Option<(i64, String, String)> {
+            let aid = aid_of(&dd, num)?;
+            let why = crate::tn::lock_why(&dd, aid)?;
+            let c = rusqlite::Connection::open_with_flags(dd.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            let (pos, po): (Option<String>, Option<f64>) = c.query_row("SELECT position, price_open FROM trades WHERE id = ?", [trade_id], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+            let side = match pos { Some(p) if !p.is_empty() && po.is_some() => p, _ => if dp == "SELL" { "BUY".into() } else { "SELL".into() } };
+            Some((aid, side, why))
+        }).await.ok().flatten();
+        if let Some((aid, side, why)) = got {
+            crate::tn::forced_add(data_dir.to_path_buf(), http.clone(), py.to_string(), aid, trade_id, (d.symbol.clone(), side, d.volume, d.profit + d.commission, why));
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("forced"));
+            ev["done"] = Value::Array(done);
+        }
+    }
     // 🔔 체결 알림도 Rust 가 (src/tn.rs) - 잠금 강제청산(모아서 보냄) · 손실 한도 청산(워커가 요약)은 그대로 Python
     if !data_dir.join("rust_notify.off").exists() && d.magic != LOCK_CLOSE_MAGIC && !(d.entry == "CLOSE" && d.magic == LOSS_LIMIT_MAGIC) {
         let dd = data_dir.to_path_buf();

@@ -272,6 +272,17 @@ pub async fn push(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, buttons
     push_photo(c, title, body, payload, buttons, None).await
 }
 
+/// 📝 근거방 · 체결 차트 (src/rc.rs) 에서 씀
+pub(crate) fn room_chat(st: &Value, name: &str) -> Option<String> {
+    chat(st, name)
+}
+pub(crate) fn chat_for_kind_pub(st: &Value, kind: Option<&str>) -> Option<Option<String>> {
+    chat_for_kind(st, kind)
+}
+pub(crate) async fn send_photo_pub(c: &Ctx<'_>, token: &str, cid: &str, caption: &str, png: &[u8], buttons: &Value, quiet: bool) -> (bool, Option<i64>) {
+    send_photo(c, token, cid, caption, png, buttons, quiet).await
+}
+
 /// sendPhoto (설명 1000자까지 - 넘거나 실패하면 false → 글로)
 async fn send_photo(c: &Ctx<'_>, token: &str, cid: &str, caption: &str, png: &[u8], buttons: &Value, quiet: bool) -> (bool, Option<i64>) {
     if caption.chars().count() > 1000 {

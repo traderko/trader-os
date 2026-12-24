@@ -57,7 +57,7 @@ pub fn observe(aid: i64, rows: &Value) {
     m.retain(|k, _| k.0 != aid || live.contains(k));
 }
 
-fn changed(aid: i64, tk: i64, key: &str) -> i64 {
+pub(crate) fn changed(aid: i64, tk: i64, key: &str) -> i64 {
     SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&(aid, tk)).copied()).map(|s| if key == "sl" { s.sl_at } else { s.tp_at }).unwrap_or(0)
 }
 
@@ -621,7 +621,13 @@ pub async fn notify_trade(data: std::path::PathBuf, http: reqwest::Client, py: S
     let st = crate::settings::get(&data).unwrap_or(Value::Null);
     let tg = &st["telegram"];
     let wait = match tg.get("trade_batch_sec") { None => 3.0, Some(v) => match crate::pyfmt::int(v) { Some(Ok(i)) => i as f64, _ => 0.0 } };
+    // /묶기 기록 (api/trade.py _arrivals) - 도착 때 하나 · 보낼 때 몇 건 묶었나
+    let rid = format!("rs{}-{}", item.0, now_s());
+    let rec = json!({"id": rid, "arrive": now_s(), "deal": item.2 as f64 / 1e6, "symbol": item.1.symbol, "kind": item.1.entry,
+                     "side": item.1.position, "vol": item.1.volume, "sent": Value::Null});
+    let _ = http.post(format!("{py}/internal/arrival")).json(&rec).timeout(std::time::Duration::from_secs(3)).send().await;
     let Some(items) = gather(aid, item, wait).await else { return };
+    let _ = http.post(format!("{py}/internal/arrival")).json(&json!({"id": rid, "sent": items.len()})).timeout(std::time::Duration::from_secs(3)).send().await;
     let (tid, d, kst) = items.last().cloned().unwrap();
     let mut payload = json!({"trade_id": items[0].0});
     let built = if items.len() == 1 {
@@ -701,10 +707,116 @@ pub async fn notify_trade(data: std::path::PathBuf, http: reqwest::Client, py: S
         let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": payload["type"], "buttons": buttons}))
             .timeout(std::time::Duration::from_secs(30)).send().await;
     }
-    // 📝 근거방 · 📈 체결 차트 (Python - services/reason_room.py · trade_chart.py)
-    if manual {
+    // 📝 근거방 · 📈 체결 차트 (src/rc.rs · 끄면 Python - services/reason_room.py · trade_chart.py)
+    if manual && crate::rc::enabled(&data) {
+        crate::rc::post(data.clone(), http.clone(), py.clone(), aid, items.clone(), title.clone(), body.clone(), buttons.clone(), notes.clone()).await;
+    } else if manual {
         let its: Vec<Value> = items.iter().map(|(id, x, _)| json!({"trade_id": id, "data": crate::tshadow::data_json(x)})).collect();
         let _ = http.post(format!("{py}/internal/reason-chart")).json(&json!({"account_id": aid, "items": its, "title": title, "body": body, "buttons": buttons, "notes": notes}))
             .timeout(std::time::Duration::from_secs(60)).send().await;
+    }
+}
+
+// 🔒 잠금 중 진입 → tradeLock EA 강제청산 알림 모으기 (api/trade.py _forced_add · _forced_flush) - 첫 건 뒤 15초 (계속 오면 최대 60초)
+struct Forced {
+    items: Vec<(String, String, f64, f64, String)>,
+    first: f64,
+    last: f64,
+    trade_id: i64,
+}
+static FORCED: Mutex<Option<HashMap<i64, Forced>>> = Mutex::new(None);
+
+/// 잠금 사유 (get_lock_state 의 reason → 말) - 잠금 설정을 못 받았으면 None (Python 이 함)
+pub(crate) fn lock_why(data: &Path, aid: i64) -> Option<String> {
+    let (cfg, hl) = {
+        let g = crate::front::LOCK_CFG.lock().ok()?;
+        let (c, h, at) = g.as_ref()?;
+        if at.elapsed().as_secs() > 600 {
+            return None;
+        }
+        (c.clone(), h.clone())
+    };
+    let c = rusqlite::Connection::open(data.join("traderos.db")).ok()?;
+    c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    crate::lk::ensure_row(&c, aid).ok()?;
+    let now = (now_s() * 1e6) as i64;
+    let st = crate::lock::state(&crate::lock::Sqlite(&c), aid, now, &cfg, &hl).ok()?;
+    let r = st.get("reason").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some(if r.starts_with("session_window") {
+        st.get("session").and_then(|s| s.get("names")).and_then(|n| n.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("·")).unwrap_or_default() + " 집중 구간"
+    } else {
+        match ["restricted_window", "consec_loss", "manual"].iter().find(|k| r.starts_with(*k)) {
+            Some(&"restricted_window") => "정기 재확인".into(),
+            Some(&"consec_loss") => "연속 손절".into(),
+            Some(&"manual") => "수동 잠금".into(),
+            _ => r,
+        }
+    })
+}
+pub(crate) fn forced_add(data: std::path::PathBuf, http: reqwest::Client, py: String, aid: i64, trade_id: i64, item: (String, String, f64, f64, String)) {
+    let now = now_s();
+    let mut g = FORCED.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    let fresh = !m.contains_key(&aid);
+    let b = m.entry(aid).or_insert(Forced { items: vec![], first: now, last: now, trade_id });
+    b.items.push(item);
+    b.last = now;
+    if fresh {
+        tokio::spawn(forced_flush(data, http, py, aid));
+    }
+}
+
+async fn forced_flush(data: std::path::PathBuf, http: reqwest::Client, py: String, aid: i64) {
+    let b = loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let mut g = FORCED.lock().unwrap();
+        let Some(m) = g.as_mut() else { return };
+        let Some(b) = m.get(&aid) else { return };
+        let now = now_s();
+        if now - b.last >= 15.0 || now - b.first >= 60.0 {
+            break m.remove(&aid).unwrap();
+        }
+    };
+    let st = crate::settings::get(&data).unwrap_or(Value::Null);
+    let fx = fx(&st);
+    let n = b.items.len();
+    let total = crate::live::fsum(b.items.iter().map(|x| x.3));
+    let mut groups: Vec<((String, String), (i64, f64, f64))> = vec![];
+    for x in &b.items {
+        let k = (x.0.clone(), x.1.clone());
+        let i = match groups.iter().position(|g| g.0 == k) { Some(i) => i, None => { groups.push((k, (0, 0.0, 0.0))); groups.len() - 1 } };
+        let g = &mut groups[i].1;
+        g.0 += 1;
+        g.1 += x.2;
+        g.2 += x.3;
+    }
+    let lines: Vec<String> = groups.iter().map(|((sym, side), (cnt, vol, net))| {
+        format!("{sym} {side} {}lot{} · 손익 {}{}", crate::pyfmt::g(*vol), if *cnt > 1 { format!(" ({cnt}건)") } else { String::new() },
+                crate::live::fc(*net, 2, true), fx.suffix(*net, true))
+    }).collect();
+    let mut whys: Vec<&str> = vec![];
+    for x in &b.items {
+        if !x.4.is_empty() && !whys.contains(&x.4.as_str()) {
+            whys.push(&x.4);
+        }
+    }
+    let title = format!("🔒 잠금 중 진입 → 강제청산{}", if n > 1 { format!(" {n}건") } else { String::new() });
+    let mut body = lines.join("\n");
+    if groups.len() > 1 {
+        body += &format!("\n합계 손익 {}{}", crate::live::fc(total, 2, true), fx.suffix(total, true));
+    }
+    if !whys.is_empty() {
+        body += &format!("\n잠금 사유: {}", whys.join(" · "));
+    }
+    body += "\n거래 잠금 상태에서 들어간 포지션이라 tradeLock EA가 바로 청산했습니다.";
+    if n > 1 {
+        body += "\n잠금 중에는 진입할 때마다 바로 청산돼요. 잠금이 풀린 뒤 들어가세요.";
+    }
+    let payload = json!({"type": "trade_lock_forced_close", "symbol": b.items[0].0, "count": n, "trade_id": b.trade_id});
+    let nc = crate::notify::Ctx { data: &data, http: &http, py: &py };
+    if !crate::notify::push(&nc, &title, &body, &payload, None).await {
+        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "trade_lock_forced_close"}))
+            .timeout(std::time::Duration::from_secs(30)).send().await;
     }
 }

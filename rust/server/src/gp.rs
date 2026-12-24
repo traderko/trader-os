@@ -459,9 +459,18 @@ pub async fn make_plan(data: &std::path::Path, http: &reqwest::Client, aid: i64,
     if !body.is_object() {
         return Err(GE::Py);
     }
-    if body.get("preset").and_then(|v| v.as_str()) == Some("ma120") {
-        return Err(GE::Py);                            // 🧱 120이평 구간은 Python
-    }
+    let preset = body.get("preset").and_then(|v| v.as_str()) == Some("ma120");
+    let ma120_body;
+    let body = if preset {
+        if !crate::tgrid::enabled(data) {
+            return Err(GE::Py);                        // 🧱 120이평 구간 - data/rust_grid.on 일 때만 Rust
+        }
+        let st0 = crate::settings::get(data).map_err(|_| GE::Py)?;
+        ma120_body = ma120_body_of(&st0, body)?;
+        &ma120_body
+    } else {
+        body
+    };
     let symbol = match body.get("symbol") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -515,14 +524,18 @@ pub async fn make_plan(data: &std::path::Path, http: &reqwest::Client, aid: i64,
     let vol_max = fnum(&c, "volume_max", 100.0)?;
     let risk_pct = f_(body.get("risk_pct"))?;
     let method = s_or(body, "method", "equal")?;
-    let lot = f_(body.get("lot"))?;
+    let lot = if preset && !crate::pyfmt::truthy(body.get("lot")) {
+        Some(match c.get("volume_min").filter(|v| crate::pyfmt::truthy(Some(v))) { Some(v) => v.as_f64().ok_or(GE::Py)?, None => 0.01 })   // 기본 = 최소 랏
+    } else {
+        f_(body.get("lot"))?
+    };
     let stop_mode = s_or(body, "stop_mode", "ktr")?;
     let stop_ktr = f_(body.get("stop_ktr"))?;
     let digits = digits_f.trunc() as usize;
     let entry_round = if entry_v.is_i64() || entry_v.is_u64() { entry_v.clone() } else { json!(py_round(entry, digits)) };
     let inp = Inp {
         mode, buy, entry, entry_v: entry_round, ktr, n, point_value: pv, margin_per_lot: mpl, equity, digits, vol_min, vol_step, vol_max,
-        risk_pct, method: method.clone(), lot, stop_mode, stop_ktr, n_auto, min_gap: setting_f(&st, "min_gap_ktr"), margin_free, stop_gap, stop_price,
+        risk_pct, method: method.clone(), lot, stop_mode, stop_ktr, n_auto, min_gap: if preset { 0.5 } else { setting_f(&st, "min_gap_ktr") }, margin_free, stop_gap, stop_price,
     };
     let mut plan = build_plan(&inp)?;
     plan.insert("symbol".into(), c.get("symbol").cloned().ok_or(GE::Py)?);
@@ -537,7 +550,115 @@ pub async fn make_plan(data: &std::path::Path, http: &reqwest::Client, aid: i64,
             }
         }
     }
+    if preset {
+        ma120_finish(&mut plan, buy, body)?;
+    }
     Ok(plan)
+}
+
+// ── 🧱 120이평 구간 (grid._ma120_body · make_plan 의 preset 부분) ──
+
+pub const MA120_COMMENT: &str = "MA120";
+
+/// grid.ma120_cfg - (step, n, lot) 그대로의 값 · None = 골드 · 나스닥이 아님 · Err = 설정이 이상함 (Python 500)
+pub fn ma120_cfg(st: &Value, g: &str) -> R<Option<(Value, Value, Value)>> {
+    let (mut step, mut n, mut lot) = match g {
+        "gold" => (json!(10.0), json!(6), Value::Null),
+        "nasdaq" => (json!(100.0), json!(5), Value::Null),
+        _ => return Ok(None),
+    };
+    let all = st.get("ma120_grid").filter(|v| crate::pyfmt::truthy(Some(v)));
+    let mine = match all {
+        None => None,
+        Some(Value::Object(m)) => m.get(g).filter(|v| crate::pyfmt::truthy(Some(v))),
+        Some(_) => return Err(GE::Py),
+    };
+    match mine {
+        None => {}
+        Some(Value::Object(m)) => {
+            if let Some(v) = m.get("step") { step = v.clone() }
+            if let Some(v) = m.get("n") { n = v.clone() }
+            if let Some(v) = m.get("lot") { lot = v.clone() }
+        }
+        Some(_) => return Err(GE::Py),
+    }
+    Ok(Some((step, n, lot)))
+}
+
+/// 숫자 (int · float) 만 - 글자 등은 Python 에게
+fn plain_num(v: &Value) -> R<f64> {
+    match v {
+        Value::Number(n) => n.as_f64().ok_or(GE::Py),
+        _ => Err(GE::Py),
+    }
+}
+
+fn ma120_body_of(st: &Value, body: &Value) -> R<Value> {
+    let sym = match body.get("symbol") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        _ => return Err(GE::Py),
+    };
+    let key = crate::syms::group_of(st, &sym).or_else(|| if crate::syms::is_group(st, &sym) { Some(sym.clone()) } else { None });
+    let cfg = match &key { Some(k) => ma120_cfg(st, k)?, None => None };
+    let Some((cs, cn, cl)) = cfg else { return Err(GE::Err("120이평 구간은 골드 · 나스닥만 됩니다.".into())) };
+    let step = match f_(body.get("step"))? { Some(x) if x != 0.0 => x, _ => plain_num(&cs)? };
+    let n: i64 = match f_(body.get("n"))? {
+        Some(x) if x != 0.0 => { if !x.is_finite() || x.abs() > 9e15 { return Err(GE::Py) } x.trunc() as i64 }
+        _ => match &cn { Value::Number(v) if v.is_i64() => v.as_i64().unwrap(), Value::Number(v) => { let x = v.as_f64().ok_or(GE::Py)?; if !x.is_finite() || x.abs() > 9e15 { return Err(GE::Py) } x.trunc() as i64 } _ => return Err(GE::Py) },
+    };
+    if !(step > 0.0 && 1 <= n && n <= MAX_LEVELS) {
+        return Err(GE::Err("간격 · 구간 수가 잘못됐습니다.".into()));
+    }
+    let lot = match f_(body.get("lot"))? {
+        Some(x) if x != 0.0 => json!(x),
+        _ => if crate::pyfmt::truthy(Some(&cl)) { json!(plain_num(&cl)?) } else { Value::Null },
+    };
+    let mut b = body.as_object().cloned().ok_or(GE::Py)?;
+    for (k, v) in [("mode", json!("avg")), ("ktr", json!(step)), ("n", json!(n)), ("n_auto", json!(false)), ("stop_mode", json!("ktr")),
+                   ("stop_ktr", json!(n as f64 - 0.5)), ("lot", lot), ("preset", json!("ma120"))] {
+        b.insert(k.into(), v);
+    }
+    Ok(Value::Object(b))
+}
+
+fn ma120_finish(plan: &mut Map<String, Value>, buy: bool, body: &Value) -> R<()> {
+    let d = if buy { -1.0 } else { 1.0 };
+    let e0 = plan.get("entry").and_then(|v| v.as_f64()).ok_or(GE::Py)?;
+    let step = plan.get("ktr").and_then(|v| v.as_f64()).ok_or(GE::Py)?;
+    let pv = plan.get("point_value").and_then(|v| v.as_f64()).ok_or(GE::Py)?;
+    let lots: Vec<f64> = plan.get("levels").and_then(|v| v.as_array()).ok_or(GE::Py)?
+        .iter().map(|l| l.get("lot").and_then(|x| x.as_f64())).collect::<Option<_>>().ok_or(GE::Py)?;
+    if lots.is_empty() {
+        return Err(GE::Py);
+    }
+    let mut tps = vec![json!({"k": 1, "pnl": lots[0] * step * pv})];
+    for k in 2..=lots.len() {
+        tps.push(json!({"k": k, "pnl": crate::live::fsum((0..k).map(|j| lots[j] * step * j as f64 * pv))}));
+    }
+    let digits = match plan.get("digits") { Some(v) if crate::pyfmt::truthy(Some(v)) => v.as_i64().ok_or(GE::Py)?, _ => 2 };
+    if !(0..=15).contains(&digits) {
+        return Err(GE::Py);
+    }
+    let e0v = plan["entry"].clone();
+    plan.insert("preset".into(), json!("ma120"));
+    plan.insert("tp_first".into(), json!(py_round(e0 - d * step, digits as usize)));
+    plan.insert("tp_rest".into(), e0v);
+    plan.insert("tps".into(), Value::Array(tps));
+    if let Ok(Some(ma)) = f_(body.get("ma")) {
+        if ma != 0.0 {
+            plan.insert("ma".into(), json!(ma));
+            plan.insert("ma_gap".into(), json!((e0 - ma).abs()));
+            if (e0 - ma).abs() > step * 0.5 {
+                let m = format!("지금 가격이 120이평({})에서 {} 떨어져 있어요 (반 칸 넘음) - 백테스트의 첫 진입 자리와 달라요.",
+                                crate::live::fc(ma, 2, false), crate::live::fc((e0 - ma).abs(), 2, false));
+                if let Some(Value::Array(w)) = plan.get_mut("warnings") {
+                    w.push(json!(m));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // ── 구간매매 묶음 상세 (grid.detail) ──
@@ -843,15 +964,19 @@ fn locked_now(data: &std::path::Path, aid: i64) -> Option<bool> {
 }
 
 /// grid.result_lines (120이평 빼고) - 못 만들면 None (Python 은 알림만 건너뜀)
-fn result_lines(num: &str, plan: &Map<String, Value>, res: &Value) -> Option<Vec<String>> {
+pub(crate) fn result_lines(num: &str, plan: &Map<String, Value>, res: &Value) -> Option<Vec<String>> {
     let dv = [res.get("digits"), plan.get("digits")].into_iter().flatten().find(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!(2));
     let d = usize::try_from(dv.as_i64()?).ok()?;
     let f = |v: &Value| -> Option<String> { match v { Value::Number(n) => Some(format!("{:.*}", d, n.as_f64()?)), _ => None } };
     let sym = res.get("symbol")?.as_str()?;
     let side = res.get("side")?.as_str()?.to_uppercase();
+    let ma120 = plan.get("preset").and_then(|v| v.as_str()) == Some("ma120");
+    let tp1 = if ma120 { res.get("tp_first").filter(|v| crate::pyfmt::truthy(Some(v))) } else { None };
     let mut lines = vec![
-        format!("계좌 {num} · {sym} {side} · KTR {} × {}구간", f(plan.get("ktr")?)?, plan.get("n")?.as_i64()?),
-        format!("진입 {} · 손절 {} · 총 {}lot", f(res.get("fill")?)?, f(res.get("sl")?)?, crate::pyfmt::g(plan.get("total_lot")?.as_f64()?)),
+        if ma120 { format!("계좌 {num} · {sym} {side} · 120이평 구간 {}pt 간격 × {}개", crate::pyfmt::g(plan.get("ktr")?.as_f64()?), plan.get("n")?.as_i64()?) }
+        else { format!("계좌 {num} · {sym} {side} · KTR {} × {}구간", f(plan.get("ktr")?)?, plan.get("n")?.as_i64()?) },
+        format!("진입 {} · 손절 {} · 총 {}lot{}", f(res.get("fill")?)?, f(res.get("sl")?)?, crate::pyfmt::g(plan.get("total_lot")?.as_f64()?),
+                match tp1 { Some(t) => format!(" · 익절 1개면 {} · 여러 개면 {} 에 전부", f(t)?, f(res.get("fill")?)?), None => String::new() }),
         format!("다 체결되고 손절이면 {}{}", crate::live::fc(-plan.get("total_loss")?.as_f64()?, 2, false),
                 match plan.get("total_loss_pct") { Some(Value::Null) | None => String::new(), Some(v) => format!(" ({:.1}%)", -v.as_f64()?) }),
     ];
@@ -869,6 +994,11 @@ fn result_lines(num: &str, plan: &Map<String, Value>, res: &Value) -> Option<Vec
 
 /// grid.execute (웹) - 잠금 확인 → 지금 시세로 다시 계산 → 주문 → 알림
 pub async fn execute(data: &std::path::Path, http: &reqwest::Client, py: &str, num: &str, body: &Value) -> Ex {
+    execute_via(data, http, py, num, body, "웹").await
+}
+
+/// grid.execute(…, via) - 텔레그램이면 via = "텔레그램" (src/tgrid.rs)
+pub(crate) async fn execute_via(data: &std::path::Path, http: &reqwest::Client, py: &str, num: &str, body: &Value, via: &str) -> Ex {
     // 계좌 (id · 잠금 켬)
     let n = num.to_string();
     let dbp = data.join("traderos.db");
@@ -892,13 +1022,19 @@ pub async fn execute(data: &std::path::Path, http: &reqwest::Client, py: &str, n
         Err(GE::Err(m)) | Err(GE::Invalid(m, _)) => return Ex::Status(400, m),
     };
     let mode = plan.get("mode").and_then(|v| v.as_str()).unwrap_or("ktr").to_string();
+    let ma120 = plan.get("preset").and_then(|v| v.as_str()) == Some("ma120");
     let lots: Vec<Value> = plan.get("levels").and_then(|v| v.as_array()).map(|a| a.iter().map(|l| l["lot"].clone()).collect()).unwrap_or_default();
     let req = json!({
         "symbol": plan.get("symbol").cloned().unwrap_or(Value::Null), "side": plan.get("side").cloned().unwrap_or(Value::Null),
         "ktr": plan.get("ktr").cloned().unwrap_or(Value::Null), "stop_dist": plan.get("stop_dist").cloned().unwrap_or(Value::Null),
         "sl": plan.get("stop_price").cloned().unwrap_or(Value::Null),
-        "lots": lots, "magic": new_magic(&mode), "comment": if mode == "ktr" { "KTR" } else { "AVG" },
+        "lots": lots, "magic": new_magic(&mode), "comment": if ma120 { MA120_COMMENT } else if mode == "ktr" { "KTR" } else { "AVG" },
     });
+    let mut req = req;
+    if ma120 {
+        req["tp_first"] = plan.get("ktr").cloned().unwrap_or(Value::Null);
+        req["tp_rest_first"] = json!(true);
+    }
     // ── 여기부터 주문 - 다시는 Py 를 내지 않음 ──
     let url = format!("http://127.0.0.1:{}/grid/place", crate::WORKER_PORT_BASE + aid);
     let res: Value = match http.post(url).json(&req).timeout(std::time::Duration::from_secs(10)).send().await {
@@ -918,7 +1054,7 @@ pub async fn execute(data: &std::path::Path, http: &reqwest::Client, py: &str, n
     };
     // 알림 (실패해도 주문 결과는 그대로)
     if let Some(lines) = result_lines(num, &plan, &res) {
-        let title = format!("🧱 구간매매 시작 ({} · 웹)", if mode == "avg" { "고정 랏 분할" } else { "KTR 거래" });
+        let title = format!("🧱 구간매매 시작 ({} · {via})", if ma120 { "120이평 구간" } else if mode == "avg" { "고정 랏 분할" } else { "KTR 거래" });
         let body = lines.join("\n");
         let nc = crate::notify::Ctx { data, http, py };
         if !crate::notify::push(&nc, &title, &body, &json!({"type": "grid"}), None).await {
@@ -1103,6 +1239,25 @@ pub async fn set_sltp(data: &std::path::Path, http: &reqwest::Client, num: &str,
         }
     }
     // ── 여기부터 워커에 보냄 ──
+    let (ok, failed) = apply_sltp(http, aid, field, &tickets, price, None).await;
+    let fl: Vec<Value> = failed.iter().filter(|(t, _)| !ok.contains(t)).map(|(t, r)| json!({"ticket": t, "reason": r})).collect();
+    Ex::Ok(json!({"success": ok, "failed": fl}))
+}
+
+/// 진행 알림 (보낸 수, 전체) - 텔레그램 '⏳ 적용 중… n/전체' (src/tpos.rs)
+pub(crate) type Prog<'a> = &'a (dyn Fn(usize, usize) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> + Send + Sync);
+
+/// sltp.apply_sltp - 10개씩 보내고 · 시간 초과는 포지션을 다시 읽어 확인 → (성공 티켓, [(티켓, 실패 이유)])
+pub(crate) async fn apply_sltp(http: &reqwest::Client, aid: i64, field: &str, tickets: &[i64], price: f64, progress: Option<Prog<'_>>) -> (Vec<i64>, Vec<(i64, String)>) {
+    let key = if field == "sl" { "sl_price" } else { "tp_price" };
+    let mut tk: Vec<i64> = vec![];
+    for t in tickets {
+        if !tk.contains(t) {
+            tk.push(*t);
+        }
+    }
+    let tickets = tk;
+    let mut done = 0usize;
     let path = if field == "sl" { "/positions/set-sl" } else { "/positions/set-tp" };
     let mut ok: Vec<i64> = vec![];
     let mut failed: Vec<(i64, String)> = vec![];
@@ -1154,6 +1309,10 @@ pub async fn set_sltp(data: &std::path::Path, http: &reqwest::Client, num: &str,
                 put(&mut failed, *t, r.clone());
             }
         }
+        done += part.len();
+        if let Some(pg) = progress {
+            pg(done, tickets.len()).await;
+        }
     }
     if !unsure.is_empty() {
         let mut left: Vec<i64> = unsure.clone();
@@ -1182,6 +1341,6 @@ pub async fn set_sltp(data: &std::path::Path, http: &reqwest::Client, num: &str,
             put(&mut failed, t, "시간 초과 - 적용됐는지 확인 안 됨".into());
         }
     }
-    let fl: Vec<Value> = failed.iter().filter(|(t, _)| !ok.contains(t)).map(|(t, r)| json!({"ticket": t, "reason": r})).collect();
-    Ex::Ok(json!({"success": ok, "failed": fl}))
+    (ok, failed)
 }
+

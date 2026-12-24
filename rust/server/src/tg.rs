@@ -147,7 +147,19 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("");
                 let cid = cb.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
                 let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
-                if cid == main_chat {
+                let mut ad_done = false;
+                if cid == main_chat && d.starts_with("ad:") && alert_ok {
+                    // ➕ 첫 진입 추가 리밋 버튼 (src/ad.rs) - Rust 가 만든 제안만 (모르면 Python)
+                    if let Some(ans) = crate::ad::button(&data, &http, &py, d, &cid, &mid).await {
+                        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                        body["handled"] = json!(true);
+                        body["sent"] = json!([]);
+                        HANDLED.fetch_add(1, Ordering::SeqCst);
+                        ad_done = true;
+                    }
+                }
+                if cid == main_chat && !ad_done {
                     if let Some(b) = crate::tgbtn::handle(&data, &http, &py, d, alert_ok).await {
                         if let Some((t, kb)) = b.edit {
                             let mut eb = json!({"chat_id": cid, "message_id": mid, "text": t, "parse_mode": "HTML", "reply_markup": kb});
@@ -170,6 +182,114 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         body["sent"] = json!([]);
                         HANDLED.fetch_add(1, Ordering::SeqCst);
                     }
+                }
+            }
+            // 💬 입력 기다리는 중 (src/tgp.rs) - /unlock · /cancel · 문구 답 · [🔓] 버튼
+            if body.get("handled").is_none() && !main_chat.is_empty() && alert_ok && !data.join("rust_tg_pending.off").exists() {
+                let pt = crate::tgp::Tg { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
+                let mut did = false;
+                if let Some(cb) = u.get("callback_query") {
+                    let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("");
+                    let cid = cb.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
+                    if cid == main_chat && d.starts_with("pos:") && crate::tpos::enabled(&data) {
+                        // 🛑🎯 포지션 SL/TP 버튼 (src/tpos.rs)
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let pc = crate::tpos::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        let ans = crate::tpos::button(&pc, &cid, d).await;
+                        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                        did = true;
+                    }
+                    if !did && cid == main_chat && d.starts_with("gw:") && crate::tgrid::enabled(&data) {
+                        // 🧱 구간매매 단계별 설정 (src/tgrid.rs wiz_button) - Rust 가 모르는 설정이면 Python
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
+                        if let Some(ans) = crate::tgrid::wiz_button(&gc, &cid, d, &mid).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
+                    if !did && cid == main_chat && d.starts_with("m120:") && crate::tgrid::enabled(&data) {
+                        // 🧱 120이평 터치 알림의 [이대로 구간 주문] → 미리보기 (src/tgrid.rs ma120_button)
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        if let Some(ans) = crate::tgrid::ma120_button(&gc, &cid, d).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
+                    if !did && cid == main_chat && (d.starts_with("grid:") || d.starts_with("ktr:")) && crate::tgrid::enabled(&data) {
+                        // 🧱 구간매매 버튼 (src/tgrid.rs) - Rust 가 모르는 미리보기 번호 · OANDA 표는 Python
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
+                        if let Some(ans) = crate::tgrid::button(&gc, &cid, d, &mid).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
+                    if !did && cid == main_chat && crate::tgp::ready() {
+                        if let Some(Ok(aid)) = d.strip_prefix("unlock:").map(|x| x.parse::<i64>()) {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": "문구를 보냈습니다"})).send().await;
+                            if !crate::tgp::start_unlock(&pt, &cid, Some(aid)).await {
+                                crate::tg::send(&tg, &base, &token, &cid, "⚠️ 잠금 상태를 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요.", None).await;
+                            }
+                            did = true;
+                        }
+                    }
+                } else if let Some((cid, raw, date)) = crate::tgp::message_of(&u, &main_chat) {
+                    let low = raw.to_lowercase();
+                    if low.starts_with("/unlock") {
+                        did = crate::tgp::start_unlock(&pt, &cid, None).await;
+                    } else if (low.starts_with("/grid") || low.starts_with("/ktr")) && crate::tgrid::enabled(&data) {
+                        // 🧱 구간매매 (src/tgrid.rs) - 단계별 설정 · OANDA · ATR · 최근 7일 KTR 은 Python
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        if low.starts_with("/grids") {
+                            crate::tgrid::cmd_grids(&gc, &cid).await;
+                            did = true;
+                        } else if low.starts_with("/grid") {
+                            did = if crate::tgcmd::py_strip_pub(&arg).is_empty() { crate::tgrid::wiz_start(&gc, &cid).await } else { crate::tgrid::cmd_grid(&gc, &cid, &arg).await };
+                        } else if !["최근", "7일", "일주일", "브리핑", "brief", "recent"].iter().any(|w| arg.contains(w)) {
+                            did = crate::tgrid::ktr_table(&gc, &cid, &arg, None).await;
+                        }
+                    } else if (low.starts_with("/구간120") || low.starts_with("/ma120")) && crate::tgrid::enabled(&data) {
+                        // 🧱 120이평 구간 (src/tgrid.rs cmd_ma120) - 기본값 바꾸기는 Python
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        did = crate::tgrid::cmd_ma120(&gc, &cid, &arg).await;
+                    } else if low.starts_with("/pos") && crate::tpos::enabled(&data) {
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let pc = crate::tpos::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        crate::tpos::show(&pc, &cid).await;
+                        did = true;
+                    } else if (low.starts_with("/잔고") || low.starts_with("/wallet")) && !data.join("rust_wallet_cmd.off").exists() {
+                        // 💰 /잔고 보기 · 목록 (src/wallets.rs cmd) - 설정 바꾸기 · CODEF 새로 부르기는 Python
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        did = crate::wallets::cmd(&data, &http, &tg, &base, &token, &cid, &arg).await;
+                    } else if low.starts_with("/calc") {
+                        // 🧮 /calc (src/tpos.rs calc) - 예상 손익 · 새 진입 계산 · 금액 → 가격
+                        let st = crate::settings::get(&data).unwrap_or(Value::Null);
+                        let pc = crate::tpos::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        did = crate::tpos::calc(&pc, &cid, &arg).await;
+                    } else if low.starts_with("/cancel") {
+                        did = crate::tgp::cancel(&pt, &cid).await;
+                    } else {
+                        did = crate::tgp::on_text(&pt, &cid, &raw, date).await;
+                    }
+                }
+                if did {
+                    body["handled"] = json!(true);
+                    body["sent"] = json!([]);
+                    HANDLED.fetch_add(1, Ordering::SeqCst);
                 }
             }
             if body.get("handled").is_none() && !main_chat.is_empty() {

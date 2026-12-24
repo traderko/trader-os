@@ -897,3 +897,469 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     }
 }
+
+// ══ 진입 체결 직후 (services/guidelines.py on_open · _on_open 그대로) ══════════════════════
+//   revenge · overtrade · same_price · size_jump · loss_aversion · margin_use(진입) · asia_counter · first_entry
+//   Rust 가 체결을 기록했을 때 (src/tshadow.rs) - Python 은 "guide" 가 done 에 있으면 안 함
+
+static OPEN_SENT: Mutex<Option<HashMap<(String, i64, String), f64>>> = Mutex::new(None);
+
+pub fn reset_open() {
+    *OPEN_SENT.lock().unwrap() = None;
+}
+
+/// _cooldown_ok (진입 쪽 규칙만 - 주기 확인과 겹치는 열쇠 없음)
+fn open_cd_ok(key: (String, i64, String), cd: f64) -> bool {
+    let now = now_s();
+    let mut g = OPEN_SENT.lock().unwrap();
+    let m = g.get_or_insert_with(HashMap::new);
+    if now - m.get(&key).copied().unwrap_or(0.0) < cd {
+        return false;
+    }
+    m.insert(key, now);
+    true
+}
+
+fn default_cd(st: &Value) -> Option<f64> {
+    Some((int_plain(&cfg(st), "cooldown_min", 30)? * 60) as f64)
+}
+
+/// fire(key, aid, detail, context, text=None, title=None, buttons=None)
+async fn ofire(nc: &crate::notify::Ctx<'_>, st: &Value, key: &str, aid: i64, detail: &str, context: &str, text: Option<&str>, title: Option<&str>, buttons: Option<Value>) -> Option<bool> {
+    let Some(r) = rule(st, key) else { return Some(false) };
+    if !open_cd_ok((key.to_string(), aid, detail.to_string()), default_cd(st)?) {
+        return Some(false);
+    }
+    let t = match text { Some(t) => t.to_string(), None => r.get("text").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default() };
+    let body = t.trim().to_string() + &(if !context.trim().is_empty() { format!("\n\n{}", context.trim()) } else { String::new() });
+    let title = title.unwrap_or("📌 트레이딩 지침");
+    if !crate::notify::push(nc, title, &body, &json!({"type": "guideline", "rule": key}), buttons.as_ref()).await {
+        let _ = nc.http.post(format!("{}/internal/push", nc.py)).json(&json!({"title": title, "body": body, "type": "guideline", "rule": key, "buttons": buttons}))
+            .timeout(std::time::Duration::from_secs(30)).send().await;
+    }
+    println!("[guideline] {key} 계좌{aid} {detail}");
+    Some(true)
+}
+
+/// r[k] (없으면 KeyError → 진입 확인 전체 실패) - 숫자로
+fn req(r: &Value, k: &str) -> Option<f64> {
+    match r.get(k)? {
+        Value::Number(n) => n.as_f64(),
+        Value::Bool(b) => Some(*b as i64 as f64),
+        _ => None,
+    }
+}
+
+/// str(값) - 정수면 30 · 실수면 30.0
+fn pys(r: &Value, k: &str) -> String {
+    match r.get(k) { Some(Value::Number(n)) if n.is_f64() => crate::backup::py_float(n.as_f64().unwrap_or(0.0)), Some(v) => crate::settings::py_str(v), None => String::new() }
+}
+
+/// 한 번의 진입 [처음, 마지막, 종목, 방향, 랏, 체결 수, 평균 가격]
+#[derive(Clone, Debug)]
+pub(crate) struct Grp {
+    t0: i64,
+    t1: i64,
+    sym: Option<String>,
+    pos: Option<String>,
+    v: f64,
+    n: i64,
+    px: Option<f64>,
+}
+
+fn entry_groups(rows: &[(i64, Option<String>, Option<String>, Option<f64>, Option<f64>)], gap: i64) -> Vec<Grp> {
+    let mut rs = rows.to_vec();
+    rs.sort_by_key(|r| r.0);
+    let mut out: Vec<Grp> = vec![];
+    let mut open_g: HashMap<(Option<String>, Option<String>), usize> = HashMap::new();
+    for (t, sym, pos, v, px) in rs {
+        let v = v.unwrap_or(0.0);
+        let k = (sym.clone(), pos.clone());
+        if let Some(&i) = open_g.get(&k) {
+            let g = &mut out[i];
+            if t - g.t1 <= gap * US {
+                g.t1 = t;
+                if let (Some(p), Some(gp)) = (px.filter(|x| *x != 0.0), g.px) {
+                    if g.v + v > 0.0 {
+                        g.px = Some((gp * g.v + p * v) / (g.v + v));
+                    }
+                }
+                g.v += v;
+                g.n += 1;
+                continue;
+            }
+        }
+        out.push(Grp { t0: t, t1: t, sym, pos, v, n: 1, px });
+        open_g.insert(k, out.len() - 1);
+    }
+    out
+}
+
+/// close_groups - (시각, 종목, 방향, 랏, 손익)
+struct Cg {
+    t: i64,
+    sym: Option<String>,
+    pos: Option<String>,
+    net: f64,
+}
+
+fn close_groups(rows: &[(i64, Option<String>, Option<String>, f64, f64)], gap: i64) -> Vec<Cg> {
+    let mut rs: Vec<_> = rows.to_vec();
+    rs.sort_by_key(|r| r.0);
+    let mut out: Vec<Cg> = vec![];
+    let mut open_g: HashMap<(Option<String>, Option<String>), usize> = HashMap::new();
+    for (t, sym, pos, _vol, net) in rs {
+        let k = (sym.clone(), pos.clone());
+        if let Some(&i) = open_g.get(&k) {
+            if t - out[i].t <= gap * US {
+                out[i].t = t;
+                out[i].net += net;
+                continue;
+            }
+        }
+        out.push(Cg { t, sym, pos, net });
+        open_g.insert(k, out.len() - 1);
+    }
+    let mut idx: Vec<usize> = (0..out.len()).collect();
+    idx.sort_by_key(|&i| out[i].t);
+    let mut o2 = vec![];
+    let mut slots: Vec<Option<Cg>> = out.into_iter().map(Some).collect();
+    for i in idx {
+        o2.push(slots[i].take().unwrap());
+    }
+    o2
+}
+
+/// statistics.median
+fn median(xs: &[f64]) -> Option<f64> {
+    if xs.is_empty() {
+        return None;
+    }
+    let mut v = xs.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = v.len();
+    Some(if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 })
+}
+
+/// xs[-k:] (k = 0 이면 전부)
+fn tail(xs: &[f64], k: i64) -> Vec<f64> {
+    let n = xs.len() as i64;
+    let start = if k > 0 { (n - k).max(0) } else if k == 0 { 0 } else { (-k).min(n) };
+    xs[start as usize..].to_vec()
+}
+
+struct Held {
+    symbol: String,
+    side: &'static str,
+    volume: f64,
+    price_open: f64,
+    net: f64,
+}
+
+fn pf(v: Option<&Value>) -> f64 {
+    match v { Some(x) if crate::pyfmt::truthy(Some(x)) => match crate::pyfmt::float(x) { Some(Ok(f)) => f, _ => 0.0 }, _ => 0.0 }
+}
+
+fn la_signals(r: &Value, this: &Grp, closes: &[Cg], day_pnl: f64, held: &[Held], usual: Option<f64>) -> Vec<(i64, String)> {
+    let mut sig = vec![];
+    let (sym, side, vol, px) = (this.sym.clone().unwrap_or_default(), this.pos.clone().unwrap_or_default(), this.v, this.px);
+    let same: Vec<&Held> = held.iter().filter(|p| p.symbol == sym && p.side == side).collect();
+    if let Some(px) = px.filter(|x| *x != 0.0) {
+        if !same.is_empty() {
+            let tv = crate::live::fsum(same.iter().map(|p| p.volume));
+            let avg = if tv > 0.0 { crate::live::fsum(same.iter().map(|p| p.price_open * p.volume)) / tv } else { 0.0 };
+            let loss = crate::live::fsum(same.iter().map(|p| p.net));
+            let worse = avg != 0.0 && if side == "BUY" { px < avg } else { px > avg };
+            if loss < 0.0 && worse {
+                sig.push((2, format!("물타기 - 이미 {} 지고 있는 {sym} {side} 에 더 불리한 가격({} ← 평균 {})으로 추가 진입", crate::live::fc(loss, 2, true), fc(px, 2), fc(avg, 2))));
+            }
+        }
+    }
+    let floating = crate::live::fsum(held.iter().filter(|p| p.net < 0.0).map(|p| p.net));
+    if floating < 0.0 {
+        let n = held.iter().filter(|p| p.net < 0.0).count();
+        sig.push((1, format!("평가손실 중인 포지션 {n}개({})를 들고 있는 채로 진입", crate::live::fc(floating, 2, true))));
+    }
+    let mut after_loss = false;
+    if let Some(last) = closes.last() {
+        if last.net < 0.0 {
+            let mins = (((this.t0 - last.t) as f64) / 1e6 / 60.0).max(0.0);
+            let lim = r.get("minutes").map(|v| f64v(Some(v))).unwrap_or(30.0);
+            if mins <= lim {
+                after_loss = true;
+                sig.push((1, format!("{} {} 손실 청산 {}분 만에 진입", last.sym.clone().unwrap_or_default(), crate::live::fc(last.net, 2, true), (mins.round_ties_even() as i64).max(1))));
+                if last.sym.as_deref() == Some(sym.as_str()) && last.pos.as_deref() == Some(side.as_str()) {
+                    sig.push((1, "손실 본 그 방향 그대로 재진입 (본전 생각)".into()));
+                }
+            }
+        }
+    }
+    if day_pnl < 0.0 {
+        sig.push((1, format!("오늘 실현손익 {}", crate::live::fc(day_pnl, 2, true))));
+    }
+    let streak = closes.iter().rev().take_while(|c| c.net < 0.0).count();
+    if (streak as f64) >= r.get("streak").map(|v| f64v(Some(v))).unwrap_or(3.0) {
+        sig.push((1, format!("최근 {streak}번 연속 손실 청산")));
+    }
+    if let Some(u) = usual.filter(|u| *u > 0.0) {
+        if (after_loss || day_pnl < 0.0) && vol >= u * r.get("ratio").map(|v| f64v(Some(v))).unwrap_or(1.5) {
+            sig.push((1, format!("손실 뒤 비중 키움 - 평소 {}lot → 이번 {}lot ({:.1}배)", g(u), g(vol), vol / u)));
+        }
+    }
+    sig
+}
+
+fn open_db(data: &Path) -> Option<rusqlite::Connection> {
+    let c = rusqlite::Connection::open(data.join("traderos.db")).ok()?;
+    c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    Some(c)
+}
+
+fn db_us_of(s: Option<String>) -> Option<i64> {
+    s.as_deref().and_then(crate::an::db_us)
+}
+
+/// 이 진입에 Rust 가 지침을 볼 수 있나 (주기 확인을 Rust 가 맡고 있을 때 · 지표일 이름이 필요하면 잠금 설정을 받아 뒀을 때)
+pub(crate) fn can_open(data: &Path) -> bool {
+    if !(RUNNING.load(Ordering::SeqCst) && crate::notify::ALERT_FP_OK.load(Ordering::SeqCst)) || data.join("rust_guide_open.off").exists() {
+        return false;
+    }
+    let Ok(st) = crate::settings::get(data) else { return false };
+    if let Some(r) = rule(&st, "asia_counter") {
+        if crate::pyfmt::truthy(r.get("event_days")) && highlight().is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+fn highlight() -> Option<Vec<String>> {
+    let g = crate::front::LOCK_CFG.lock().ok()?;
+    let (_, h, at) = g.as_ref()?;
+    if at.elapsed().as_secs() > 600 { None } else { Some(h.clone()) }
+}
+
+/// on_open - 실패해도 체결 기록에는 영향 없음 (kst = 체결 시각 us)
+pub(crate) async fn on_open(data: PathBuf, http: reqwest::Client, py: String, aid: i64, num: String, symbol: String, side: String, volume: f64, now: i64) {
+    let Ok(st) = crate::settings::get(&data) else { return };
+    if !cfg(&st).get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+        return;
+    }
+    if open_inner(&data, &http, &py, &st, aid, &num, &symbol, &side, volume, now).await.is_none() {
+        eprintln!("[rs guideline] 진입 확인 실패");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn open_inner(data: &Path, http: &reqwest::Client, py: &str, st: &Value, aid: i64, num: &str, symbol: &str, side: &str, volume: f64, now: i64) -> Option<()> {
+    let nc = crate::notify::Ctx { data, http, py };
+    let acc = format!("계좌 {num}");
+    let gap = match cfg(st).get("entry_gap_sec") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::pyfmt::int(v)?.ok()?, _ => 60 };
+    // revenge
+    if let Some(r) = rule(st, "revenge") {
+        let d = data.to_path_buf();
+        let last = tokio::task::spawn_blocking(move || -> Option<Option<(Option<String>, f64, i64)>> {
+            let c = open_db(&d)?;
+            let row = c.query_row("SELECT symbol, profit, commission, close_time FROM trades WHERE account_id = ? AND close_time IS NOT NULL AND close_time <= ? ORDER BY close_time DESC LIMIT 1",
+                                  rusqlite::params![aid, sql_dt(now)], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<f64>>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<String>>(3)?)));
+            match row {
+                Ok((s, p, cm, ct)) => Some(db_us_of(ct).map(|t| (s, p.unwrap_or(0.0) + cm.unwrap_or(0.0), t))),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Some(None),
+                Err(_) => None,
+            }
+        }).await.ok()??;
+        if let Some((lsym, net, ct)) = last {
+            let mins = (now - ct) as f64 / 1e6 / 60.0;
+            if net < 0.0 && mins <= req(&r, "minutes")? {
+                ofire(&nc, st, "revenge", aid, "", &format!("{acc} · {} {} 손실 청산 {}분 만에 {symbol} {side} 진입", lsym.unwrap_or_else(|| "None".into()),
+                                                          crate::live::fc(net, 2, true), (mins.round_ties_even() as i64).max(1)), None, None, None).await?;
+            }
+        }
+    }
+    // 최근 체결들 → 한 번의 진입 단위
+    let d = data.to_path_buf();
+    let rows = tokio::task::spawn_blocking(move || -> Option<Vec<(i64, Option<String>, Option<String>, Option<f64>, Option<f64>)>> {
+        let c = open_db(&d)?;
+        let mut q = c.prepare("SELECT open_time, symbol, position, volume, price_open FROM trades WHERE account_id = ? AND open_time IS NOT NULL AND open_time <= ? AND open_time > ? ORDER BY open_time").ok()?;
+        let it = q.query_map(rusqlite::params![aid, sql_dt(now), sql_dt(now - 90 * 86400 * US)], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).ok()?;
+        let mut out = vec![];
+        for x in it {
+            let (t, s, p, v, px) = x.ok()?;
+            out.push((db_us_of(t)?, s, p, v, px));
+        }
+        Some(out)
+    }).await.ok()??;
+    let groups = entry_groups(&rows, gap);
+    let mine: Vec<&Grp> = groups.iter().filter(|g| g.sym.as_deref() == Some(symbol)).collect();
+    let this = mine.last().copied();
+    // overtrade
+    if let Some(r) = rule(st, "overtrade") {
+        let since = now - td_min(req(&r, "minutes")?);
+        let recent: Vec<&Grp> = groups.iter().filter(|g| g.t1 > since).collect();
+        if recent.len() as f64 >= req(&r, "count")? {
+            let extra = if recent.iter().any(|g| g.n > 1) { format!(" (체결 {}건)", recent.iter().map(|g| g.n).sum::<i64>()) } else { String::new() };
+            ofire(&nc, st, "overtrade", aid, "", &format!("{acc} · 최근 {}분 동안 진입 {}번{extra}", pys(&r, "minutes"), recent.len()), None, None, None).await?;
+        }
+    }
+    // same_price
+    if let (Some(r), Some(t)) = (rule(st, "same_price"), this) {
+        if let Some(tp) = t.px.filter(|x| *x != 0.0) {
+            let since = now - td_min(req(&r, "minutes")?);
+            let pct = req(&r, "pct")?;
+            let near: Vec<&Grp> = mine[..mine.len() - 1].iter().copied()
+                .filter(|g| g.pos == t.pos && g.t1 > since && g.px.map(|x| x != 0.0).unwrap_or(false) && (g.px.unwrap() - tp).abs() / tp * 100.0 <= pct).collect();
+            if (near.len() + 1) as f64 >= req(&r, "count")? {
+                let mut ps: Vec<String> = near[near.len().saturating_sub(4)..].iter().map(|g| fc(g.px.unwrap(), 2)).collect();
+                ps.push(fc(tp, 2));
+                ofire(&nc, st, "same_price", aid, &format!("{symbol}|{}", t.pos.clone().unwrap_or_else(|| "None".into())),
+                      &format!("{acc} · {symbol} {side} 최근 {}분 동안 비슷한 가격(±{}%)에서 {}번째 진입\n가격: {}", pys(&r, "minutes"), g(pct), near.len() + 1, ps.join(" → ")),
+                      None, Some("⚠️ 뇌동매매 경고"), None).await?;
+            }
+        }
+    }
+    let past_v: Vec<f64> = if mine.is_empty() { vec![] } else { mine[..mine.len() - 1].iter().map(|g| g.v).collect() };
+    // size_jump
+    if let (Some(r), Some(t)) = (rule(st, "size_jump"), this) {
+        if mine.len() >= 6 {
+            let lb = req(&r, "lookback")?;
+            let usual = median(&tail(&past_v, lb as i64))?;
+            if usual > 0.0 && t.v >= usual * req(&r, "ratio")? {
+                ofire(&nc, st, "size_jump", aid, symbol, &format!("{acc} · {symbol} 평소 {}lot → 이번 {}lot ({:.1}배{}", g(usual), g(t.v), t.v / usual,
+                                                                   if t.n > 1 { format!(" · {}번 나눠 진입)", t.n) } else { ")".into() }), None, None, None).await?;
+            }
+        }
+    }
+    // loss_aversion (실패해도 나머지는 계속)
+    if let (Some(r), Some(t)) = (rule(st, "loss_aversion"), this) {
+        let _ = loss_aversion(&nc, st, &r, aid, &acc, symbol, side, t, &past_v, mine.len(), gap, now).await;
+    }
+    // margin_use - 이번 진입으로 단계를 넘었으면 '비중 경고'
+    if let Some(r) = rule(st, "margin_use") {
+        let what = match this {
+            Some(t) => format!("{symbol} {side} {}lot{}", g(t.v), if t.n > 1 { format!(" ({}번 나눠)", t.n) } else { String::new() }),
+            None => format!("{symbol} {side} {}lot", g(volume)),
+        };
+        check_margin(&nc, st, aid, &acc, &r, Some(&what), now_s()).await;
+    }
+    // asia_counter
+    if let Some(r) = rule(st, "asia_counter") {
+        let sess = st["lock"]["sessions"].as_array().and_then(|a| a.iter().find(|x| x.get("id").and_then(|v| v.as_str()) == Some("asia")).cloned());
+        let (smin, emin) = match &sess { Some(s) => (req(s, "start_min")?, req(s, "end_min")?), None => (60.0, 600.0) };
+        let wall = now + crate::lock::broker_off(now);
+        let day = wall.div_euclid(86400 * US);
+        let minute = (wall.rem_euclid(86400 * US) / (60 * US)) as f64;
+        if smin <= minute && minute < emin {
+            let mut why = vec![];
+            let wd = crate::lock::weekday(day);
+            if r.get("weekdays").and_then(|v| v.as_array()).map(|a| a.iter().any(|x| x.as_f64() == Some(wd as f64))).unwrap_or(false) {
+                why.push(format!("{}요일", ["월", "화", "수", "목", "금", "토", "일"][wd as usize]));
+            }
+            if crate::pyfmt::truthy(r.get("event_days")) {
+                let hl = highlight()?;
+                let d = data.to_path_buf();
+                let ev = tokio::task::spawn_blocking(move || -> Option<Vec<String>> {
+                    let c = open_db(&d)?;
+                    Some(crate::lock::event_names_on_pub(&crate::lock::Sqlite(&c), day, &hl))
+                }).await.ok()??;
+                if !ev.is_empty() {
+                    why.push(format!("지표: {}{}", ev.iter().take(2).cloned().collect::<Vec<_>>().join(", "), if ev.len() > 2 { " 외" } else { "" }));
+                }
+            }
+            if !why.is_empty() {
+                ofire(&nc, st, "asia_counter", aid, "", &format!("{acc} · 아시아장 {symbol} {side} 진입 ({})", why.join(" · ")), None, None, None).await?;
+            }
+        }
+    }
+    // first_entry - 거래일 첫 진입
+    if let Some(r) = rule(st, "first_entry") {
+        let start = crate::withdraw::day_start(now as f64 / 1e6) * US;
+        let d = data.to_path_buf();
+        let n: i64 = tokio::task::spawn_blocking(move || -> Option<i64> {
+            let c = open_db(&d)?;
+            c.query_row("SELECT count(*) FROM trades WHERE account_id = ? AND open_time >= ? AND open_time <= ?", rusqlite::params![aid, sql_dt(start), sql_dt(now)], |r| r.get(0)).ok()
+        }).await.ok()??;
+        if n <= 1 {
+            let mut text = r.get("text").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default().trim().to_string();
+            if text.is_empty() {
+                let k = int_plain(&r, "count", 2)?;
+                text = pick_items(st, k).iter().map(|x| format!("□ {x}")).collect::<Vec<_>>().join("\n");
+            }
+            if !text.is_empty() {
+                let (y, m, dd, ..) = kparts(start);
+                ofire(&nc, st, "first_entry", aid, &format!("{y:04}-{m:02}-{dd:02}"), &format!("{acc} · 오늘 첫 진입 ({symbol} {side})"), Some(&text), None, None).await?;
+            }
+        }
+    }
+    Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn loss_aversion(nc: &crate::notify::Ctx<'_>, st: &Value, r: &Value, aid: i64, acc: &str, symbol: &str, side: &str, t: &Grp, past_v: &[f64], n_mine: usize, gap: i64, now: i64) -> Option<()> {
+    let (d, t1) = (nc.data.to_path_buf(), t.t1);
+    let d0 = crate::withdraw::day_start(now as f64 / 1e6) * US;
+    let crows = tokio::task::spawn_blocking(move || -> Option<Vec<(i64, Option<String>, Option<String>, f64, f64)>> {
+        let c = open_db(&d)?;
+        let mut q = c.prepare("SELECT close_time, symbol, position, volume, profit, commission FROM trades WHERE account_id = ? AND close_time IS NOT NULL AND close_time <= ? AND close_time > ? ORDER BY close_time").ok()?;
+        let it = q.query_map(rusqlite::params![aid, sql_dt(t1), sql_dt(now - 3 * 86400 * US)], |r| Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<f64>>(3)?, r.get::<_, Option<f64>>(4)?, r.get::<_, Option<f64>>(5)?))).ok()?;
+        let mut out = vec![];
+        for x in it {
+            let (ct, s, p, v, pr, cm) = x.ok()?;
+            out.push((db_us_of(ct)?, s, p, v.unwrap_or(0.0), pr.unwrap_or(0.0) + cm.unwrap_or(0.0)));
+        }
+        Some(out)
+    }).await.ok()??;
+    let closes = close_groups(&crows, gap);
+    let day_pnl = crate::live::fsum(crows.iter().filter(|c| c.0 >= d0).map(|c| c.4));
+    let usual = if n_mine >= 5 {
+        let lb = match r.get("lookback") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::pyfmt::int(v)?.ok()?, _ => 20 };
+        Some(median(&tail(past_v, lb))?)
+    } else { None };
+    let mut held = vec![];
+    let t0 = t.t0 as f64 / 1e6 - 5.0;
+    if let Ok(Some(ps)) = tokio::time::timeout(std::time::Duration::from_secs(5), wget(nc.http, aid, "/positions-all", 5)).await {
+        let wall = now_s();
+        let off = boff_s(wall as i64) as f64;
+        for p in ps.as_array().cloned().unwrap_or_default() {
+            let ps_ = if p.get("type").and_then(|x| x.as_f64()) == Some(0.0) { "BUY" } else { "SELL" };
+            let Some(sym) = p.get("symbol").map(crate::settings::py_str) else { break };
+            let opened = match p.get("time") {
+                Some(x) if crate::pyfmt::truthy(Some(x)) => {
+                    let ts = pf(Some(x)) - off;
+                    if (0.0..=90.0 * 86400.0).contains(&(wall - ts)) { ts.min(wall) } else { wall }
+                }
+                _ => wall,
+            };
+            if sym == symbol && ps_ == side && opened >= t0 {
+                continue;
+            }
+            held.push(Held { symbol: sym, side: ps_, volume: pf(p.get("volume")), price_open: pf(p.get("price_open")), net: pf(p.get("profit")) + pf(p.get("swap")) });
+        }
+    }
+    let sig = la_signals(r, t, &closes, day_pnl, &held, usual);
+    let score: i64 = sig.iter().map(|s| s.0).sum();
+    if score < int_plain(r, "min_score", 2)? {
+        return Some(());
+    }
+    let body = sig.iter().map(|s| format!("✓ {}", s.1)).collect::<Vec<_>>().join("\n");
+    let (d, sy, sd, ta) = (nc.data.to_path_buf(), symbol.to_string(), side.to_string(), t.t0);
+    let ids: Vec<i64> = tokio::task::spawn_blocking(move || -> Option<Vec<i64>> {
+        let c = open_db(&d)?;
+        let mut q = c.prepare("SELECT id FROM trades WHERE account_id = ? AND symbol = ? AND position = ? AND open_time >= ? AND open_time <= ?").ok()?;
+        let v = q.query_map(rusqlite::params![aid, sy, sd, sql_dt(ta), sql_dt(now)], |r| r.get(0)).ok()?.filter_map(|x| x.ok()).collect();
+        Some(v)
+    }).await.ok()??;
+    let tok = crate::rr::ids_token(&ids).filter(|s| !s.is_empty());
+    let btn = tok.as_ref().map(|k| json!([[{"text": "예 (잃기 싫어서)", "callback_data": format!("la:{k}:y")}, {"text": "아니오 (계획대로)", "callback_data": format!("la:{k}:n")}]]));
+    let ctx = format!("{acc} · {symbol} {side} {}lot 진입 - 손실회피 신호 {score}점\n{body}{}", g(t.v), if tok.is_some() { "\n\n지금 진입, 잃기 싫어서 들어간 건가요?" } else { "" });
+    let ok = ofire(nc, st, "loss_aversion", aid, &format!("{symbol}|{}", t.pos.clone().unwrap_or_else(|| "None".into())), &ctx, None, Some("🧠 손실회피 체크"), btn).await?;
+    if ok && !ids.is_empty() {
+        let d = nc.data.to_path_buf();
+        tokio::task::spawn_blocking(move || -> Option<()> {
+            let c = open_db(&d)?;
+            let q = format!("UPDATE trades SET loss_aversion = 'ask' WHERE id IN ({}) AND loss_aversion IS NULL", vec!["?"; ids.len()].join(", "));
+            c.execute(&q, rusqlite::params_from_iter(ids.iter())).ok()?;
+            Some(())
+        }).await.ok()?;
+    }
+    Some(())
+}

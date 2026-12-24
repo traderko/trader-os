@@ -487,3 +487,387 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         tokio::time::sleep(Duration::from_secs(NOTIFY_SEC)).await;
     }
 }
+
+// ── 💰 텔레그램 /잔고 보기 (services/wallets.py cmd · summary · text) ──
+//   새로 조회해서 보여 주기 · /잔고 목록 만 - 추가 · 삭제 · 은행 · 알림(settings.json 쓰기)은 Python
+//   은행(CODEF)은 새로 불러야 하면(10분 지남) Python (하루 100회 제한 · banks_state.json 쓰기) · 오류 글을 똑같이 못 만드는 경우도 Python
+
+enum Sig {
+    Msg(String),
+    Py,
+}
+
+fn first_n(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// wallets._signed - 오류 글은 Python 과 같은 것만 (연결 오류 등은 Py)
+async fn signed(http: &reqwest::Client, key: &str, secret: &str, method: &str, path: &str, params: &str) -> Result<Value, Sig> {
+    for attempt in 0..2 {
+        let q = format!("{params}{}timestamp={}&recvWindow=10000", if params.is_empty() { "" } else { "&" }, now_ms() + TIME_OFFSET.load(Ordering::SeqCst));
+        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes()).map_err(|_| Sig::Py)?;
+        m.update(q.as_bytes());
+        let sig = hexs(&m.finalize().into_bytes());
+        let url = u(&format!("https://api.binance.com{path}?{q}&signature={sig}"));
+        let rb = if method == "POST" { http.post(url) } else { http.get(url) };
+        let r = rb.header("X-MBX-APIKEY", key).timeout(Duration::from_secs(15)).send().await.map_err(|_| Sig::Py)?;
+        let st = r.status().as_u16();
+        let text = r.text().await.map_err(|_| Sig::Py)?;
+        if st == 200 {
+            return serde_json::from_str(&text).map_err(|_| Sig::Py);
+        }
+        let body = first_n(&text, 300);
+        if attempt == 0 && body.contains("\"code\":-1021") {
+            let t = http.get(u("https://api.binance.com/api/v3/time")).timeout(Duration::from_secs(10)).send().await.map_err(|_| Sig::Py)?
+                .json::<Value>().await.map_err(|_| Sig::Py)?;
+            let t = t.get("serverTime").and_then(|v| v.as_i64()).ok_or(Sig::Py)?;
+            TIME_OFFSET.store(t - now_ms(), Ordering::SeqCst);
+            continue;
+        }
+        if body.contains("\"code\":-2015") || body.contains("\"code\":-2014") {
+            return Err(Sig::Msg("API 키가 맞지 않거나, 이 서버 IP 가 키의 허용 IP 에 없습니다".into()));
+        }
+        return Err(Sig::Msg(format!("바이낸스 응답 {st}: {body}")));
+    }
+    Err(Sig::Msg("바이낸스 시각 맞추기 실패".into()))
+}
+
+async fn prices(http: &reqwest::Client) -> std::collections::HashMap<String, f64> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(r) = http.get(u("https://api.binance.com/api/v3/ticker/price")).timeout(Duration::from_secs(10)).send().await else { return out };
+    if !r.status().is_success() {
+        return out;
+    }
+    let Ok(Value::Array(a)) = r.json::<Value>().await else { return out };
+    for x in a {
+        let (Some(s), Some(p)) = (x.get("symbol").and_then(|v| v.as_str()), x.get("price").and_then(|v| crate::pyfmt::float(v))) else { return std::collections::HashMap::new() };
+        let Ok(p) = p else { return std::collections::HashMap::new() };
+        out.insert(s.to_string(), p);
+    }
+    out
+}
+
+async fn krw_rate(http: &reqwest::Client) -> Option<f64> {
+    let r = http.get(u("https://api.upbit.com/v1/ticker?markets=KRW-USDT")).timeout(Duration::from_secs(10)).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    let v: Value = r.json().await.ok()?;
+    match crate::pyfmt::float(v.get(0)?.get("trade_price")?)? { Ok(x) => Some(x), Err(()) => None }
+}
+
+fn usdt_of(asset: &str, amount: f64, px: &std::collections::HashMap<String, f64>) -> Option<f64> {
+    if stable(asset) {
+        return Some(amount);
+    }
+    px.get(&format!("{asset}USDT")).filter(|p| **p != 0.0).map(|p| amount * p)
+}
+
+struct Asset {
+    asset: String,
+    amount: f64,
+    usdt: Option<f64>,
+}
+
+struct Bn {
+    ok: bool,
+    error: String,
+    assets: Vec<Asset>,
+    total: f64,
+    deps: Vec<(i64, String, String, f64)>,      // 완료된 입금 (시각, 코인, 네트워크, 양)
+}
+
+fn fl(v: Option<&Value>) -> Option<f64> {
+    match v {
+        None | Some(Value::Null) => Some(0.0),
+        Some(x) if !truthy(Some(x)) => Some(0.0),
+        Some(x) => match crate::pyfmt::float(x)? { Ok(f) => Some(f), Err(()) => None },
+    }
+}
+
+async fn binance_view(data: &Path, http: &reqwest::Client, raw: &Value, px: &std::collections::HashMap<String, f64>) -> Option<Bn> {
+    let mut out = Bn { ok: false, error: String::new(), assets: vec![], total: 0.0, deps: vec![] };
+    let Some((k, s)) = binance_keys(data, raw) else {
+        out.error = "키 없음 (관리 화면 '지갑' 탭에서 넣으세요)".into();
+        return Some(out);
+    };
+    let (a, b, c) = tokio::join!(signed(http, &k, &s, "GET", "/api/v3/account", "omitZeroBalances=true"),
+                                 signed(http, &k, &s, "POST", "/sapi/v1/asset/get-funding-asset", ""),
+                                 signed(http, &k, &s, "GET", "/sapi/v1/capital/deposit/hisrec", "limit=10"));
+    let errs: Vec<&Sig> = [&a, &b, &c].into_iter().filter_map(|r| r.as_ref().err()).collect();
+    if !errs.is_empty() {
+        if errs.len() > 1 || errs.iter().any(|e| matches!(e, Sig::Py)) {
+            return None;                               // 어느 오류가 먼저일지 애매 · 글이 다름 → Python
+        }
+        if let Sig::Msg(m) = errs[0] {
+            out.error = first_n(m, 200);
+        }
+        return Some(out);
+    }
+    let (spot, funding, deps) = (a.ok()?, b.ok()?, c.ok()?);
+    if !spot.is_object() {
+        return None;
+    }
+    let mut amounts: Vec<(String, f64, Vec<&str>)> = vec![];
+    let spot_rows = match spot.get("balances") { Some(Value::Array(x)) => x.clone(), Some(x) if !truthy(Some(x)) => vec![], None => vec![], _ => return None };
+    let fund_rows = match &funding { Value::Array(x) => x.clone(), x if !truthy(Some(x)) => vec![], _ => return None };
+    for (where_, rows, keys) in [("현물", spot_rows, &["free", "locked"][..]), ("펀딩", fund_rows, &["free", "locked", "freeze", "withdrawing"][..])] {
+        for bb in rows {
+            let mut vs = vec![];
+            for kk in keys {
+                vs.push(fl(bb.get(*kk))?);
+            }
+            let amt_v = fsum(vs);
+            if amt_v > 0.0 {
+                let asset = bb.get("asset").and_then(|v| v.as_str())?.to_string();
+                match amounts.iter_mut().find(|x| x.0 == asset) {
+                    Some(x) => { x.1 += amt_v; x.2.push(where_) }
+                    None => amounts.push((asset, amt_v, vec![where_])),
+                }
+            }
+        }
+    }
+    let mut assets: Vec<Asset> = amounts.into_iter().map(|(a, v, _)| Asset { usdt: usdt_of(&a, v, px), asset: a, amount: v }).collect();
+    assets.sort_by(|x, y| (-(x.usdt.unwrap_or(0.0))).partial_cmp(&-(y.usdt.unwrap_or(0.0))).unwrap_or(std::cmp::Ordering::Equal));
+    out.total = fsum(assets.iter().map(|x| x.usdt.unwrap_or(0.0)));
+    out.assets = assets;
+    let dl = match &deps { Value::Array(x) => x.clone(), x if !truthy(Some(x)) => vec![], _ => return None };
+    for d in dl {
+        let st = match d.get("status") { None => 0, Some(v) => match crate::pyfmt::int(v)? { Ok(i) => i, Err(()) => return None } };
+        let t = match d.get("insertTime") { Some(v) if truthy(Some(v)) => match crate::pyfmt::int(v)? { Ok(i) => i, Err(()) => return None }, _ => 0 };
+        let amt_v = fl(d.get("amount"))?;
+        if st == 1 {
+            out.deps.push((t.div_euclid(1000), crate::settings::py_str(d.get("coin").unwrap_or(&Value::Null)), crate::settings::py_str(d.get("network").unwrap_or(&Value::Null)), amt_v));
+        }
+    }
+    out.ok = true;
+    Some(out)
+}
+
+struct Wv {
+    net: &'static str,
+    addr: String,
+    label: String,
+    assets: Vec<Asset>,
+    total: f64,
+}
+
+struct Mv {
+    num: String,
+    ok: bool,
+    equity: f64,
+    cur: String,
+}
+
+struct Bk {
+    name: String,
+    amount: f64,
+    source: &'static str,
+    at: f64,
+    ok: bool,
+    error: String,
+}
+
+fn now_f() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// banks.summary(force=True) - 저장된 결과만 읽어도 되면 Some · CODEF 를 새로 불러야 하면 None (Python)
+fn banks_view(data: &Path, st: &Value) -> Option<Vec<Bk>> {
+    let raw = match st.get("banks") { None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), Some(v @ Value::Object(_)) => v.clone(), _ => return None };
+    if !truthy(raw.get("hook_token")) {
+        return None;                                   // cfg() 가 hook_token 을 만들어 저장함 → Python
+    }
+    let state: Value = match std::fs::read(data.join("banks_state.json")) {
+        Ok(b) => match serde_json::from_slice::<Value>(&b) { Ok(v @ Value::Object(_)) => v, Ok(_) => return None, Err(_) => json!({}) },
+        Err(_) => json!({}),
+    };
+    if !truthy(state.get("ended")) && truthy(raw.get("orgs")) && truthy(raw.get("connected_enc")) && truthy(raw.get("codef_enc")) {
+        let dec = |k: &str| -> Option<Value> { fernet_decrypt(data, raw.get(k)?.as_str()?).and_then(|s| serde_json::from_str::<Value>(&s).ok()) };
+        let conn = dec("connected_enc");
+        let keys = dec("codef_enc");
+        let has = |v: &Option<Value>, k: &str| -> Option<bool> {
+            match v { None | Some(Value::Null) => Some(false), Some(Value::Object(m)) => Some(truthy(m.get(k))), _ => None }
+        };
+        if has(&conn, "id")? && has(&keys, "client_id")? {
+            let at = match state.get("at") { None => 0.0, Some(v) => v.as_f64()? };
+            if now_f() - at >= 600.0 {
+                return None;                           // CODEF 를 새로 부를 차례 → Python
+            }
+        }
+    }
+    let mut out = vec![];
+    let at = match state.get("at") { None => 0.0, Some(v) => v.as_f64()? };
+    for b in state.get("banks").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let name = b.get("name")?.as_str()?.to_string();
+        let amount = match b.get("amount") { None => 0.0, Some(v) => v.as_f64()? };
+        let ok = match b.get("ok") { None => true, Some(v) => truthy(Some(v)) };
+        let error = match b.get("error") { None => String::new(), Some(Value::String(s)) => s.clone(), Some(_) => return None };
+        out.push(Bk { name, amount, source: "codef", at, ok, error });
+    }
+    for m in raw.get("manual").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        let Value::Object(m) = m else { return None };
+        let name = match m.get("name") { None => String::new(), Some(Value::String(s)) => s.clone(), Some(_) => return None };
+        let amount = fl(m.get("amount"))?;
+        let at_m = match m.get("at") { Some(v) if truthy(Some(v)) => match crate::pyfmt::int(v)? { Ok(i) => i as f64, Err(()) => return None }, _ => 0.0 };
+        let via = m.get("via").filter(|v| truthy(Some(v))).map(|v| crate::settings::py_str(v)).unwrap_or_default();
+        out.push(Bk { name, amount, source: if via == "알림" { "notify" } else { "manual" }, at: at_m, ok: true, error: String::new() });
+    }
+    Some(out)
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
+}
+
+fn mdhm_kst(t: i64) -> String {
+    let s = t + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
+    let r = s.rem_euclid(86400);
+    format!("{m:02}/{d:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
+}
+
+fn asset_lines(assets: &[Asset]) -> Vec<String> {
+    assets.iter().map(|a| format!("   {}{}", amt(&a.asset, a.amount),
+                                  match a.usdt { Some(v) if !stable(&a.asset) => format!(" ≈ {}", fc(v, 2, false)), _ => String::new() })).collect()
+}
+
+/// 전체 글 - None = Python 에게
+async fn view_text(data: &Path, http: &reqwest::Client) -> Option<String> {
+    let st = settings(data);
+    let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return None };
+    let banks = banks_view(data, &st)?;
+    let lst = list(&raw);
+    let px = prices(http).await;
+    let d = data.to_path_buf();
+    let accs: Vec<(i64, String)> = tokio::task::spawn_blocking(move || -> Option<Vec<(i64, String)>> {
+        let c = rusqlite::Connection::open_with_flags(d.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let mut q = c.prepare("SELECT id, account_number FROM accounts WHERE lock_enabled = 1 ORDER BY id").ok()?;
+        let v = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
+        v.into_iter().map(|(a, n)| n.map(|n| (a, n))).collect()
+    }).await.ok().flatten()?;
+    let mt5_f = join_all(accs.iter().map(|(aid, num)| {
+        let (aid, num) = (*aid, num.clone());
+        async move {
+            match crate::gd::wget(http, aid, "/account-info", 5).await {
+                Some(info) => {
+                    crate::equity::observe(aid, &info);
+                    let cur = match info.get("currency") { Some(Value::String(s)) if !s.is_empty() => Some(s.clone()), Some(v) if !truthy(Some(v)) => Some("USD".into()), None => Some("USD".into()), _ => None };
+                    let eq = fl(info.get("equity"));
+                    let ok2 = fl(info.get("balance")).is_some() && fl(info.get("margin")).is_some();
+                    match (cur, eq, ok2) { (Some(c), Some(e), true) => Some(Mv { num, ok: true, equity: e, cur: c }), _ => None }
+                }
+                None => Some(Mv { num, ok: false, equity: 0.0, cur: String::new() }),
+            }
+        }
+    }).collect());
+    let wal_f = join_all(lst.iter().map(|w| balances(http, w)).collect());
+    let (bn, krw, mt5, wres) = tokio::join!(binance_view(data, http, &raw, &px), krw_rate(http), mt5_f, wal_f);
+    let bn = bn?;
+    let mt5: Vec<Mv> = mt5.into_iter().collect::<Option<_>>()?;
+    let mut ws: Vec<Wv> = vec![];
+    for (w, r) in lst.iter().zip(wres) {
+        let vals = r.ok()?;                           // 지갑 오류 글은 Python 과 다름 → Python
+        let mut assets = vec![];
+        for (a, v) in vals {
+            if v > if stable(&a) { 0.005 } else { 1e-8 } {
+                assets.push(Asset { usdt: usdt_of(&a, v, &px), asset: a, amount: v });
+            }
+        }
+        let total = fsum(assets.iter().map(|x| x.usdt.unwrap_or(0.0)));
+        let label = if w.label.is_empty() { short(&w.addr) } else { w.label.clone() };
+        ws.push(Wv { net: w.net, addr: w.addr.clone(), label, assets, total });
+    }
+    let total = (if bn.ok { bn.total } else { 0.0 }) + fsum(ws.iter().map(|w| w.total));
+    let mt5_total = fsum(mt5.iter().filter(|m| m.ok).map(|m| m.equity));
+    let bank_krw = fsum(banks.iter().map(|b| b.amount));
+    let bank_usdt = match krw { Some(k) if k != 0.0 => bank_krw / k, _ => 0.0 };
+    let grand = total + mt5_total + bank_usdt;
+    let n2 = |v: f64| fc(v, 2, false);
+    let mut l: Vec<String> = vec!["💰 <b>지갑 잔고</b>".into(), String::new()];
+    if bn.ok {
+        l.push(format!("<b>바이낸스</b>  {} USDT", n2(bn.total)));
+        l.extend(asset_lines(&bn.assets[..bn.assets.len().min(6)]));
+    } else {
+        l.push(format!("<b>바이낸스</b>  {}", esc(&bn.error)));
+    }
+    for w in &ws {
+        l.push(String::new());
+        let name = esc(&w.label) + &if w.label != short(&w.addr) { format!(" ({})", short(&w.addr)) } else { String::new() };
+        l.push(format!("<b>{} · {name}</b>  {} USDT", esc(net_name(w.net)), n2(w.total)));
+        let al = asset_lines(&w.assets);
+        if al.is_empty() { l.push("   비어 있음".into()) } else { l.extend(al) }
+    }
+    if !mt5.is_empty() {
+        l.push(String::new());
+        l.push(format!("<b>MT5 평가금(증거금)</b>  {}", n2(mt5_total)));
+        for m in &mt5 {
+            l.push(format!("   {}  {}", esc(&m.num), if m.ok { format!("{} {}", n2(m.equity), esc(&m.cur)) } else { "MT5 연결 안 됨".into() }));
+        }
+    }
+    let now = now_f();
+    if !banks.is_empty() {
+        l.push(String::new());
+        l.push(format!("<b>은행 (원화)</b>  {}원", fc(bank_krw, 0, false)));
+        for x in &banks {
+            let when = if x.at != 0.0 {
+                let age = (now - x.at).trunc() as i64;
+                if age < 3600 { format!("{}분 전", age.div_euclid(60)) } else if age < 86400 { format!("{}시간 전", age.div_euclid(3600)) } else { format!("{}일 전", age.div_euclid(86400)) }
+            } else { String::new() };
+            let tag = match x.source { "manual" => "직접 입력", "notify" => "폰 알림", _ => "자동" };
+            l.push(format!("   {}  {}원  <i>({tag}{})</i>{}", esc(&x.name), fc(x.amount, 0, false), if when.is_empty() { String::new() } else { format!(" · {when}") },
+                           if !x.ok { format!("\n   ⚠️ {}", esc(&x.error)) } else { String::new() }));
+        }
+    }
+    let won = |v: f64| match krw { Some(k) if k != 0.0 => format!(" ≈ {}원", fc(v * k, 0, false)), _ => String::new() };
+    l.push(String::new());
+    l.push("━━━━━━━━━━━━━━".into());
+    l.push(format!("지갑 합계 <b>{} USDT</b>{}{}", n2(total), won(total),
+                   if mt5_total > 0.0 { format!("\n   = MT5 평가금의 <b>{:.1}%</b>", total / mt5_total * 100.0) } else { String::new() }));
+    if !mt5.is_empty() {
+        l.push(format!("MT5 평가금 <b>{}</b>{}", n2(mt5_total), won(mt5_total)));
+    }
+    if !banks.is_empty() {
+        l.push(format!("은행 <b>{}원</b>", fc(bank_krw, 0, false)));
+    }
+    if !mt5.is_empty() || !banks.is_empty() {
+        let parts: Vec<&str> = [("지갑", true), ("MT5", !mt5.is_empty()), ("은행", !banks.is_empty())].into_iter().filter(|x| x.1).map(|x| x.0).collect();
+        let gk = match krw { Some(k) if k != 0.0 => Some((total + mt5_total) * k + bank_krw), _ => None };
+        l.push(format!("전체 ({}) <b>{}</b>{}", parts.join(" + "), n2(grand), match gk { Some(g) if g != 0.0 => format!(" ≈ <b>{}원</b>", fc(g, 0, false)), _ => String::new() }));
+    }
+    if let Some(k) = krw.filter(|k| *k != 0.0) {
+        l.push(format!("<i>1 USDT = {}원 · MT5 계좌 달러는 USDT 와 1:1 로 계산</i>", fc(k, 0, false)));
+    }
+    if !bn.deps.is_empty() {
+        l.push(String::new());
+        l.push("최근 바이낸스 입금".into());
+        for (t, coin, net, a) in bn.deps.iter().take(3) {
+            l.push(format!("   {}  +{} ({net})", mdhm_kst(*t), amt(coin, *a)));
+        }
+    }
+    if ws.is_empty() {
+        l.push("\n<i>개인 지갑 추가: /잔고 추가 네트워크 주소 이름 (예: /잔고 추가 tron T… 지갑1)</i>".into());
+    }
+    Some(crate::rp::cut(&l.join("\n")))
+}
+
+/// /잔고 (/wallet) - false 면 Python
+pub async fn cmd(data: &Path, http: &reqwest::Client, tg: &reqwest::Client, base: &str, token: &str, cid: &str, arg: &str) -> bool {
+    let w: Vec<&str> = arg.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect();
+    if let Some(f) = w.first() {
+        if ["목록", "list"].contains(f) {
+            let st = settings(data);
+            let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), _ => return false };
+            let lst = list(&raw);
+            let body = lst.iter().enumerate().map(|(n, x)| format!("{}. {} · {}\n<code>{}</code>", n + 1, net_name(x.net), esc(&x.label), x.addr)).collect::<Vec<_>>().join("\n");
+            crate::tg::send(tg, base, token, cid, &format!("개인 지갑\n{}", if body.is_empty() { "(없음)".to_string() } else { body }), None).await;
+            return true;
+        }
+        if ["추가", "add", "삭제", "del", "remove", "은행", "bank", "알림", "notify"].contains(f) {
+            return false;                              // 설정을 바꾸는 것 - Python
+        }
+    }
+    let Some(t) = view_text(data, http).await else { return false };
+    crate::tg::send(tg, base, token, cid, &format!("{t}\n\n<i>/잔고 추가 네트워크 주소 이름 · /잔고 삭제 번호 · /잔고 목록 · /잔고 은행 토스 1234000 · /잔고 알림 끄기</i>"), None).await;
+    true
+}

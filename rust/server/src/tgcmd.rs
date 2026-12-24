@@ -19,6 +19,10 @@ fn py_strip(s: &str) -> &str {
     s.trim_matches(py_space)
 }
 
+pub(crate) fn py_strip_pub(s: &str) -> String {
+    py_strip(s).to_string()
+}
+
 fn py_split(s: &str) -> Vec<&str> {
     s.split(py_space).filter(|x| !x.is_empty()).collect()
 }

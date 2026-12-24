@@ -209,7 +209,8 @@ async def push(body: dict, request: Request):
         except Exception as e:
             print(f"[push] 차트 그림 실패: {e}")
     from services.fcm_service import get_fcm_service
-    await asyncio.to_thread(get_fcm_service().send, title, text, _json.dumps({"type": kind}), body.get("buttons"), png)
+    pl = {"type": kind, **({"rule": str(body["rule"])} if body.get("rule") else {})}      # rule: 지침 규칙마다 중요도 (guide:margin_use 등)
+    await asyncio.to_thread(get_fcm_service().send, title, text, _json.dumps(pl), body.get("buttons"), png)
     return {"ok": True}
 
 
@@ -286,6 +287,57 @@ async def reason_chart(body: dict, request: Request):
                                                  str(body.get("body") or ""), body.get("buttons"), [str(x) for x in body.get("notes") or []]))
     T._bg.add(t)
     t.add_done_callback(T._bg.discard)
+    return {"ok": True}
+
+
+# 🧱 Rust 가 하던 구간매매 단계별 설정을 넘겨 받음 (OANDA 시세 등 Rust 가 못 하는 순간 - rust/server/src/tgrid.rs hand_to_py)
+@router.post("/internal/grid-wiz")
+async def grid_wiz(body: dict, request: Request):
+    _local(request)
+    from services import telegram_grid
+    wid, w = str(body.get("wid") or ""), body.get("w")
+    if not wid or not isinstance(w, dict):
+        raise HTTPException(422, "wid · w")
+    w.setdefault("hist", [])
+    w.setdefault("accounts", [])
+    telegram_grid.WIZ[wid] = w
+    return {"ok": True}
+
+
+# 💬 Rust 가 텔레그램 '입력 기다리는 중'을 넣거나 뺌 (rust/server/src/tgp.rs) - Python 목록에도 (Rust 가 꺼져도 이어 받게)
+@router.post("/internal/tg-pending")
+async def tg_pending(body: dict, request: Request):
+    _local(request)
+    from services import telegram_live
+    live = getattr(telegram_live, "_live", None) or getattr(telegram_live, "live", None)
+    pend = getattr(live, "pending", None)
+    if pend is None:
+        return {"ok": False}
+    cid, entry = str(body.get("cid") or ""), body.get("entry")
+    if not cid:
+        raise HTTPException(422, "cid")
+    if entry is None:
+        (pend.quiet_pop(cid) if hasattr(pend, "quiet_pop") else pend.pop(cid, None))
+    else:
+        (pend.quiet_set(cid, entry) if hasattr(pend, "quiet_set") else pend.__setitem__(cid, entry))
+    return {"ok": True}
+
+
+# 📦 Rust 가 체결 알림을 받을 때 · 묶어 보낼 때 - /묶기 기록에 넣음 (api/trade.py _arrivals · rust/server/src/tn.rs notify_trade)
+@router.post("/internal/arrival")
+async def arrival(body: dict, request: Request):
+    _local(request)
+    from api import trade as T
+    rid = str(body.get("id") or "")
+    if "arrive" in body:
+        T._arrivals.append({"arrive": body.get("arrive"), "deal": body.get("deal"), "symbol": body.get("symbol"), "kind": body.get("kind"),
+                            "side": body.get("side"), "vol": body.get("vol"), "sent": None, "_rid": rid})
+        del T._arrivals[:-40]
+    else:
+        for r in reversed(T._arrivals):
+            if r.get("_rid") == rid:
+                r["sent"] = body.get("sent")
+                break
     return {"ok": True}
 
 

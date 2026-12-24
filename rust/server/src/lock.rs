@@ -215,6 +215,10 @@ fn weekend_end(cfg: &Value, now: i64) -> Option<i64> {
     Some(from_wall((days + 7 - wd) * DAY))
 }
 
+pub(crate) fn event_names_on_pub(db: &dyn Db, broker_day: i64, highlight: &[String]) -> Vec<String> {
+    event_names_on(db, broker_day, highlight)
+}
+
 fn event_names_on(db: &dyn Db, broker_day: i64, highlight: &[String]) -> Vec<String> {
     let (y, m, d) = civil_from_days(broker_day);
     let mut names: Vec<String> = Vec::new();

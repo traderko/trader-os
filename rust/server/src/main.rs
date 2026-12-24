@@ -22,6 +22,11 @@
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
 mod lock;
+mod rc;
+mod tgu;
+mod tgp;
+mod tpos;
+mod tgrid;
 mod misc;
 mod report;
 mod trades;
@@ -2274,6 +2279,128 @@ fn app(state: Shared) -> Router {
             }
             let r = tn::group_message(&s.data, &s.http, aid, v["num"].as_str().unwrap_or("1"), &items).await;
             Json(json!(r.map(|(a, b, c)| json!([a, b, c])))).into_response()
+        }))
+        .route("/rs/debug/guide-open", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            if v["reset"].as_bool().unwrap_or(false) { gd::reset_open(); }
+            if let Some(a) = v["script"].as_array() { gd::script(a.iter().filter_map(|x| x.as_f64()).collect()); }
+            gd::on_open(s.data.clone(), s.http.clone(), py_base(), v["aid"].as_i64().unwrap_or(1), v["num"].as_str().unwrap_or("1").into(),
+                        v["symbol"].as_str().unwrap_or("").into(), v["side"].as_str().unwrap_or("").into(), v["volume"].as_f64().unwrap_or(0.0), v["now"].as_i64().unwrap_or(0)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/tag-apply", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let ids: Vec<i64> = v["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+            let names: Vec<String> = v["names"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let d = s.data.clone();
+            let _ = tokio::task::spawn_blocking(move || tgu::apply_pub(&d, &ids, &names)).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/tag-guess", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            if v["apply"].as_bool().unwrap_or(false) {
+                tgu::on_open(s.data.clone(), s.http.clone(), v["aid"].as_i64().unwrap_or(1), v["trade_id"].as_i64().unwrap_or(0), v["symbol"].as_str().unwrap_or("").into(),
+                             v["side"].as_str().unwrap_or("").into(), v["price"].as_f64().unwrap_or(0.0), v["magic"].as_i64().unwrap_or(0));
+                return Json(json!({"ok": true})).into_response();
+            }
+            let r = tgu::guess_pub(&s.data, &s.http, v["aid"].as_i64().unwrap_or(1), v["symbol"].as_str().unwrap_or(""), v["buy"].as_bool().unwrap_or(true), v["price"].as_f64().unwrap_or(0.0)).await;
+            Json(json!(r)).into_response()
+        }))
+        .route("/rs/debug/addon-eval", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            ad::eval_pub(&s.data, &s.http, &py_base(), v["aid"].as_i64().unwrap_or(1), v["num"].as_str().unwrap_or("1"), v["symbol"].as_str().unwrap_or(""), v["side"].as_str().unwrap_or("")).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/addon-btn", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let r = ad::button(&s.data, &s.http, &py_base(), v["d"].as_str().unwrap_or(""), v["cid"].as_str().unwrap_or(""), &v["mid"]).await;
+            Json(json!({"answer": r, "keys": ad::prop_keys()})).into_response()
+        }))
+        .route("/rs/tg/pending", axum::routing::post(|Json(v): Json<Value>| async move {
+            // Python 이 '입력 기다리는 중'을 넣고 뺄 때 (services/telegram_live.py _Pending) - 같은 PC 안에서만 (8200)
+            let cid = v["cid"].as_str().unwrap_or("").to_string();
+            if cid.is_empty() { return err(StatusCode::UNPROCESSABLE_ENTITY, "cid"); }
+            tgp::mirror(&cid, &v["entry"]);
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/tg-pending", axum::routing::get(|| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(tgp::dump()).into_response()
+        }))
+        .route("/rs/debug/tgp", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
+            let pt = tgp::Tg { data: &s.data, http: &s.http, py: &py_base(), tg: &s.http, base: &base, token: "TEST" };
+            let cid = v["cid"].as_str().unwrap_or("-1");
+            let did = match v["act"].as_str().unwrap_or("") {
+                "start" => tgp::start_unlock(&pt, cid, v["aid"].as_i64()).await,
+                "cancel" => tgp::cancel(&pt, cid).await,
+                _ => tgp::on_text(&pt, cid, v["text"].as_str().unwrap_or(""), v["date"].as_i64().unwrap_or(0)).await,
+            };
+            Json(json!({"did": did, "pending": tgp::get(cid)})).into_response()
+        }))
+        .route("/rs/debug/tpos", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            if !v["observe"].is_null() { tn::observe(v["aid"].as_i64().unwrap_or(1), &v["observe"]); return Json(json!({"ok": true})).into_response(); }
+            let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
+            let st = settings::get(&s.data).unwrap_or(Value::Null);
+            let py = py_base();
+            let c = tpos::Ctx { data: &s.data, http: &s.http, py: &py, tg: &s.http, base: &base, token: "TEST", st: &st };
+            let cid = v["cid"].as_str().unwrap_or("-1");
+            let ans = match v["act"].as_str().unwrap_or("") {
+                "btn" => json!(tpos::button(&c, cid, v["d"].as_str().unwrap_or("")).await),
+                "calc" => json!(tpos::calc(&c, cid, v["d"].as_str().unwrap_or("")).await),
+                "show" => { tpos::show(&c, cid).await; Value::Null }
+                _ => {
+                    let pt = tgp::Tg { data: &s.data, http: &s.http, py: &py, tg: &s.http, base: &base, token: "TEST" };
+                    json!(tgp::on_text(&pt, cid, v["text"].as_str().unwrap_or(""), 0).await)
+                }
+            };
+            Json(json!({"answer": ans, "pending": tgp::get(cid)})).into_response()
+        }))
+        .route("/rs/debug/wallet", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
+            let r = wallets::cmd(&s.data, &s.http, &s.http, &base, "TEST", v["cid"].as_str().unwrap_or("-1"), v["arg"].as_str().unwrap_or("")).await;
+            Json(json!({"r": r})).into_response()
+        }))
+        .route("/rs/debug/tgrid", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
+            let st = settings::get(&s.data).unwrap_or(Value::Null);
+            let py = py_base();
+            let c = tgrid::Ctx { data: &s.data, http: &s.http, py: &py, tg: &s.http, base: &base, token: "TEST", st: &st };
+            let cid = v["cid"].as_str().unwrap_or("-1");
+            let arg = v["arg"].as_str().unwrap_or("");
+            let r = match v["act"].as_str().unwrap_or("") {
+                "grid" => json!(tgrid::cmd_grid(&c, cid, arg).await),
+                "grids" => { tgrid::cmd_grids(&c, cid).await; json!(true) }
+                "ktr" => json!(tgrid::ktr_table(&c, cid, arg, None).await),
+                "wiz" => json!(tgrid::wiz_start(&c, cid).await),
+                "ma120" => json!(tgrid::cmd_ma120(&c, cid, arg).await),
+                "m120" => json!(tgrid::ma120_button(&c, cid, arg).await),
+                "wbtn" => json!(tgrid::wiz_button(&c, cid, arg, &v["mid"]).await),
+                "wtext" => {
+                    let pt = tgp::Tg { data: &s.data, http: &s.http, py: &py, tg: &s.http, base: &base, token: "TEST" };
+                    json!(tgp::on_text(&pt, cid, arg, 0).await)
+                }
+                _ => json!(tgrid::button(&c, cid, arg, &v["mid"]).await),
+            };
+            Json(json!({"r": r})).into_response()
+        }))
+        .route("/rs/debug/reason-chart", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let mut items: Vec<tn::Item> = vec![];
+            for it in v["items"].as_array().cloned().unwrap_or_default() {
+                let Some(d) = tshadow::parse(it["ea"].to_string().as_bytes()) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "모양") };
+                let kst = crate::lock::from_wall_pub(d.time * 1_000_000);
+                items.push((it["trade_id"].as_i64().unwrap_or(0), d, kst));
+            }
+            let notes: Vec<String> = v["notes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let b = if v["buttons"].is_null() { None } else { Some(v["buttons"].clone()) };
+            rc::post(s.data.clone(), s.http.clone(), py_base(), v["aid"].as_i64().unwrap_or(1), items, v["title"].as_str().unwrap_or("").into(),
+                     v["body"].as_str().unwrap_or("").into(), b, notes).await;
+            Json(json!({"ok": true})).into_response()
         }))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
             let ts: Vec<f64> = v["t"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();

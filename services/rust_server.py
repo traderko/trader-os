@@ -400,6 +400,29 @@ async def live_force() -> None:
         pass
 
 
+def tg_pending(cid: str, entry: dict | None) -> None:
+    """🦀 텔레그램 '입력 기다리는 중'을 Rust 에게 (rust/server/src/tgp.rs - 같은 목록을 나눠 가짐) · 기다리지 않음"""
+    import json as _json
+    try:
+        body = {"cid": str(cid), "entry": _json.loads(_json.dumps(entry, default=str)) if entry is not None else None}
+        loop = asyncio.get_running_loop()
+    except Exception:
+        return
+
+    async def _go():
+        try:
+            from services.worker_client import shared_client
+            await shared_client().post(BASE + "/rs/tg/pending", json=body, timeout=3)
+        except Exception:
+            pass
+    t = loop.create_task(_go())
+    _bg_pending.add(t)
+    t.add_done_callback(_bg_pending.discard)
+
+
+_bg_pending: set = set()
+
+
 async def guide_margin_entry(aid: int, acc: str, entry: str) -> bool:
     """🦀 진입 때 비중 경고를 Rust 에게 (증거금 단계 기록이 Rust 에 있어서 - rust/server/src/gd.rs). False = Python 이 직접"""
     try:

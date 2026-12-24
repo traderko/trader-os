@@ -183,9 +183,9 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
                  done: list | None = None) -> dict:
     """기록한 뒤에 하는 일 (손실 직후 재진입 · 강제청산 사유 · 알림 · 지침 · 근거 추정 · 추가 리밋 · 청산 정보)
     Python 이 받았을 때도, 🦀 Rust 가 받아 저장했을 때도 (POST /internal/trade-after)
-    done: Rust 가 이미 한 일 - "close_info" (청산 정보 · 청산 직전 잔고 - rust/server/src/tshadow.rs) · "notify" (체결 알림 - src/tn.rs)"""
+    done: Rust 가 이미 한 일 - "close_info" (청산 정보 · 청산 직전 잔고 - rust/server/src/tshadow.rs) · "notify" (체결 알림 - src/tn.rs) · "reentry" (손실 직후 재진입 알림) · "forced" (잠금 강제청산 알림) · "guide" (진입 때 트레이딩 지침) · "guess" (진입 근거 추정) · "addon" (첫 진입 추가 리밋)"""
     done = done or []
-    if data.entry_type == "OPEN":
+    if data.entry_type == "OPEN" and "reentry" not in done:        # 🦀 "reentry" = Rust 가 이미 봄 (tshadow.rs)
         # 비슷한 가격 반복 진입(뇌동매매 경고)은 지침 'same_price' 로 옮김 (services/guidelines.py)
         #   - 예전: 체결마다 바로 보내서 0.5랏씩 나눠 들어가면 체결마다 옴 → 나눠 진입은 한 번으로 묶고, 반복 방지 시간 적용
 
@@ -220,7 +220,7 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
     # 잠금 중에 진입해서 tradeLock EA가 강제청산한 체결 (EA가 청산 주문에 붙이는 매직넘버로 구분)
     forced = data.entry_type == "CLOSE" and getattr(data, "magic", 0) == LOCK_CLOSE_MAGIC
     lock_why = ""
-    if forced:
+    if forced and "forced" not in done:
         try:
             from services import trade_lock_service as lock_svc
             st = await lock_svc.get_lock_state(db, account.id)
@@ -238,16 +238,18 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
     if data.entry_type == "OPEN":
         import asyncio
         from services import guidelines
-        gt = asyncio.create_task(guidelines.on_open(account.id, account.account_number, data.symbol, data.position,
-                                                    data.volume, kst_time))
-        _bg.add(gt)
-        gt.add_done_callback(_bg.discard)
-        try:                                  # 진입 근거 추정 - 차트를 보고 근거 태그를 '추정'으로 붙여 둠 (services/tag_guess.py)
+        if "guide" not in done:               # 🦀 "guide" = Rust 가 지침을 봄 (rust/server/src/gd.rs on_open)
+            gt = asyncio.create_task(guidelines.on_open(account.id, account.account_number, data.symbol, data.position,
+                                                        data.volume, kst_time))
+            _bg.add(gt)
+            gt.add_done_callback(_bg.discard)
+        try:                                  # 진입 근거 추정 - 차트를 보고 근거 태그를 '추정'으로 붙여 둠 (services/tag_guess.py · 🦀 "guess" = Rust 가 함)
             from services import tag_guess
-            tag_guess.on_open(account.id, trade.id, data.symbol, data.position, data.price, getattr(data, "magic", 0))
+            if "guess" not in done:
+                tag_guess.on_open(account.id, trade.id, data.symbol, data.position, data.price, getattr(data, "magic", 0))
         except Exception as e:
             print(f"[tag_guess] {e}")
-        if not forced:                        # 첫 진입 추가 리밋 (services/addon.py) - 나눠 들어가는 게 끝나길 기다렸다가 확인
+        if not forced and "addon" not in done:   # 첫 진입 추가 리밋 (services/addon.py · 🦀 "addon" = Rust 가 함) - 나눠 들어가는 게 끝나길 기다렸다가 확인
             try:
                 from services import addon
                 addon.on_open(account.id, account.account_number, data.symbol, data.position, getattr(data, "magic", 0))
@@ -272,7 +274,9 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
         'trade_id': trade.id
     }
 
-    if forced:
+    if forced and "forced" in done:
+        pass   # 🦀 Rust 가 강제청산 알림을 모아 보냄 (rust/server/src/tn.rs forced_add)
+    elif forced:
         # 청산 체결의 방향은 반대(BUY 포지션을 닫으면 SELL 체결)라서 진입 방향은 기록된 거래에서 가져옴
         side = trade.position if trade.position and trade.price_open is not None else ("BUY" if data.position == "SELL" else "SELL")
         net = (data.profit or 0) + (data.commission or 0)

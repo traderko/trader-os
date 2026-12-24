@@ -71,7 +71,7 @@ fn account(c: &rusqlite::Connection, num: i64) -> Option<i64> {
 }
 
 /// _get_or_create_lock - 없으면 기본값으로 만듦
-fn ensure_row(c: &rusqlite::Connection, aid: i64) -> rusqlite::Result<()> {
+pub(crate) fn ensure_row(c: &rusqlite::Connection, aid: i64) -> rusqlite::Result<()> {
     let n: i64 = c.query_row("SELECT COUNT(*) FROM trade_locks WHERE account_id = ?", [aid], |r| r.get(0))?;
     if n == 0 {
         c.execute("INSERT INTO trade_locks (account_id, consec_loss_active, updated_at) VALUES (?, 0, CURRENT_TIMESTAMP)", [aid])?;

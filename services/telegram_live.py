@@ -164,6 +164,45 @@ def _sw(v: float) -> str:
     return _s(v) + fx.sltp_suffix(v)
 
 
+class _Pending(dict):
+    """'입력 기다리는 중' 목록 - 넣고 뺄 때 Rust 에게도 알림 (rust/server/src/tgp.rs).
+    Rust 가 넣은 것("rs": True)도 같은 모양이라 Rust 가 꺼져 있으면 Python 이 이어 받음. quiet_* = Rust 가 알려 준 것 (되돌려 알리지 않음)"""
+
+    def _tell(self, k, v) -> None:
+        try:
+            from services import rust_server
+            rust_server.tg_pending(k, v)
+        except Exception:
+            pass
+
+    def __setitem__(self, k, v) -> None:
+        super().__setitem__(k, v)
+        self._tell(k, v)
+
+    def __delitem__(self, k) -> None:
+        super().__delitem__(k)
+        self._tell(k, None)
+
+    def pop(self, k, *a):
+        had = k in self
+        r = super().pop(k, *a)
+        if had:
+            self._tell(k, None)
+        return r
+
+    def clear(self) -> None:
+        ks = list(self)
+        super().clear()
+        for k in ks:
+            self._tell(k, None)
+
+    def quiet_set(self, k, v) -> None:
+        super().__setitem__(k, v)
+
+    def quiet_pop(self, k) -> None:
+        super().pop(k, None)
+
+
 def _hm(sec: int) -> str:
     sec = max(0, int(sec))
     h, m = divmod(sec // 60, 60)
@@ -350,7 +389,7 @@ class TelegramLive:
         self.seen: dict[str, int] = {}   # 봇별로 이미 처리한 마지막 update_id
         self.locked: list[tuple[int, str]] = []   # 문구로 풀 수 있는 잠금 계좌 (id, 계좌번호) - 버튼용
         self.pos_groups: list[tuple] = []         # (계좌id, 계좌번호, 종목, 방향 0/1, 대표 티켓, 개수, SL/TP 제각각) - SL/TP 버튼용
-        self.pending: dict[str, dict] = {}        # 대화방별 '문구 입력 기다리는 중'
+        self.pending: dict[str, dict] = _Pending()   # 대화방별 '문구 입력 기다리는 중' (🦀 Rust 와 나눠 가짐 - rust/server/src/tgp.rs)
         self.wd_cache: dict[int, tuple[float, str]] = {}   # 계좌별 출금 가능 줄 (1분마다 새로 계산)
         # 🦀 Rust 가 봇 메시지를 받는 중이면 True - Python 은 getUpdates 를 쉬고, Rust 가 넘겨준 것만 처리 (inject)
         self.rust_poll = False
