@@ -63,6 +63,8 @@ mod et;
 mod sc;
 mod jn;
 mod lc;
+mod ck;
+mod sq;
 mod mw;
 mod tb;
 mod sy;

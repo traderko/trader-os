@@ -201,6 +201,22 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let (t, kb) = crate::fc::cmd_view(data, http).await?;
         return Some(vec![(t, Some(kb))]);
     }
+    if text.starts_with("/수렴") || text.starts_with("/squeeze") {
+        let aid = lock_aid(data)?;
+        return Some(crate::sq::cmd(data, http, arg, aid, at.unwrap_or_else(now_s)).await?.into_iter().map(|t| (t, None)).collect());
+    }
+    if text.starts_with("/점검표") || text.starts_with("/checklist") {
+        let st = crate::settings::get(data).ok()?;
+        let mut gs: Vec<String> = split(arg).iter().filter_map(|x| gkey(&st, x)).collect();
+        if gs.is_empty() {
+            gs = crate::et::cfg(&st).groups;
+        }
+        let Some(aid) = lock_aid(data)? else { return Some(vec![("잠금을 켠 계좌가 없어 시세를 못 받아요".into(), None)]) };
+        return Some(crate::ck::cmd(data, http, &st, gs, aid, at.unwrap_or_else(now_s)).await?.into_iter().map(|t| (t, None)).collect());
+    }
+    if text.starts_with("/손절원인") || text.starts_with("/losscause") {
+        return Some(crate::jn::losscause_cmd(data, http, arg, at.unwrap_or_else(now_s)).await?.into_iter().map(|t| (t, None)).collect());
+    }
     if text.starts_with("/베스트") || text.starts_with("/best") {
         return Some(vec![(crate::jn::best_cmd(data, http, arg, at.unwrap_or_else(now_s)).await?, None)]);
     }

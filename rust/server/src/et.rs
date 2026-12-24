@@ -686,6 +686,10 @@ fn sr_view(cs: &[C], day: &Option<Day>, zones: &[(String, f64, f64)], atr: Optio
 }
 
 // ── ⑤ 추세 ──
+pub(crate) fn pivots_pub(cs: &[C], n: usize) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
+    pivots(cs, n)
+}
+
 fn pivots(cs: &[C], n: usize) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
     let (mut highs, mut lows) = (vec![], vec![]);
     if cs.len() > 2 * n {

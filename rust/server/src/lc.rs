@@ -84,7 +84,7 @@ fn mx(a: f64, b: f64) -> f64 {
 }
 
 /// loss_cause.detect → 원인 글들
-pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -> Vec<String> {
+pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -> Vec<(&'static str, String)> {
     let pre: Vec<K> = cs.iter().filter(|c| ((c.t + SEC) as f64) <= t0).copied().collect();
     if pre.len() < 125 {
         return vec![];
@@ -108,7 +108,7 @@ pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -
         let up = m0 > m3;
         let sig = if up && x.l <= mn(a.2, b.2) { 1 } else if !up && x.h >= mx(a.1, b.1) { -1 } else { 0 };
         if sig != 0 && sig == -side {
-            out.push(format!("{} 기본더블비 {} 자리에서 {}", hm(x.t), if sig > 0 { "매수" } else { "매도" }, sd(side)));
+            out.push(("bb", format!("{} 기본더블비 {} 자리에서 {}", hm(x.t), if sig > 0 { "매수" } else { "매도" }, sd(side))));
             break;
         }
     }
@@ -117,7 +117,7 @@ pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -
         let trend = if a > m { 1 } else { -1 };
         let touch = pre[n - 3..].iter().any(|c| c.l <= m + 0.3 * atr0 && c.h >= m - 0.3 * atr0);
         if touch && trend == -side {
-            out.push(format!("{} 120이평({:.2}) {} 자리에서 {}", if trend > 0 { "정배열" } else { "역배열" }, m, if trend > 0 { "지지" } else { "저항" }, sd(side)));
+            out.push(("ma", format!("{} 120이평({:.2}) {} 자리에서 {}", if trend > 0 { "정배열" } else { "역배열" }, m, if trend > 0 { "지지" } else { "저항" }, sd(side))));
         }
     }
     // ③ 돌파봉
@@ -131,7 +131,7 @@ pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -
         let ll = cs[i - 20..i].iter().map(|c| c.l).fold(f64::INFINITY, f64::min);
         let d = if x.c > x.o && x.c > hh { 1 } else if x.c < x.o && x.c < ll { -1 } else { 0 };
         if d != 0 && d == -side && body >= 1.2 * a2 {
-            out.push(format!("{} {} 돌파봉 (몸통 ATR × {:.1}{}) 반대로 들고 있음", hm(x.t), if d > 0 { "상승" } else { "하락" }, body / a2, kx(data, body, group, x.t)));
+            out.push(("brk", format!("{} {} 돌파봉 (몸통 ATR × {:.1}{}) 반대로 들고 있음", hm(x.t), if d > 0 { "상승" } else { "하락" }, body / a2, kx(data, body, group, x.t))));
             break;
         }
     }
@@ -139,11 +139,11 @@ pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -
     let last: Vec<&K> = pre.iter().filter(|c| c.t as f64 >= t0 - 3600.0).collect();
     for (name, hi, lo) in levels(&pre, t0) {
         if side > 0 && last.iter().any(|c| c.c < lo) {
-            out.push(format!("{name} 저가 {lo:.2} 깨고 마감한 뒤 매수 (역매매)"));
+            out.push(("lvl", format!("{name} 저가 {lo:.2} 깨고 마감한 뒤 매수 (역매매)")));
             break;
         }
         if side < 0 && last.iter().any(|c| c.c > hi) {
-            out.push(format!("{name} 고가 {hi:.2} 뚫고 마감한 뒤 매도 (역매매)"));
+            out.push(("lvl", format!("{name} 고가 {hi:.2} 뚫고 마감한 뒤 매도 (역매매)")));
             break;
         }
     }
@@ -153,7 +153,7 @@ pub fn detect(data: &Path, cs: &[K], side: i64, t0: f64, t1: f64, group: &str) -
 pub type Cache = HashMap<(i64, String, i64, i64), Vec<K>>;
 
 /// loss_cause.for_session - Err = 봉을 못 받음 (Python 은 저장된 1분봉으로 다시 해 봄 → 이 명령은 Python 에게)
-pub async fn for_session(data: &Path, http: &reqwest::Client, cache: &mut Cache, aid: i64, group: &str, side: &str, t0: f64, t1: f64, now: f64) -> Result<Vec<String>, ()> {
+pub async fn for_session(data: &Path, http: &reqwest::Client, cache: &mut Cache, aid: i64, group: &str, side: &str, t0: f64, t1: f64, now: f64) -> Result<Vec<(&'static str, String)>, ()> {
     let sd = match side { "매수" => 1, "매도" => -1, _ => return Ok(vec![]) };
     let d0 = (t0 / 86400.0).floor() * 86400.0;
     let end = (d0 + 86400.0).max(t1 + SEC as f64).min(now);

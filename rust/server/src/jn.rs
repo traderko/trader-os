@@ -1660,7 +1660,8 @@ struct RItem {
     val: f64,
     ids: Vec<i64>,
     tags: Vec<String>,
-    causes: Vec<String>,
+    causes: Vec<(&'static str, String)>,
+    day: i64,
 }
 
 fn sv_truthy(v: &rusqlite::types::Value) -> bool {
@@ -1708,8 +1709,18 @@ fn rank_tags(data: &Path, items: &mut [&mut RItem]) -> Option<()> {
     Some(())
 }
 
-/// journal.ranked + rank_text (aid = 전부 · causes = 켬)
-async fn rank(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: usize, money: bool, k: usize, now: f64) -> Option<String> {
+struct Ranked {
+    count: usize,
+    skipped: usize,
+    best: Vec<RItem>,
+    worst: Vec<RItem>,
+    pos_sum: f64,
+    neg_sum: f64,
+    d_from: i64,
+}
+
+/// journal.ranked (aid = 전부 · causes = 켬)
+async fn ranked(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: usize, money: bool, now: f64) -> Option<Ranked> {
     let st = crate::settings::get(data).ok()?;
     let d_from = if d_to - d_from > RANK_MAX_DAYS { d_to - RANK_MAX_DAYS } else { d_from };
     let mut items: Vec<RItem> = vec![];
@@ -1731,7 +1742,7 @@ async fn rank(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: us
                                    t1: s_.iter().map(|x| x.close).fold(f64::NEG_INFINITY, f64::max), n: s_.len(),
                                    win: s_.iter().filter(|x| x.pnl > 0.0).count(), loss: s_.iter().filter(|x| x.pnl < 0.0).count(),
                                    side: if vb > vs { "매수" } else if vs > vb { "매도" } else { "양쪽" }, val,
-                                   ids: s_.iter().filter(|x| x.id != 0).map(|x| x.id).collect(), tags: vec![], causes: vec![] });
+                                   ids: s_.iter().filter(|x| x.id != 0).map(|x| x.id).collect(), tags: vec![], causes: vec![], day: d });
             }
         }
     }
@@ -1760,11 +1771,17 @@ async fn rank(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: us
     for x in worst.iter_mut() {
         x.causes = crate::lc::for_session(data, http, &mut cache, x.account_id, &x.group, x.side, x.t0, x.t1, now).await.ok()?;
     }
+    Some(Ranked { count, skipped, best, worst, pos_sum, neg_sum, d_from })
+}
+
+/// journal.rank_text
+async fn rank(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: usize, money: bool, k: usize, now: f64) -> Option<String> {
+    let Ranked { count, skipped, best, worst, pos_sum, neg_sum, d_from } = ranked(data, http, d_from, d_to, n, money, now).await?;
     let u = |v: f64| if money { format!("{}$", crate::live::fc(v, 2, true)) } else { format!("{v:+.2}R") };
     let line = |i: usize, x: &RItem| {
         let hold = ((x.t1 - x.t0) / 60.0).floor() as i64;
         let tags = if x.tags.is_empty() { " · 근거 없음".to_string() } else { format!(" · {}", x.tags.iter().map(|t| crate::et::esc(t)).collect::<Vec<_>>().join(", ")) };
-        let cz: String = x.causes.iter().take(3).map(|c| format!("\n   🔍 {}", crate::et::esc(c))).collect();
+        let cz: String = x.causes.iter().take(3).map(|c| format!("\n   🔍 {}", crate::et::esc(&c.1))).collect();
         format!("{i}. <b>{}</b> {} {} {} {}건 {}승 {}패 · {}시간 {}분{tags}{cz}", u(x.val), kst(x.t0, "%m/%d %H:%M"), crate::et::esc(&x.label), x.side,
                 x.n, x.win, x.loss, hold.div_euclid(60), hold.rem_euclid(60))
     };
@@ -1955,4 +1972,55 @@ pub async fn worst_cmd(data: &Path, http: &reqwest::Client, arg: &str, now: f64)
     let kb: Vec<Value> = btns.chunks(5).map(|c| json!(c)).collect();
     out.push((lines.join("\n"), if kb.is_empty() { None } else { Some(json!({"inline_keyboard": kb})) }));
     Some(out)
+}
+
+/// 텔레그램 /손절원인 [일수] (loss_cause.cmd · report · report_text) → (안내, 결과)
+pub async fn losscause_cmd(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<Vec<String>> {
+    if arg.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
+        return None;
+    }
+    let days = regex::Regex::new("[0-9]+").ok()?.find(arg).map(|m| big_int(m.as_str()).clamp(1, 366)).unwrap_or(30);
+    let to = trading_day(now);
+    let res = ranked(data, http, to - (days - 1), to, 100000, false, now).await?;
+    const NAMES: [(&str, &str, &str); 4] = [("bb", "기본더블비 반대", "①"), ("ma", "120이평 반대", "②"), ("brk", "돌파봉 무시", "③"), ("lvl", "미장 · 전일 고저 깬 뒤 역매매", "④")];
+    let icon = |k: &str| NAMES.iter().find(|x| x.0 == k).map(|x| x.2).unwrap_or("");
+    let mut stat = [(0usize, 0.0f64); 4];
+    let (mut none_n, mut none_r, mut total_r) = (0usize, 0.0f64, 0.0f64);
+    for x in &res.worst {
+        let r = x.val;
+        total_r += r;
+        let mut hit = false;
+        for (i, nm) in NAMES.iter().enumerate() {
+            if x.causes.iter().any(|c| c.0 == nm.0) {
+                stat[i].0 += 1;
+                stat[i].1 += r;
+                hit = true;
+            }
+        }
+        if !hit {
+            none_n += 1;
+            none_r += r;
+        }
+    }
+    let loss_n = res.worst.len();
+    let mut l = vec![format!("🔍 <b>손절 원인 · 최근 {days}일</b>"), format!("손실 묶음 {loss_n}개 · 합계 {:+.1}R", crate::settings::py_round(total_r, 2)), String::new()];
+    if loss_n == 0 {
+        l.push("손실 묶음이 없어요 👏".into());
+    } else {
+        for (i, (_, nm, ic)) in NAMES.iter().enumerate() {
+            l.push(format!("{ic} {nm}: <b>{}묶음 ({:.0}%)</b> · {:+.1}R", stat[i].0, stat[i].0 as f64 / loss_n as f64 * 100.0, stat[i].1));
+        }
+        l.push(format!("· 해당 없음: {none_n}묶음 · {:+.1}R", crate::settings::py_round(none_r, 2)));
+        l.push("\n<b>가장 크게 잃은 묶음</b>".into());
+        for x in res.worst.iter().take(5) {
+            let cz = if x.causes.is_empty() { "해당 없음".to_string() } else { x.causes.iter().map(|c| icon(c.0)).collect::<Vec<_>>().join(" · ") };
+            l.push(format!("• {} {} {} {} {:+.1}R - {cz}", &iso_day(x.day)[5..], kst(x.t0, "%H:%M"), x.label, x.side, x.val));
+            for c in x.causes.iter().take(2) {
+                l.push(format!("   {} {}", icon(c.0), c.1));
+            }
+        }
+        l.push("\n<i>한 묶음에 여러 원인이 겹칠 수 있어요 · 5분봉 기준 · /손절원인 90 = 90일</i>".into());
+    }
+    let _ = res.d_from;
+    Some(vec![format!("🔍 최근 {days}일 손실 묶음을 5분봉으로 확인하는 중… (조금 걸려요)"), crate::rp::cut_n(&l.join("\n"), 3900)])
 }
