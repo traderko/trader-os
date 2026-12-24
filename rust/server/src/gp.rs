@@ -802,3 +802,130 @@ pub async fn detail(data: &std::path::Path, http: &reqwest::Client, aid: i64, ma
         "started": started,
     }))
 }
+
+// ── 구간매매 실행 (grid.execute) - 실제 주문 ──
+//   규칙: 워커에 주문(/grid/place)을 보내기 전에만 Py(409 → Python) 를 낼 수 있음.
+//         보낸 뒤에는 무슨 일이 있어도 Rust 가 끝까지 답함 (main.rs ONCE - Python 이 다시 주문하지 않음)
+
+pub enum Ex {
+    Ok(Value),
+    Status(u16, String),
+    Py,
+}
+
+/// grid.new_magic - 71700000 + (고정 랏 분할이면 50000) + 0~49999
+fn new_magic(mode: &str) -> i64 {
+    use sha2::{Digest, Sha256};
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let h = Sha256::digest(format!("{t}|{n}|{}", std::process::id()).as_bytes());
+    let r = u64::from_le_bytes(h[..8].try_into().unwrap()) % 50_000;
+    MAGIC_BASE + if mode == "avg" { 50_000 } else { 0 } + r as i64
+}
+
+/// 지금 잠겨 있나 (trade_lock_service.get_lock_state 의 locked) - None = 판단 못 함 (Python 이 마지막으로 보낸 잠금 설정이 10분 넘게 오래됨 등)
+fn locked_now(data: &std::path::Path, aid: i64) -> Option<bool> {
+    let (cfg, hl) = {
+        let g = crate::front::LOCK_CFG.lock().ok()?;
+        let (c, h, at) = g.as_ref()?;
+        if at.elapsed().as_secs() > 600 {
+            return None;
+        }
+        (c.clone(), h.clone())
+    };
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).ok()?;
+    let st = crate::lock::state(&crate::lock::Sqlite(&c), aid, now, &cfg, &hl).ok()?;
+    st.get("locked")?.as_bool()
+}
+
+/// grid.result_lines (120이평 빼고) - 못 만들면 None (Python 은 알림만 건너뜀)
+fn result_lines(num: &str, plan: &Map<String, Value>, res: &Value) -> Option<Vec<String>> {
+    let dv = [res.get("digits"), plan.get("digits")].into_iter().flatten().find(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!(2));
+    let d = usize::try_from(dv.as_i64()?).ok()?;
+    let f = |v: &Value| -> Option<String> { match v { Value::Number(n) => Some(format!("{:.*}", d, n.as_f64()?)), _ => None } };
+    let sym = res.get("symbol")?.as_str()?;
+    let side = res.get("side")?.as_str()?.to_uppercase();
+    let mut lines = vec![
+        format!("계좌 {num} · {sym} {side} · KTR {} × {}구간", f(plan.get("ktr")?)?, plan.get("n")?.as_i64()?),
+        format!("진입 {} · 손절 {} · 총 {}lot", f(res.get("fill")?)?, f(res.get("sl")?)?, crate::pyfmt::g(plan.get("total_lot")?.as_f64()?)),
+        format!("다 체결되고 손절이면 {}{}", crate::live::fc(-plan.get("total_loss")?.as_f64()?, 2, false),
+                match plan.get("total_loss_pct") { Some(Value::Null) | None => String::new(), Some(v) => format!(" ({:.1}%)", -v.as_f64()?) }),
+    ];
+    if let Some(fl) = res.get("failed").filter(|v| crate::pyfmt::truthy(Some(v))) {
+        let a = fl.as_array()?;
+        let parts: Option<Vec<String>> = a.iter().take(3).map(|x| {
+            let no = match x.get("no")? { Value::Number(n) if n.is_i64() => n.to_string(), Value::String(s) => s.clone(), _ => return None };
+            let e = x.get("error")?.as_str()?;
+            Some(format!("{no}번 {e}"))
+        }).collect();
+        lines.push(format!("⚠ 리밋 {}개 실패: {}", a.len(), parts?.join(", ")));
+    }
+    Some(lines)
+}
+
+/// grid.execute (웹) - 잠금 확인 → 지금 시세로 다시 계산 → 주문 → 알림
+pub async fn execute(data: &std::path::Path, http: &reqwest::Client, py: &str, num: &str, body: &Value) -> Ex {
+    // 계좌 (id · 잠금 켬)
+    let n = num.to_string();
+    let dbp = data.join("traderos.db");
+    let acc: Option<(i64, bool)> = tokio::task::spawn_blocking(move || {
+        let c = rusqlite::Connection::open_with_flags(dbp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        c.query_row("SELECT id, lock_enabled FROM accounts WHERE account_number = ?", [&n], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).ok()
+            .map(|(a, l)| (a, l.unwrap_or(0) != 0))
+    }).await.ok().flatten();
+    let Some((aid, lock_on)) = acc else { return Ex::Py };
+    if lock_on {
+        let d = data.to_path_buf();
+        match tokio::task::spawn_blocking(move || locked_now(&d, aid)).await.ok().flatten() {
+            None => return Ex::Py,
+            Some(true) => return Ex::Status(423, "거래가 잠겨 있습니다. 잠금을 먼저 풀고 다시 하세요.".into()),
+            Some(false) => {}
+        }
+    }
+    let plan = match make_plan(data, http, aid, body).await {
+        Ok(p) => p,
+        Err(GE::Py) => return Ex::Py,
+        Err(GE::Err(m)) | Err(GE::Invalid(m, _)) => return Ex::Status(400, m),
+    };
+    let mode = plan.get("mode").and_then(|v| v.as_str()).unwrap_or("ktr").to_string();
+    let lots: Vec<Value> = plan.get("levels").and_then(|v| v.as_array()).map(|a| a.iter().map(|l| l["lot"].clone()).collect()).unwrap_or_default();
+    let req = json!({
+        "symbol": plan.get("symbol").cloned().unwrap_or(Value::Null), "side": plan.get("side").cloned().unwrap_or(Value::Null),
+        "ktr": plan.get("ktr").cloned().unwrap_or(Value::Null), "stop_dist": plan.get("stop_dist").cloned().unwrap_or(Value::Null),
+        "sl": plan.get("stop_price").cloned().unwrap_or(Value::Null),
+        "lots": lots, "magic": new_magic(&mode), "comment": if mode == "ktr" { "KTR" } else { "AVG" },
+    });
+    // ── 여기부터 주문 - 다시는 Py 를 내지 않음 ──
+    let url = format!("http://127.0.0.1:{}/grid/place", crate::WORKER_PORT_BASE + aid);
+    let res: Value = match http.post(url).json(&req).timeout(std::time::Duration::from_secs(10)).send().await {
+        Err(e) if e.is_connect() => return Ex::Status(400, format!("워커(account_id={aid})에 연결할 수 없습니다.")),
+        Err(_) => return Ex::Status(400, "워커 답이 늦어요 - 주문이 들어갔는지 MT5 에서 먼저 확인하세요.".into()),
+        Ok(r) => {
+            let st = r.status().as_u16();
+            let text = r.text().await.unwrap_or_default();
+            if st != 200 {
+                return Ex::Status(400, wdetail(&text).unwrap_or(text));
+            }
+            match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(_) => return Ex::Status(400, "워커 답을 읽지 못했어요 - 주문이 들어갔는지 MT5 에서 먼저 확인하세요.".into()),
+            }
+        }
+    };
+    // 알림 (실패해도 주문 결과는 그대로)
+    if let Some(lines) = result_lines(num, &plan, &res) {
+        let title = format!("🧱 구간매매 시작 ({} · 웹)", if mode == "avg" { "고정 랏 분할" } else { "KTR 거래" });
+        let body = lines.join("\n");
+        let nc = crate::notify::Ctx { data, http, py };
+        if !crate::notify::push(&nc, &title, &body, &json!({"type": "grid"}), None).await {
+            let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "grid"}))
+                .timeout(std::time::Duration::from_secs(30)).send().await;
+        }
+    } else {
+        eprintln!("[grid] 알림 글을 못 만듦 (주문은 들어감)");
+    }
+    Ex::Ok(json!({"plan": Value::Object(plan), "result": res}))
+}

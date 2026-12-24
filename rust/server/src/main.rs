@@ -593,7 +593,7 @@ fn jobs() -> Vec<&'static str> {
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
 /// 🧱 주문 주소 (주문을 넣는 것) - Rust 가 받으면 끝까지 Rust · 실패해도 Python 이 다시 하지 않음
-const ONCE: [&str; 0] = [];
+const ONCE: [&str; 1] = ["POST /accounts/{account_number}/grid/execute"];
 
 const ROUTES: [&str; 55] = [
     "GET /accounts/{account_number}/grid/detail",
@@ -1602,6 +1602,20 @@ async fn grid_plan(State(s): State<Shared>, axum::extract::Path(n): axum::extrac
     }
 }
 
+/// 🧱 POST /rs/accounts/{번호}/grid/execute - 구간매매 주문 (src/gp.rs execute) · ONCE 주소 - 주문을 보내기 전에만 409
+async fn grid_execute(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, body: axum::body::Bytes) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if !body.is_object() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    match gp::execute(&s.data, &s.http, &py_base(), &n.to_string(), &body).await {
+        gp::Ex::Ok(v) => Json(v).into_response(),
+        gp::Ex::Status(c, m) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"detail": m}))).into_response(),
+        gp::Ex::Py => err(StatusCode::CONFLICT, "Python 이 (아직 주문 안 함)"),
+    }
+}
+
 /// 🧱 GET /rs/accounts/{번호}/grid/detail?magic= - 구간매매 묶음 상세 (src/gp.rs detail) · 애매하면 409
 async fn grid_detail(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
     let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
@@ -2154,6 +2168,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/analysis/{account_number}", get(analysis))
         .route("/rs/accounts/{account_number}/grid/plan", axum::routing::post(grid_plan))
         .route("/rs/accounts/{account_number}/grid/detail", get(grid_detail))
+        .route("/rs/accounts/{account_number}/grid/execute", axum::routing::post(grid_execute))
         .route("/rs/analysis/{account_number}/excursions", axum::routing::post(analysis_ex))
         .route("/rs/live/{account_number}/scenario", get(live_scenario))
         .route("/rs/accounts/{account_number}/simulate", get(simulate))
