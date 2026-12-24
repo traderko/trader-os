@@ -17,7 +17,7 @@
 브로커는 MT5 계좌 정보의 회사·서버 이름으로 구분 (한텍 · 인피녹스). 출금 페이지 주소는 settings "withdraw_notice.links" 로 바꿀 수 있음.
 상태는 data/withdraw_notice.json (재시작해도 같은 날 알림을 또 보내지 않게)
 🦀 Rust 서버가 맡고 있으면 (/rs/health jobs 에 "withdraw") 정기 알림 · 출금 확인 · 큰 수익 알림 · 상태 파일은 Rust 가
-   새 입금 알림 · 기부 몫 · /출금 명령은 여기 그대로
+   새 입금 알림 · 기부 몫은 여기 그대로 · /출금 명령도 Rust 가 (보기 src/withdraw.rs cmd · 설정 바꾸기 src/tgset.rs - 저장은 /internal/save) - Rust 가 없으면 여기 cmd
 """
 from __future__ import annotations
 

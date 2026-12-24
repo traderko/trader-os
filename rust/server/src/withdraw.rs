@@ -1,7 +1,7 @@
 //! 💸 출금 알림 (services/withdraw_notice.py 의 정기 알림 · 큰 수익 알림) + 출금 가능액 계산 (api/account_router.get_withdraw_rule)
 //!   장 바뀌기 '알림 시각'(기본 30분) 전 · 출금이 잡히면 확인 · 오늘 실현 수익이 단계를 넘으면 큰 수익 알림
 //!   상태 data/withdraw_notice.json 은 Rust 가 맡은 동안 Rust 만 씀 · 보내기는 Python 중요도 규칙 그대로 (/internal/send-html)
-//!   새 입금 알림 · 기부 몫 (equity 기록이 잡은 것) · /출금 명령은 그대로 Python
+//!   /출금 보기 (cmd) 도 여기 · 새 입금 알림 · 기부 몫 (equity 기록이 잡은 것) · /출금 설정 바꾸기는 그대로 Python
 
 use crate::live::{fc, fsum};
 use crate::pyfmt::{g, truthy};
@@ -436,4 +436,103 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         check_once(&data, &http, &py).await;
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
+}
+
+/// 텔레그램 /출금 (/withdraw) 보기 - 지금 출금 가능액 · 알림 설정 보기 (services/withdraw_notice.cmd)
+///   설정을 바꾸는 말(알림 30 · 끄기 · 켜기 · 큰수익 30 …)은 None → Python
+pub async fn cmd(data: &Path, http: &reqwest::Client, arg: &str) -> Option<Vec<(String, Option<Value>)>> {
+    let words: Vec<String> = arg.replace('%', " ").split(crate::tgset::py_space).filter(|x| !x.is_empty()).map(String::from).collect();
+    let numlike = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_numeric() || c == '.');
+    let st = settings(data);
+    let onoff = |v: &str| ["끄기", "off", "켜기", "on"].contains(&v);
+    let w0 = words.first().map(|s| s.as_str()).unwrap_or("");
+    let v = words.get(1).map(|s| s.as_str()).unwrap_or("");
+    if w0 == "큰수익" || w0 == "big" {
+        if onoff(v) || numlike(v) {
+            return None;
+        }
+        return Some(vec![(big_view(&st), None)]);
+    }
+    if w0 == "알림" || w0 == "notice" {
+        if onoff(v) || numlike(v) {
+            return None;
+        }
+        return Some(vec![(notice_view(&st)?, None)]);
+    }
+    let accs = accounts(data);
+    if accs.is_empty() {
+        return Some(vec![("잠금을 켠 계좌가 없습니다.".into(), None)]);
+    }
+    let c = cfg(&st);
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+    let mut out = vec![];
+    for (aid, num_) in accs {
+        // Python 은 int(계좌 번호) 로 다시 찾음 - 숫자가 아니면 계산 실패
+        let t = num_.trim_matches(crate::tgset::py_space);
+        let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
+        let r = if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+            None
+        } else {
+            tokio::time::timeout(std::time::Duration::from_secs(20), rule(data, http, aid)).await.ok().flatten()
+        };
+        let Some(r) = r else {
+            out.push((format!("{}: 출금 가능액을 구하지 못했습니다 (MT5 연결 확인)", esc(&num_)), None));
+            continue;
+        };
+        let (t, kb) = message(&st, http, &c, aid, &num_, &r, "💸 지금 출금 가능").await;
+        out.push((t, if kb.as_object().map(|o| o.is_empty()).unwrap_or(true) { None } else { Some(kb) }));
+    }
+    Some(out)
+}
+
+fn kk(b: bool) -> &'static str {
+    if b { "켜짐" } else { "꺼짐" }
+}
+
+/// /출금 큰수익 보기 글
+pub fn big_view(st: &Value) -> String {
+    let c = cfg(st);
+    format!("🎉 큰 수익 출금 알림 {} · 오늘 실현 수익이 (시작 잔고 + 오늘 입금) 의 {}% · {}% · {}% … 넘을 때마다\n\
+             <i>바꾸기: /출금 큰수익 30 · /출금 큰수익 끄기 · /출금 큰수익 켜기</i>",
+            kk(c.big_enabled), g(c.big_pct), g(c.big_pct * 2.0), g(c.big_pct * 3.0))
+}
+
+/// /출금 알림 보기 글
+pub fn notice_view(st: &Value) -> Option<String> {
+    let c = cfg(st);
+    let end = next_day_start(now_s());
+    let refp = (end - 1) as f64;
+    let bounds = [("유로장 시작", crate::sess::session_open("euro", refp)?), ("미장 시작", crate::sess::session_open("us", refp)?), ("거래일 끝", end)];
+    let when: Vec<String> = bounds.iter().map(|(n, t)| format!("{n} {}", kst_hm(t - c.lead_min * 60))).collect();
+    Some(format!("💸 출금 알림 {} · 장 바뀌기 {}분 전\n{}\n🎉 큰 수익 알림 {} · {}% 마다\n\
+                  <i>바꾸기: /출금 알림 20 · /출금 알림 끄기 · /출금 알림 켜기 · /출금 큰수익 30 · /출금 큰수익 끄기</i>",
+                 kk(c.enabled), c.lead_min, when.join(" · "), kk(c.big_enabled), g(c.big_pct)))
+}
+
+/// /출금 큰수익 · 알림 을 바꾸는 말 → (설정 조각, 큰수익인지) · 아니면 None (withdraw_notice.cmd 와 같게)
+pub fn change_patch(arg: &str) -> Option<(Value, bool)> {
+    let words: Vec<String> = arg.replace('%', " ").split(crate::tgset::py_space).filter(|x| !x.is_empty()).map(String::from).collect();
+    let w0 = words.first().map(|s| s.as_str()).unwrap_or("");
+    let v = words.get(1).map(|s| s.as_str()).unwrap_or("");
+    let digits = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit());
+    if w0 == "큰수익" || w0 == "big" {
+        return match v {
+            "끄기" | "off" => Some((json!({"big_enabled": false}), true)),
+            "켜기" | "on" => Some((json!({"big_enabled": true}), true)),
+            _ if digits(&v.replacen('.', "", 1)) => {
+                let f: f64 = v.parse().ok()?;
+                f.is_finite().then(|| (json!({"big_pct": f, "big_enabled": true}), true))
+            }
+            _ => None,
+        };
+    }
+    if w0 == "알림" || w0 == "notice" {
+        return match v {
+            "끄기" | "off" => Some((json!({"enabled": false}), false)),
+            "켜기" | "on" => Some((json!({"enabled": true}), false)),
+            _ if digits(v) => Some((json!({"lead_min": v.parse::<i64>().ok()?, "enabled": true}), false)),
+            _ => None,
+        };
+    }
+    None
 }

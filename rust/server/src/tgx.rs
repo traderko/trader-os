@@ -175,6 +175,9 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let v = crate::zn::cmd_view(data, http, arg, now, now).await?;
         return Some(v.into_iter().map(|t| (t, None)).collect());
     }
+    if text.starts_with("/출금") || text.starts_with("/withdraw") {
+        return crate::withdraw::cmd(data, http, arg).await;     // 설정 바꾸기는 None → Python
+    }
     if text.starts_with("/날씨") || text.starts_with("/weather") {
         if !arg.trim_matches(crate::tgset::py_space).is_empty() {
             return None;                               // 켜기 · 끄기 · 시간 · 동네 정하기 · 도움말은 Python

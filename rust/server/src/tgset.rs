@@ -1,7 +1,7 @@
 //! 💬 텔레그램 설정 명령 (인자 있는 것) - Rust 가 인자를 읽어 바꿀 값을 정하고, 저장은 Python 에게 부탁 (POST /internal/save)
 //!   settings.json 은 Python 혼자 씀 (두 프로그램이 같이 쓰면 바꾼 것이 덮일 수 있어서) · 저장 규칙도 Python 모듈 그대로
 //!   그 뒤 보이는 글은 Rust 가 (src/alerts.rs 보기 글과 같음)
-//!   /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /알림방 (추가 · 지우기) · /비중 · /손실률
+//!   /출금 (큰수익 · 알림 바꾸기) · /자동손절 · /물타기 · /손절없음 · /트레일 · /목표 · /체결차트 · /장기 · /쌍봉 · /역방향 · /알림방 (추가 · 지우기) · /비중 · /손실률
 //! 조금이라도 애매하면 None → Python 이 원래대로
 
 use std::path::Path;
@@ -85,6 +85,13 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         return None;                                   // 다른 나라 숫자 글자 - Python 이 (숫자로 읽는 방식이 다를 수 있음)
     }
     let starts = |a: &str, b: &str| text.starts_with(a) || text.starts_with(b);
+    if starts("/출금", "/withdraw") {
+        // 큰수익 · 알림 바꾸기만 (보기 · 출금 가능액은 src/tgx.rs → withdraw::cmd)
+        let (p, big) = crate::withdraw::change_patch(arg)?;
+        save(c, json!({"mod": "withdraw_notice", "patch": p})).await?;
+        let st = settings(c.data)?;
+        return Some((if big { crate::withdraw::big_view(&st) } else { crate::withdraw::notice_view(&st)? }, None));
+    }
     if starts("/자동손절", "/autosl") {
         let w = strip_units(split(arg), &['배', '%', '초']);
         if !w.is_empty() {

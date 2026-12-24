@@ -2178,9 +2178,14 @@ pub fn note_json(data: &Path, key: &str) -> Option<Value> {
 
 /// journal.zone_boxes (지금 · 기억 쓰기) - 매물대 · 횡보 · AM · BOB 상자
 pub(crate) async fn zone_boxes_now(data: &Path, http: &reqwest::Client, aid: i64, g: &str, now: f64) -> Vec<Value> {
-    let mut boxes = vec![];
     let days = crate::zn::zones_days(data);
-    let Ok(Ok(z)) = tokio::time::timeout(std::time::Duration::from_secs(90), crate::zn::compute(http, aid, g, now, days, false)).await else { return boxes };
+    let Ok(Ok(z)) = tokio::time::timeout(std::time::Duration::from_secs(90), crate::zn::compute(http, aid, g, now, days, false)).await else { return vec![] };
+    boxes_of(&z)
+}
+
+/// journal.zone_boxes 의 상자 모양
+fn boxes_of(z: &ZR) -> Vec<Value> {
+    let mut boxes = vec![];
     for b in &z.boxes {
         boxes.push(json!({"t0": b.t0, "lo": b.lo, "hi": b.hi, "kind": if b.range { "range" } else { "box" }, "label": if b.range { "횡보" } else { "매물대" }}));
     }
@@ -2214,4 +2219,98 @@ pub async fn live_boxes(data: &Path, http: &reqwest::Client, aid: i64, g: &str, 
     let closed: Vec<crate::zn::Bar> = c1h.into_iter().filter(|c| ((c.t + 3600) as f64) <= now).collect();
     let lv: Vec<Value> = crate::zn::key_levels(&closed).into_iter().map(|(n, p)| json!({"name": n, "price": p})).collect();
     Some(json!({"group": g, "boxes": out, "levels": lv}))
+}
+
+/// journal._lead (1분봉 - _m1 로)
+async fn lead_m1(data: &Path, http: &reqwest::Client, st: &Value, aid: i64, g: &str, end: f64, t_need: f64, now: f64) -> Option<Vec<B>> {
+    let mut back = 125.0 * 60.0 * 1.3;
+    let mut cs = vec![];
+    for _ in 0..4 {
+        cs = m1(data, http, st, aid, g, t_need - back, end, now).await?;
+        if cs.iter().filter(|c| (c.t as f64) < t_need).count() >= 125 || back > 40.0 * 86400.0 {
+            break;
+        }
+        back += 3.0 * 86400.0;
+    }
+    Some(cs)
+}
+
+/// 웹 GET /journal/chart/{key}?tf=&money= (journal.chart_data) - Err((상태, 글)) · Ok(None) = Python 이 (봉을 못 받음)
+pub async fn chart_json(data: &Path, http: &reqwest::Client, key: &str, tf: &str, money: bool, now: f64) -> Result<Option<Value>, (u16, String)> {
+    let Some((before, after, sec)) = (match tf { "1m" => Some((3.0 * 3600.0, 2.0 * 3600.0, 60.0)), "5m" => Some((14.0 * 3600.0, 8.0 * 3600.0, 300.0)), "1h" => Some((10.0 * 86400.0, 3.0 * 86400.0, 3600.0)), _ => None }) else {
+        return Err((404, "잘못된 요청".into()));
+    };
+    if !key_ok(key) {
+        return Err((404, "잘못된 요청".into()));
+    }
+    let Ok(st) = crate::settings::get(data) else { return Ok(None) };
+    let p: Vec<&str> = key.split('_').collect();
+    let ds = p[0];
+    let (y, mo, d) = (ds[..4].parse::<i64>().unwrap_or(0), ds[4..6].parse::<i64>().unwrap_or(0), ds[6..].parse::<i64>().unwrap_or(0));
+    if !(1..=12).contains(&mo) || d < 1 || y < 1 {
+        return Ok(None);
+    }
+    let day = crate::lock::days_from_civil(y, mo, d);
+    if crate::lock::civil_from_days(day) != (y, mo, d) {
+        return Ok(None);                               // Python: 날짜 오류 (500)
+    }
+    let Ok(aid) = p[1].parse::<i64>() else { return Ok(None) };
+    let g = p[2].to_string();
+    let (f, t) = day_range(day);
+    let Some(tr) = trades_for(data, &st, f, t, Some(aid).filter(|x| *x != 0)) else { return Ok(None) };
+    let ts = tr.into_iter().find(|x| x.0 == (aid, g.clone())).map(|x| x.1).unwrap_or_default();
+    let Some(sess) = sessions(&ts).into_iter().find(|s| sess_key(day, aid, &g, s) == key) else {
+        return Err((404, "그 묶음을 찾지 못했어요 (거래가 바뀌었으면 목록을 새로 여세요)".into()));
+    };
+    let t0 = sess.iter().map(|x| x.open).fold(f64::INFINITY, f64::min);
+    let t1 = sess.iter().map(|x| x.close).fold(f64::NEG_INFINITY, f64::max);
+    let end = now.min(t1 + after);
+    let cs: Vec<B> = if tf == "1m" {
+        match lead_m1(data, http, &st, aid, &g, end, t0 - before, now).await { Some(v) => v, None => return Ok(None) }
+    } else {
+        match lead(http, aid, &g, tf, end, t0 - before, sec, None).await { Ok(v) => to_b(&v), Err(_) => return Ok(None) }
+    };
+    let mut mm: Vec<B> = if tf == "1m" { cs.clone() } else { vec![] };
+    if mm.is_empty() {
+        match m1(data, http, &st, aid, &g, t0 - 120.0, t1 + 60.0, now).await { Some(v) => mm = v, None => return Ok(None) }
+    }
+    let Ok(c1h) = crate::zn::candles(http, aid, &g, "1h", t0 - 12.0 * 86400.0, t0).await else { return Ok(None) };
+    let h_before: Vec<Bar> = c1h.into_iter().filter(|c| ((c.t + 3600) as f64) <= t0).collect();
+    let lv = if h_before.is_empty() { vec![] } else { crate::zn::key_levels(&h_before) };
+    let csz = point_of(&st, &g);
+    let mut rs = rows(&sess);
+    let base: &[B] = if mm.is_empty() { &cs } else { &mm };
+    let rv = review(&g, &sess, &mut rs, base, csz, None, money);
+    let rvb = r_of(1.0, rv.bal);
+    let mut out_rows = vec![];
+    for (k, r) in rs.iter().enumerate() {
+        let (fav, adv) = excursion(r, base);
+        let pnl = crate::settings::py_round(r.pnl, 2);
+        let pnl_v = if money { json!(pnl) } else { match rvb { None => Value::Null, Some(x) => json!(crate::settings::py_round(pnl * x, 2)) } };
+        out_rows.push(json!({"n": k + 1, "side": r.side, "vol": crate::settings::py_round(r.vol, 2), "cnt": r.n, "open": r.open.trunc() as i64, "close": r.close.trunc() as i64,
+                             "po": r.po, "pc": r.pc, "pnl": pnl_v, "pt": crate::settings::py_round((r.pc - r.po) * dir(&r.side), 2),
+                             "fav": crate::settings::py_round(fav, 2), "adv": crate::settings::py_round(adv, 2), "x": crate::settings::py_round(r.x, 1), "over": r.over}));
+    }
+    let mut prev: Option<f64> = None;
+    let mut candles = vec![];
+    for c in &cs {
+        let o = match c.o { Some(o) => Some(o), None => if prev.is_some() { prev } else { c.c } };
+        candles.push(json!({"time": c.t, "open": o, "high": c.h, "low": c.l, "close": c.c}));
+        prev = c.c;
+    }
+    let days = crate::zn::zones_days(data);
+    let mut boxes = match tokio::time::timeout(std::time::Duration::from_secs(90), crate::zn::compute_c(http, aid, &g, t0, days, false, false)).await {
+        Ok(Ok(z)) => boxes_of(&z),
+        _ => vec![],
+    };
+    match ob_boxes(http, aid, &g, if tf == "1h" { t0 - 86400.0 } else { t0 - before }, end).await {
+        Some(b) => boxes.extend(b),
+        None => return Ok(None),
+    }
+    let bal = if rv.bal != 0.0 { json!(rv.bal) } else { json!(0) };
+    Ok(Some(json!({"group": g, "label": label_of(&g), "tf": tf, "digits": if g == "gold" || g == "oil" { 2 } else { 1 }, "boxes": boxes,
+                   "t0": t0.trunc() as i64, "t1": t1.trunc() as i64, "candles": candles, "trades": out_rows,
+                   "levels": lv.into_iter().map(|(n, p)| json!({"name": n, "price": p})).collect::<Vec<_>>(),
+                   "lines": rv.lines, "good": rv.good, "bad": rv.bad, "account": acc_names(data, aid).0, "bal": bal,
+                   "unit": if money { "$" } else { "R" }, "offline": false})))
 }

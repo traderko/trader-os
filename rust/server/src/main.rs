@@ -63,6 +63,8 @@ mod et;
 mod sc;
 mod jn;
 mod lc;
+mod an;
+mod gp;
 mod simu;
 mod lsnap;
 mod ck;
@@ -119,7 +121,10 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "chart_font": chart::font_ok(),
         "trades_shadow": {"same": tshadow::SAME.load(std::sync::atomic::Ordering::SeqCst), "diff": tshadow::DIFF.load(std::sync::atomic::Ordering::SeqCst), "skip": tshadow::SKIP.load(std::sync::atomic::Ordering::SeqCst), "recorded": tshadow::RECORDED.load(std::sync::atomic::Ordering::SeqCst)},
         // Python 이 이 주소들은 Rust 에게 먼저 넘김 (main.py _RustFirst) - Rust 가 실패하면 Python 이 답함. Rust 쪽 주소는 앞에 /rs
-        "routes": ROUTES.iter().chain(WATCH.iter()).collect::<Vec<_>>(),
+        "routes": ROUTES.iter().chain(WATCH.iter()).chain(ONCE.iter()).collect::<Vec<_>>(),
+        // 🧱 주문 주소 - Python 은 Rust 의 답(오류 포함)을 그대로 · Rust 가 409(아무것도 안 함)일 때만 Python 이 (main.py _RustFirst)
+        //   그래서 이 주소의 Rust 처리는 워커에 주문을 보내기 전에만 409 를 낼 수 있음
+        "once": ONCE,
         "watch": WATCH,
         "shadow": SHADOW,
     }))
@@ -587,7 +592,13 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 50] = [
+/// 🧱 주문 주소 (주문을 넣는 것) - Rust 가 받으면 끝까지 Rust · 실패해도 Python 이 다시 하지 않음
+const ONCE: [&str; 0] = [];
+
+const ROUTES: [&str; 53] = [
+    "POST /analysis/{account_number}/excursions",
+    "GET /analysis/{account_number}",
+    "GET /journal/chart/{key}",
     "GET /live/{account_number}/boxes",
     "GET /live/{account_number}/scenario",
     "GET /live/{account_number}/edge",
@@ -1526,6 +1537,83 @@ async fn live_boxes(State(s): State<Shared>, axum::extract::Path(n): axum::extra
     }
 }
 
+/// 📈 GET /rs/journal/chart/{key}?tf=&money= - 일지 탭 조작 차트 데이터 (src/jn.rs chart_json)
+async fn journal_chart(State(s): State<Shared>, axum::extract::Path(key): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Some(money) = q_bool(&q, "money") else { return err(StatusCode::CONFLICT, "Python 이") };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "5m".into());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match jn::chart_json(&s.data, &s.http, &key, &tf, money, now).await {
+        Ok(Some(v)) => Json(v).into_response(),
+        Ok(None) => err(StatusCode::CONFLICT, "Python 이"),
+        Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::NOT_FOUND), &m),
+    }
+}
+
+/// 📊 GET /rs/analysis/{번호}?from_ts=&to_ts=&tf=&refresh= - 분석 탭 (src/an.rs) · 오래 걸리면 {pending, progress}
+async fn analysis(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Some(Some(f)), Some(Some(t)), Some(refresh)) = (q.get("from_ts").map(|_| q_int(&q, "from_ts", 0)), q.get("to_ts").map(|_| q_int(&q, "to_ts", 0)), q_bool(&q, "refresh")) else {
+        return err(StatusCode::CONFLICT, "Python 이");
+    };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "5m".into());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match an::get(&s.data, &s.http, id, f, t, &tf, refresh, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📊 POST /rs/analysis/{번호}/excursions body {rows} - TV 코드용 최대 평가이익 · 손실 (src/an.rs) · 오래 걸리면 {pending, progress}
+async fn analysis_ex(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q, body: axum::body::Bytes) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(rows) = an::parse_rows(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이") };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match an::excursions(&s.data, &s.http, id, rows, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🧱 POST /rs/accounts/{번호}/grid/plan - 구간매매 미리보기 (주문 안 함 · src/gp.rs) · 120이평 구간 · 애매하면 409
+async fn grid_plan(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, body: axum::body::Bytes) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이") };
+    match gp::make_plan(&s.data, &s.http, id, &body).await {
+        Ok(p) => Json(Value::Object(p)).into_response(),
+        Err(gp::GE::Invalid(m, data)) => {
+            let mut o = serde_json::Map::new();
+            o.insert("invalid".into(), json!(m));
+            for (k, v) in data {
+                o.insert(k, v);
+            }
+            Json(Value::Object(o)).into_response()
+        }
+        Err(gp::GE::Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"detail": m}))).into_response(),
+        Err(gp::GE::Py) => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🧱 GET /rs/accounts/{번호}/grid/detail?magic= - 구간매매 묶음 상세 (src/gp.rs detail) · 애매하면 409
+async fn grid_detail(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(m) = q.get("magic").filter(|v| { let t = v.strip_prefix('-').unwrap_or(v); !t.is_empty() && t.len() < 16 && t.chars().all(|c| c.is_ascii_digit()) }).and_then(|v| v.parse::<i64>().ok()) else {
+        return err(StatusCode::CONFLICT, "Python 이");
+    };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이") };
+    match gp::detail(&s.data, &s.http, id, m).await {
+        Ok(v) => Json(v).into_response(),
+        Err(gp::GE::Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"detail": m}))).into_response(),
+        Err(_) => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
 /// 📍 GET /rs/zones/compute?aid=&group=&days=&fresh= - 매물대 (Rust 가 기억한 결과를 Python 도 같이 쓰게 · zones.compute 모양)
 async fn zones_compute(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
     let (Some(Some(aid)), Some(g), Some(Some(days))) = (q.get("aid").map(|x| x.parse::<i64>().ok()), q.get("group").cloned(), q.get("days").map(|x| x.parse::<i64>().ok())) else {
@@ -2060,6 +2148,11 @@ fn app(state: Shared) -> Router {
         .route("/rs/zones/compute", get(zones_compute))
         .route("/rs/live/{account_number}/edge", get(live_edge))
         .route("/rs/live/{account_number}/boxes", get(live_boxes))
+        .route("/rs/journal/chart/{key}", get(journal_chart))
+        .route("/rs/analysis/{account_number}", get(analysis))
+        .route("/rs/accounts/{account_number}/grid/plan", axum::routing::post(grid_plan))
+        .route("/rs/accounts/{account_number}/grid/detail", get(grid_detail))
+        .route("/rs/analysis/{account_number}/excursions", axum::routing::post(analysis_ex))
         .route("/rs/live/{account_number}/scenario", get(live_scenario))
         .route("/rs/accounts/{account_number}/simulate", get(simulate))
         .route("/rs/live/{account_number}/at", get(live_at))

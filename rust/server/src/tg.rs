@@ -196,7 +196,13 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         if let Some(msgs) = crate::tgx::handle(&data, &http, &text, &arg, None).await {
                             let mut sent = vec![];
                             for (t, kb) in msgs {
-                                if let Some(m) = send(&tg, &base, &token, &cid, &t, kb).await {
+                                // 복사 버튼이 안 되는 앱이면 버튼 없이 다시 (withdraw_notice.cmd 와 같게)
+                                let copy = kb.as_ref().map(|k| k.to_string().contains("\"copy_text\"")).unwrap_or(false);
+                                let mut m = send(&tg, &base, &token, &cid, &t, kb).await;
+                                if m.is_none() && copy {
+                                    m = send(&tg, &base, &token, &cid, &t, None).await;
+                                }
+                                if let Some(m) = m {
                                     sent.push(json!([cid, m]));
                                 }
                             }
