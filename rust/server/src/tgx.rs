@@ -1,5 +1,5 @@
 //! 💬 텔레그램 보기 명령 중 시세를 물어 계산하는 것 (여러 메시지) - 계산을 다 끝낸 뒤 보냄 (하나라도 실패하면 None → Python 이 원래대로)
-//!   /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
+//!   /매물대 [종목] [N일] · /날씨 · /시나리오 [종목] · /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
 
 use serde_json::Value;
 use std::path::Path;
@@ -82,6 +82,30 @@ async fn edge(data: &Path, http: &reqwest::Client, arg: &str, at: Option<f64>) -
 
 /// (소문자 명령 글, 인자) → 보낼 메시지들
 pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Msgs> {
+    if (text.starts_with("/매물대") || text.starts_with("/zones")) && !text.starts_with("/매물대방") {
+        let now = at.unwrap_or_else(now_s);
+        let v = crate::zn::cmd_view(data, http, arg, now, now).await?;
+        return Some(v.into_iter().map(|t| (t, None)).collect());
+    }
+    if text.starts_with("/날씨") || text.starts_with("/weather") {
+        if !arg.trim_matches(crate::tgset::py_space).is_empty() {
+            return None;                               // 켜기 · 끄기 · 시간 · 동네 정하기 · 도움말은 Python
+        }
+        return Some(vec![(crate::weather::cmd_view(data, http).await?, None)]);
+    }
+    if text.starts_with("/시나리오") || text.starts_with("/scenario") {
+        let w = split(arg);
+        const SET: [&str; 8] = ["끄기", "off", "켜기", "on", "시간", "time", "피할구간", "avoid"];
+        if w.first().map(|x| SET.contains(&x.as_str())).unwrap_or(false) {
+            return None;                               // 켜기 · 끄기 · 시간 · 피할구간은 Python
+        }
+        let st = crate::settings::get(data).ok()?;
+        let gs: Vec<String> = w.iter().filter_map(|x| gkey(&st, x)).collect();
+        let t = crate::sc::cmd_text(data, http, if gs.is_empty() { None } else { Some(gs) }, at.unwrap_or_else(now_s)).await?;
+        let mut out: Msgs = vec![("🧭 주봉부터 1시간봉까지 보고 있어요…".into(), None)];
+        out.push((t.unwrap_or_else(|| "잠금을 켠 계좌가 없어 시세를 못 받아요".into()), None));
+        return Some(out);
+    }
     if text.starts_with("/예측") || text.starts_with("/forecast") {
         if !split(arg).is_empty() {
             return None;                               // 켜기 · 끄기 · 기록 · 내 예측 넣기는 Python

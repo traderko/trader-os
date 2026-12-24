@@ -807,6 +807,158 @@ fn ktr_val(data: &Path, g: &str, now: f64) -> String {
     match v.filter(|x| *x != 0.0) { Some(k) => format!(" · KTR {}", crate::live::fc(k, 1, false)), None => String::new() }
 }
 
+// ── 텔레그램 /매물대 [종목] [N일] 보기 (zones.cmd · text) ──
+fn md(ts: i64) -> String {
+    let k = ts + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(k.div_euclid(86400));
+    format!("{m:02}/{d:02}")
+}
+
+fn mdhm(ts: i64) -> String {
+    let k = ts + 9 * 3600;
+    let r = k.rem_euclid(86400);
+    format!("{} {:02}:{:02}", md(ts), r / 3600, r % 3600 / 60)
+}
+
+fn sgn1(x: f64) -> String {
+    format!("{}{:.1}", if x > 0.0 { "+" } else { "" }, x)
+}
+
+/// zones.text(r, price)
+fn view_text(st: &Value, g: &str, r: &R, days: i64, price: Option<f64>, kt: Option<f64>) -> String {
+    let atr = r.atr.unwrap_or(0.0);
+    let trend = match r.trend { Some("up") => "상승 ↗", Some("down") => "하락 ↘", _ => "-" };
+    let dist = |lo: f64, hi: f64| -> String {
+        let Some(p) = price else { return String::new() };
+        if atr == 0.0 {
+            return String::new();
+        }
+        if lo - NEAR * atr <= p && p <= hi + NEAR * atr {
+            return "  ← 여기".into();
+        }
+        let d = if lo > p { lo - p } else { hi - p };
+        format!("  {} ATR{}", sgn1(d / atr), kt.map(|k| format!(" · {} KTR", sgn1(d / k))).unwrap_or_default())
+    };
+    let ma = r.ma.filter(|m| *m != 0.0);
+    let head = format!("📊 <b>{} 매물대</b> · 최근 {days}거래일\n지금 {} · 1시간 120이평 {} ({trend}) · 1시간 ATR {}{}\n",
+        crate::et::esc(&label(st, g)), price.filter(|p| *p != 0.0).map(|p| pz(p, g)).unwrap_or("-".into()), ma.map(|m| pz(m, g)).unwrap_or("-".into()),
+        crate::live::fc(atr, 1, false), kt.map(|k| format!(" · KTR {}", crate::live::fc(k, 1, false))).unwrap_or_default());
+    let mut bx: Vec<&BoxZ> = r.boxes.iter().collect();
+    if let Some(p) = price {
+        let mut up: Vec<&BoxZ> = bx.iter().copied().filter(|b| b.lo > p).collect();
+        up.sort_by(|a, b| a.lo.partial_cmp(&b.lo).unwrap_or(std::cmp::Ordering::Equal));
+        let mut dn: Vec<&BoxZ> = bx.iter().copied().filter(|b| b.lo <= p).collect();
+        dn.sort_by(|a, b| b.hi.partial_cmp(&a.hi).unwrap_or(std::cmp::Ordering::Equal));
+        bx = up.into_iter().take(4).chain(dn.into_iter().take(4)).collect();
+    }
+    let mut items: Vec<(f64, Option<&BoxZ>)> = bx.iter().map(|b| (b.hi, Some(*b))).collect();
+    if let Some(m) = ma {
+        items.push((m, None));
+    }
+    items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut rows: Vec<String> = vec![];
+    let mut placed = price.is_none();
+    for (top, b) in items {
+        if !placed && price.unwrap() >= top {
+            rows.push(format!("── 지금 {} ──", pz(price.unwrap(), g)));
+            placed = true;
+        }
+        match b {
+            None => rows.push(format!("〰 120이평 {}{}", pz(top, g), dist(top, top))),
+            Some(b) => {
+                let when = md(b.t0) + &(if md(b.t0) == md(b.t1 - 1) { String::new() } else { format!("~{}", md(b.t1 - 1)) });
+                rows.push(format!("▭ {}~{}{}\n   {when} · {}시간{}{}", pz(b.lo, g), pz(b.hi, g), dist(b.lo, b.hi), b.n,
+                                  b.poc.filter(|x| *x != 0.0).map(|x| format!(" · 중심 {}", pz(x, g))).unwrap_or_default(), if b.ma { " · 이평 겹침" } else { "" }));
+            }
+        }
+    }
+    if !placed {
+        rows.push(format!("── 지금 {} ──", pz(price.unwrap(), g)));
+    }
+    let mut zs: Vec<&Peak> = r.zones.iter().collect();
+    zs.sort_by(|a, b| b.mid.partial_cmp(&a.mid).unwrap_or(std::cmp::Ordering::Equal));
+    let peaks: Vec<String> = zs.iter().map(|z| {
+        let n = (crate::settings::py_round(z.vol / 20.0, 0) as i64).max(1) as usize;
+        let bar = "█".repeat(n);
+        let pad = if n < 5 { " ".repeat(5 - n) } else { String::new() };
+        format!("{bar}{pad} {}{}{}", pz(z.mid, g), dist(z.lo, z.hi), if z.ma { " · 이평 겹침" } else { "" })
+    }).collect();
+    let mut body = format!("<b>▭ 박스</b> (1시간봉에서 옆으로 머문 구간)\n<pre>{}</pre>", crate::et::esc(&if rows.is_empty() { "없음".into() } else { rows.join("\n") }));
+    let pp = price.unwrap_or(0.0);
+    let mut us: Vec<&Z> = r.usrev.iter().collect();
+    us.sort_by(|a, b| ((a.lo + a.hi) / 2.0 - pp).abs().partial_cmp(&((b.lo + b.hi) / 2.0 - pp).abs()).unwrap_or(std::cmp::Ordering::Equal));
+    let mut us: Vec<&Z> = us.into_iter().take(4).collect();
+    us.sort_by(|a, b| b.hi.partial_cmp(&a.hi).unwrap_or(std::cmp::Ordering::Equal));
+    let us: Vec<String> = us.iter().map(|z| format!("{} {}~{}{} ({})", if z.side == -1 { "⤴ 지지" } else { "⤵ 저항" }, pz(z.lo, g), pz(z.hi, g), dist(z.lo, z.hi), mdhm(z.t))).collect();
+    if !us.is_empty() {
+        body += &format!("\n<b>미장 되돌림봉</b> (미장에서 방향을 꺾은 봉 · 지지면 매수 · 저항이면 매도 우위)\n<pre>{}</pre>", crate::et::esc(&us.join("\n")));
+    }
+    if !peaks.is_empty() {
+        body += &format!("\n<b>거래량 봉우리</b> (거래가 가장 많이 몰린 가격)\n<pre>{}</pre>", crate::et::esc(&peaks.join("\n")));
+    }
+    let tips = "\n<i>매물대 혼자서는 반등 · 뚫림이 반반입니다. 방향은 흐름이 정하고, 매물대는 들어갈 자리와 손절 자리를 알려 줍니다.\n매물대 · 이평 근처 진입이 어중간한 중간 진입보다 낫습니다.\n기간 바꾸기: /매물대 골드 60일 · 기본값 /매물대 기간 30</i>";
+    head + &body + tips
+}
+
+/// telegram_grid._group (symbols.group_of(word) is g 는 매번 새 dict 라 맞지 않음 - 이름이 똑같을 때만)
+fn grp(st: &Value, word: &str) -> Option<String> {
+    let w = word.to_lowercase();
+    let groups = match st.get("symbols") {
+        Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => a.clone(),
+        _ => return None,                              // 기본 묶음 이름 목록은 Python 에게 (확실하지 않음)
+    };
+    for g in groups {
+        let k = crate::settings::py_str(&g["key"]);
+        let mut names = vec![g["key"].clone(), g.get("label").cloned().unwrap_or(json!(""))];
+        names.extend(g.get("names").and_then(|x| x.as_array()).cloned().unwrap_or_default());
+        if names.iter().any(|x| crate::pyfmt::truthy(Some(x)) && crate::settings::py_str(x).to_lowercase() == w) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// (메시지들) · 설정 바꾸기 · 모르는 종목 · 계산 실패는 None → Python
+pub async fn cmd_view(data: &Path, http: &reqwest::Client, arg: &str, now: f64, wall: f64) -> Option<Vec<String>> {
+    let a = arg.trim_matches(crate::tgset::py_space);
+    for p in ["기간", "알림원", "웹훅", "진입알림", "진입 알림", "익절알림", "익절 알림", "차트", "알림"] {
+        if a.starts_with(p) {
+            return None;
+        }
+    }
+    let zst = load(data);
+    let st = crate::settings::get(data).ok()?;
+    let mut groups: Vec<String> = zst.get("groups")?.as_array()?.iter().map(crate::settings::py_str).collect();
+    let mut days = days_of(&zst);
+    let mut words: Vec<&str> = a.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect();
+    if words.iter().any(|w| w.chars().any(|c| c.is_numeric() && !c.is_ascii_digit())) {
+        return None;
+    }
+    let mut i = 0;
+    while i < words.len() {
+        let t = words[i].trim_end_matches('일');
+        if !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()) {
+            days = t.parse::<i64>().ok()?.clamp(5, 120);
+            words.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    let rest = words.join(" ");
+    if !rest.is_empty() {
+        groups = vec![grp(&st, &rest)?];
+    }
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let aid: i64 = c.query_row("SELECT id FROM accounts WHERE lock_enabled = 1 ORDER BY id LIMIT 1", [], |r| r.get(0)).ok()?;
+    let mut out = vec![];
+    for g in &groups {
+        let r = compute(http, aid, g, now, days, false).await.ok()?;
+        let price = price_now(http, aid, g, now, wall).await;
+        out.push(view_text(&st, g, &r, days, price, ktr_get(data, g, wall)));
+    }
+    Some(out)
+}
+
 pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
     let mut st = load(data);
     let alert = crate::pyfmt::truthy(st.get("alert"));

@@ -462,6 +462,34 @@ async fn all_text(data: &Path, http: &reqwest::Client, st: &Value, c: &Cfg, now:
     Some(parts.join("\n\n"))
 }
 
+/// 텔레그램 /시나리오 [종목] 보기 - (진행 안내, 카드 글) · 카드 하나라도 못 만들거나 4000자가 넘으면 None → Python 이 원래대로
+pub async fn cmd_text(data: &Path, http: &reqwest::Client, gs: Option<Vec<String>>, now: f64) -> Option<Option<String>> {
+    let st = crate::settings::get(data).ok()?;
+    let c = cfg(&st);
+    let Some(aid) = lock_aid(data) else { return Some(None) };
+    let gs: Vec<String> = match gs {
+        Some(g) => g,
+        None => match c.c.get("groups") {
+            Some(Value::Array(a)) if !a.is_empty() => a.iter().map(crate::settings::py_str).collect(),
+            Some(v) if crate::pyfmt::truthy(Some(v)) => return None,
+            _ => crate::et::cfg(&st).groups,
+        },
+    };
+    let mut parts = vec![];
+    for g in &gs {
+        let gi = crate::zn::group_info(&st, g);
+        let label = match gi.get("label") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => g.clone() };
+        parts.push(card(data, http, aid, g, &label, now, now).await.ok()?);
+    }
+    parts.push(format!("<i>마감한 봉 기준 · ⭐ = 강한 자리 · 칸 = 골드 10 · 나스닥 100포인트 · 아침 카드 {} (/시나리오 끄기 · 켜기 · 시간 08:30)</i>",
+                       if c.enabled { format!("매일 {:02}:{:02}", c.hour, c.minute) } else { "꺼짐".into() }));
+    let t = parts.join("\n\n");
+    if t.chars().count() > 4000 {
+        return None;                                   // 자르기는 Python (tg_text.cut)
+    }
+    Some(Some(t))
+}
+
 pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
     let Ok(st) = crate::settings::get(data) else { return };
     let c = cfg(&st);

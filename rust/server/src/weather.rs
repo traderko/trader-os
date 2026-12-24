@@ -201,6 +201,24 @@ fn save_sent(data: &Path, today: &str) {
     }
 }
 
+/// 텔레그램 /날씨 (인자 없이) - 오늘 날씨 + 아침 알림 상태 · 동네를 안 정했거나 못 가져오면 None → Python
+pub async fn cmd_view(data: &Path, http: &reqwest::Client) -> Option<String> {
+    let c = cfg(data)?;
+    if c.get("lat").map(|v| v.is_null()).unwrap_or(true) {
+        return None;
+    }
+    let (_, today, _) = kst_now();
+    let d = forecast(http, &c["lat"], &c["lon"]).await?;
+    let Some(Value::String(place)) = c.get("place").cloned() else { return None };
+    let text = weather_text(&place, &d, &today)?;
+    let state = if crate::pyfmt::truthy(c.get("enabled")) {
+        format!("매일 {:02}:{:02}", c.get("hour")?.as_i64()?, c.get("minute")?.as_i64()?)
+    } else {
+        "꺼짐 (/날씨 켜기)".into()
+    };
+    Some(format!("{text}\n\n<i>아침 알림: {state} · 바꾸기 /날씨 도움말</i>"))
+}
+
 pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
     let Some(c) = cfg(data) else { return };
     let (days, today, sec) = kst_now();
