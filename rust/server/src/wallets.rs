@@ -209,6 +209,33 @@ pub(crate) fn fernet_decrypt(data: &Path, token: &str) -> Option<String> {
     String::from_utf8(pt.to_vec()).ok()
 }
 
+/// Fernet 잠그기 (services/crypto.py CryptoService.encrypt) - 키가 없으면 None (Python 이 새로 만듦)
+pub(crate) fn fernet_encrypt(data: &Path, text: &str) -> Option<String> {
+    use aes::cipher::BlockEncryptMut;
+    let root = data.parent().unwrap_or(data);
+    let mut k = env_or_dotenv(root, "FERNET_KEY");
+    if k.is_empty() {
+        k = std::fs::read_to_string(data.join("secret.key")).ok()?.trim().to_string();
+    }
+    let e = base64::engine::general_purpose::URL_SAFE;
+    let key = e.decode(k.as_bytes()).ok()?;
+    if key.len() != 32 {
+        return None;
+    }
+    let mut iv = [0u8; 16];
+    getrandom::getrandom(&mut iv).ok()?;
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let ct = cbc::Encryptor::<aes::Aes128>::new_from_slices(&key[16..], &iv).ok()?.encrypt_padded_vec_mut::<Pkcs7>(text.as_bytes());
+    let mut body = vec![0x80u8];
+    body.extend_from_slice(&ts.to_be_bytes());
+    body.extend_from_slice(&iv);
+    body.extend_from_slice(&ct);
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&key[..16]).ok()?;
+    m.update(&body);
+    body.extend_from_slice(&m.finalize().into_bytes());
+    Some(e.encode(body))
+}
+
 /// (key, secret) - 관리 화면에서 넣은 것 우선, 없으면 .env
 fn binance_keys(data: &Path, raw: &Value) -> Option<(String, String)> {
     if let Some(enc) = raw.get("binance_enc").filter(|v| truthy(Some(v))).map(s_of) {
@@ -851,8 +878,186 @@ async fn view_text(data: &Path, http: &reqwest::Client) -> Option<String> {
     Some(crate::rp::cut(&l.join("\n")))
 }
 
+
+// ── /잔고 추가 · 삭제 · 알림 · 은행 (wallets.cmd 의 설정 바꾸기) ──
+
+enum Sub {
+    Py,
+    Say(String),        // 이 글만 (Python 의 ValueError · 알림 켜고 끄기)
+    SayView(String),    // 이 글 + 잔고 화면
+}
+
+const NET_KEYS: [&str; 10] = ["bsc", "eth", "polygon", "arbitrum", "base", "optimism", "avax", "tron", "sol", "btc"];
+
+fn guess_net(a: &str) -> &'static str {
+    for k in ["tron", "btc", "sol"] {
+        if valid_addr(k, a) {
+            return k;
+        }
+    }
+    if valid_addr("bsc", a) { "bsc" } else { "" }
+}
+
+fn nets_line() -> String {
+    NET_KEYS.join(" · ")
+}
+
+fn save_wallets(data: &Path, raw: &Value, lst: Option<&[(String, String, String)]>, notify: Option<bool>) -> Result<(), Result<String, ()>> {
+    let mut cur = match raw { Value::Object(m) => m.clone(), _ => Map::new() };
+    if let Some(lst) = lst {
+        let mut clean: Vec<Value> = vec![];
+        let mut seen: Vec<(String, String)> = vec![];
+        for (n, a, lb) in lst {
+            let a = a.trim().to_string();
+            let mut net = net_key(n);
+            if net.is_empty() {
+                net = guess_net(&a);
+            }
+            if net.is_empty() {
+                return Err(Ok(format!("네트워크를 고르세요: {}", a.chars().take(20).collect::<String>())));
+            }
+            if !valid_addr(net, &a) {
+                return Err(Ok(format!("{} 주소가 아닙니다: {}…", net_name(net), a.chars().take(24).collect::<String>())));
+            }
+            let key = (net.to_string(), a.to_lowercase());
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            clean.push(json!({"network": net, "address": a, "label": lb.trim().chars().take(30).collect::<String>()}));
+        }
+        cur.insert("list".into(), Value::Array(clean));
+        cur.shift_remove("bsc");
+    }
+    if let Some(on) = notify {
+        cur.insert("notify".into(), json!(on));
+    }
+    match crate::settings::update(data, &json!({"wallets": cur}), false, None) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(Err(())),
+    }
+}
+
+fn sub_cmd(data: &Path, w: &[&str]) -> Sub {
+    let st = settings(data);
+    let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return Sub::Py };
+    let cur: Vec<(String, String, String)> = list(&raw).into_iter().map(|x| (x.net.to_string(), x.addr, x.label)).collect();
+    let esc_all = |t: String| Sub::Say(esc(&t));
+    match w[0] {
+        "추가" | "add" => {
+            if w.len() < 2 {
+                return esc_all(format!("예) /잔고 추가 tron T… 지갑1 · /잔고 추가 eth 0x… 메타마스크\n네트워크: {}", nets_line()));
+            }
+            let n0 = net_key(w[1]);
+            let (addr, rest) = if !n0.is_empty() && w.len() > 2 { (w[2], &w[3..]) } else { (w[1], &w[2..]) };
+            let net = if n0.is_empty() { guess_net(addr) } else { n0 };
+            if net.is_empty() {
+                return esc_all(format!("주소 모양을 모르겠습니다. 네트워크를 앞에 붙여 주세요. 예) /잔고 추가 sol 주소\n네트워크: {}", nets_line()));
+            }
+            let mut lst = cur.clone();
+            let label = if rest.is_empty() { format!("지갑{}", cur.len() + 1) } else { rest.join(" ") };
+            lst.push((net.to_string(), addr.to_string(), label));
+            match save_wallets(data, &raw, Some(&lst), None) {
+                Ok(()) => Sub::SayView(format!("➕ {} 지갑 추가: {}", net_name(net), esc(&short(addr)))),
+                Err(Ok(m)) => esc_all(m),
+                Err(Err(())) => Sub::Py,
+            }
+        }
+        "삭제" | "del" | "remove" => {
+            let i: i64 = match w.get(1) {
+                Some(x) if !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()) => match x.parse::<i64>() { Ok(v) => v - 1, Err(_) => return Sub::Py },
+                Some(x) if x.chars().any(|c| c.is_numeric()) && x.chars().all(|c| c.is_numeric()) => return Sub::Py,   // 유니코드 숫자 - Python int() 오류
+                _ => -1,
+            };
+            if !(0..cur.len() as i64).contains(&i) {
+                let l: Vec<String> = cur.iter().enumerate().map(|(n, x)| format!("{}. {} {} {}", n + 1, net_name(net_key(&x.0)), esc(&x.2), short(&x.1))).collect();
+                return esc_all(format!("지울 번호를 붙여 주세요. 예) /잔고 삭제 1\n{}", if l.is_empty() { "(없음)".to_string() } else { l.join("\n") }));
+            }
+            let mut lst = cur.clone();
+            let gone = lst.remove(i as usize);
+            match save_wallets(data, &raw, Some(&lst), None) {
+                Ok(()) => Sub::SayView(format!("🗑 지갑 삭제: {} {} {}", net_name(net_key(&gone.0)), esc(&gone.2), short(&gone.1))),
+                Err(Ok(m)) => esc_all(m),
+                Err(Err(())) => Sub::Py,
+            }
+        }
+        "알림" | "notify" => {
+            let on = !(w.len() > 1 && ["끄기", "off"].contains(&w[1]));
+            match save_wallets(data, &raw, None, Some(on)) {
+                Ok(()) => Sub::Say(format!("입금 알림 {} (바이낸스 입금 · 개인 지갑 잔고 늘어남, 5분마다 확인)", if on { "켬" } else { "끔" })),
+                Err(_) => Sub::Py,
+            }
+        }
+        _ => bank_cmd(data, &st, w),
+    }
+}
+
+/// /잔고 은행 이름 금액 · /잔고 은행 이름 삭제 (banks.set_manual)
+fn bank_cmd(data: &Path, st: &Value, w: &[&str]) -> Sub {
+    let braw = match st.get("banks") { None | Some(Value::Null) => Map::new(), Some(v) if !truthy(Some(v)) => Map::new(), Some(Value::Object(m)) => m.clone(), _ => return Sub::Py };
+    if !truthy(braw.get("hook_token")) {
+        return Sub::Py;                                // banks.cfg() 가 hook_token 을 만들어 저장
+    }
+    let raw_manual: Vec<Value> = match braw.get("manual") { None | Some(Value::Null) => vec![], Some(v) if !truthy(Some(v)) => vec![], Some(Value::Array(a)) => a.clone(), _ => return Sub::Py };
+    // cfg()["manual"]
+    let mut manual: Vec<(String, f64, Value, String)> = vec![];
+    for m in &raw_manual {
+        let Value::Object(m) = m else { return Sub::Py };
+        let name = match m.get("name") { None => String::new(), Some(Value::String(s)) => s.clone(), Some(_) => return Sub::Py };
+        let amount = match m.get("amount") { Some(v) if truthy(Some(v)) => match v.as_f64() { Some(x) if v.is_number() => x, _ => return Sub::Py }, _ => 0.0 };
+        let via = match m.get("via") { Some(Value::String(s)) => s.clone(), Some(v) if !truthy(Some(v)) => String::new(), None => String::new(), Some(_) => return Sub::Py };
+        manual.push((name, amount, m.get("at").cloned().unwrap_or(Value::Null), via));
+    }
+    if w.len() < 3 {
+        let l: Vec<String> = manual.iter().map(|m| format!("{}  {}원", m.0, fc(m.1, 0, false))).collect();
+        return Sub::Say(esc(&format!("예) /잔고 은행 토스 1234000 · /잔고 은행 토스 삭제\n직접 입력한 은행:\n{}", if l.is_empty() { "(없음)".to_string() } else { l.join("\n") })));
+    }
+    let (name, val) = (w[1], w[2]);
+    // items = (이름, 금액, via, touch)
+    let (items, msg): (Vec<(String, f64, String, bool)>, String) = if val == "삭제" || val == "del" {
+        (manual.iter().filter(|m| m.0 != name).map(|m| (m.0.clone(), m.1, m.3.clone(), false)).collect(), format!("🗑 {} 지웠습니다", esc(name)))
+    } else {
+        let t = val.replace(',', "").replace('원', "");
+        let amt = match crate::pyfmt::float(&json!(t)) {
+            Some(Ok(x)) if x.is_finite() && t.is_ascii() => x,
+            Some(Err(())) if t.is_ascii() => return Sub::Say(esc("금액은 숫자로. 예) /잔고 은행 토스 1234000")),
+            _ => return Sub::Py,
+        };
+        let mut it: Vec<(String, f64, String, bool)> = manual.iter().filter(|m| m.0 != name).map(|m| (m.0.clone(), m.1, m.3.clone(), false)).collect();
+        it.push((name.to_string(), amt, String::new(), false));
+        (it, format!("🏦 {} {}원 저장", esc(name), fc(amt, 0, false)))
+    };
+    // set_manual
+    let mut old: std::collections::HashMap<String, Map<String, Value>> = std::collections::HashMap::new();
+    for m in &raw_manual {
+        if let Value::Object(m) = m {
+            let k = match m.get("name") { Some(Value::String(s)) => s.clone(), _ => continue };
+            old.insert(k, m.clone());
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let mut out = vec![];
+    for (nm, amt, via, touch) in items {
+        let n2: String = nm.trim().chars().take(20).collect();
+        if n2.is_empty() {
+            continue;
+        }
+        let prev = old.get(&n2);
+        let prev_amt = match prev.and_then(|p| p.get("amount")) { Some(v) if truthy(Some(v)) => match v.as_f64() { Some(x) if v.is_number() => x, _ => return Sub::Py }, _ => 0.0 };
+        let same = prev.is_some() && prev_amt == amt;
+        let at = if same && !touch { match prev.and_then(|p| p.get("at")) { Some(v) => v.clone(), None => return Sub::Py } } else { json!(now) };
+        out.push(json!({"name": n2, "amount": amt, "at": at, "via": via}));
+    }
+    let mut cur = braw.clone();
+    cur.insert("manual".into(), Value::Array(out));
+    match crate::settings::update(data, &json!({"banks": cur}), false, None) {
+        Ok(_) => Sub::SayView(msg),
+        Err(_) => Sub::Py,
+    }
+}
+
 /// /잔고 (/wallet) - false 면 Python
-pub async fn cmd(data: &Path, http: &reqwest::Client, tg: &reqwest::Client, base: &str, token: &str, cid: &str, arg: &str) -> bool {
+pub async fn cmd(data: &Path, http: &reqwest::Client, py: &str, tg: &reqwest::Client, base: &str, token: &str, cid: &str, arg: &str) -> bool {
     let w: Vec<&str> = arg.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect();
     if let Some(f) = w.first() {
         if ["목록", "list"].contains(f) {
@@ -864,10 +1069,169 @@ pub async fn cmd(data: &Path, http: &reqwest::Client, tg: &reqwest::Client, base
             return true;
         }
         if ["추가", "add", "삭제", "del", "remove", "은행", "bank", "알림", "notify"].contains(f) {
-            return false;                              // 설정을 바꾸는 것 - Python
+            if data.join("rust_save.off").exists() {
+                return false;
+            }
+            // 설정을 바꾸는 것 (wallets.save_cfg · banks.set_manual) - Rust 가 저장 → 확인 글 → 잔고 화면 (못 만들면 Python /internal/wallet-view)
+            return match sub_cmd(data, &w) {
+                Sub::Py => false,
+                Sub::Say(t) => {
+                    crate::tg::send(tg, base, token, cid, &t, None).await;
+                    true
+                }
+                Sub::SayView(t) => {
+                    crate::tg::send(tg, base, token, cid, &t, None).await;
+                    match view_text(data, http).await {
+                        Some(v) => { crate::tg::send(tg, base, token, cid, &format!("{v}\n\n<i>/잔고 추가 네트워크 주소 이름 · /잔고 삭제 번호 · /잔고 목록 · /잔고 은행 토스 1234000 · /잔고 알림 끄기</i>"), None).await; }
+                        None => { let _ = http.post(format!("{py}/internal/wallet-view")).json(&json!({"cid": cid})).timeout(Duration::from_secs(120)).send().await; }
+                    }
+                    true
+                }
+            };
         }
     }
     let Some(t) = view_text(data, http).await else { return false };
     crate::tg::send(tg, base, token, cid, &format!("{t}\n\n<i>/잔고 추가 네트워크 주소 이름 · /잔고 삭제 번호 · /잔고 목록 · /잔고 은행 토스 1234000 · /잔고 알림 끄기</i>"), None).await;
     true
+}
+
+// ── 🛠 관리 화면 지갑 탭 (api/admin_router.py wallets_put · services/wallets.py cfg · save_binance · save_cfg · banks.set_manual) ──
+
+/// wallets.cfg() - 화면용 (Secret 은 안 보냄)
+pub(crate) fn admin_cfg(data: &Path) -> Option<Value> {
+    let st = settings(data);
+    let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return None };
+    let lst: Vec<Value> = list(&raw).into_iter().map(|w| json!({"network": w.net, "address": w.addr, "label": w.label})).collect();
+    let (mut k, mut src) = (String::new(), "");
+    if let Some(enc) = raw.get("binance_enc").filter(|v| truthy(Some(v))) {
+        let enc = enc.as_str()?;
+        if let Some(d) = fernet_decrypt(data, enc).and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+            if truthy(d.get("key")) && truthy(d.get("secret")) {
+                k = d["key"].as_str()?.to_string();
+                src = "admin";
+            }
+        }
+    }
+    if src.is_empty() {
+        let root = data.parent().unwrap_or(data);
+        let (ek, es) = (env_or_dotenv(root, "BINANCE_API_KEY"), env_or_dotenv(root, "BINANCE_API_SECRET"));
+        if !ek.is_empty() && !es.is_empty() {
+            k = ek;
+            src = "env";
+        }
+    }
+    let masked = if k.is_empty() { String::new() } else {
+        let c: Vec<char> = k.chars().collect();
+        format!("{}…{}", c.iter().take(4).collect::<String>(), c[c.len().saturating_sub(4)..].iter().collect::<String>())
+    };
+    let nets: Map<String, Value> = NET_KEYS.iter().map(|n| (n.to_string(), json!(net_name(n)))).collect();
+    Some(json!({"list": lst, "notify": truthy(Some(raw.get("notify").unwrap_or(&json!(true)))), "binance": !k.is_empty(), "binance_src": src,
+                "binance_key": masked, "networks": nets}))
+}
+
+fn sect_of(st: &Value, k: &str) -> Option<Map<String, Value>> {
+    match st.get(k) { None | Some(Value::Null) => Some(Map::new()), Some(Value::Object(m)) => Some(m.clone()), Some(v) if !truthy(Some(v)) => Some(Map::new()), _ => None }
+}
+
+fn key_ok(s: &str) -> bool {
+    (20..=128).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// PUT /api/wallets (CODEF 키는 Python - 은행 연결 상태가 Python 메모리에 있음). None = Python 에게 (아무것도 안 바꿈)
+pub(crate) fn admin_put(data: &Path, b: &Map<String, Value>) -> Option<Value> {
+    if ["codef_clear", "codef_keys"].iter().any(|k| truthy(b.get(*k))) {
+        return None;
+    }
+    let pys = |v: Option<&Value>| -> Option<String> { match v { Some(x) if truthy(Some(x)) => x.as_str().map(|s| s.trim_matches(crate::tgset::py_space).to_string()), _ => Some(String::new()) } };
+    // ── 먼저 전부 확인 (하나라도 틀리면 Python 이 처음부터) ──
+    let bin = if truthy(b.get("binance_clear")) { Some(None) } else if truthy(b.get("binance_key")) || truthy(b.get("binance_secret")) {
+        let (k, s) = (pys(b.get("binance_key"))?, pys(b.get("binance_secret"))?);
+        if !key_ok(&k) || !key_ok(&s) {
+            return None;
+        }
+        Some(Some(fernet_encrypt(data, &serde_json::to_string(&json!({"key": k, "secret": s})).ok()?.replace("\",\"", "\", \"").replace("\":\"", "\": \""))?))
+    } else { None };
+    let st = settings(data);
+    let manual: Option<Vec<Value>> = match b.get("manual_banks") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            let braw = sect_of(&st, "banks")?;
+            let old: Vec<(Value, Value)> = match braw.get("manual") { Some(Value::Array(a)) => a.iter().map(|m| m.as_object().map(|o| (o.get("name").cloned().unwrap_or(Value::Null), m.clone()))).collect::<Option<_>>()?, Some(v) if truthy(Some(v)) => return None, _ => vec![] };
+            let now = (now_ms() / 1000) as i64;
+            let mut out = vec![];
+            for m in items {
+                let Value::Object(m) = m else { return None };
+                let name: String = pys(m.get("name"))?.chars().take(20).collect();
+                if name.is_empty() {
+                    continue;
+                }
+                let a = m.get("amount").cloned().unwrap_or(Value::Null);
+                let txt = match &a { Value::String(x) => x.clone(), Value::Number(_) => crate::settings::py_str(&a), _ => return None };
+                let amt = crate::pyfmt::float(&json!(txt.replace(',', "")))?.ok()?;
+                if !amt.is_finite() {
+                    return None;
+                }
+                let prev = old.iter().rev().find(|(n, _)| n == &json!(name)).map(|x| x.1.clone());
+                let same = match prev.as_ref().filter(|p| truthy(Some(p))) { Some(p) => { let pa = p.get("amount").filter(|v| truthy(Some(v))).cloned().unwrap_or(json!(0)); crate::pyfmt::float(&pa)?.ok()? == amt } None => false };
+                let at = if same && !truthy(m.get("touch")) { prev.as_ref()?.get("at")?.clone() } else { json!(now) };
+                let via = if m.contains_key("via") { m["via"].clone() } else { prev.as_ref().and_then(|p| p.get("via").cloned()).unwrap_or(json!("")) };
+                out.push(json!({"name": name, "amount": amt, "at": at, "via": via}));
+            }
+            Some(out)
+        }
+        _ => return None,
+    };
+    let lst: Option<Vec<Value>> = match b.get("list") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) => {
+            let mut clean = vec![];
+            let mut seen: Vec<(String, String)> = vec![];
+            for w in items {
+                let Value::Object(w) = w else { return None };
+                let n = match w.get("network") { Some(x) if truthy(Some(x)) => x.as_str()?.to_string(), _ => String::new() };
+                let a = match w.get("address") { Some(x) if truthy(Some(x)) => match x { Value::String(s) => s.clone(), Value::Array(_) | Value::Object(_) => return None, _ => crate::settings::py_str(x) }, _ => String::new() };
+                let a = a.trim_matches(crate::tgset::py_space).to_string();
+                let mut net = net_key(&n);
+                if net.is_empty() {
+                    net = guess_net(&a);
+                }
+                if net.is_empty() || !valid_addr(net, &a) {
+                    return None;
+                }
+                let key = (net.to_string(), a.to_lowercase());
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key);
+                let lb = match w.get("label") { Some(x) if truthy(Some(x)) => match x { Value::String(s) => s.clone(), Value::Array(_) | Value::Object(_) => return None, _ => crate::settings::py_str(x) }, _ => String::new() };
+                clean.push(json!({"network": net, "address": a, "label": lb.trim_matches(crate::tgset::py_space).chars().take(30).collect::<String>()}));
+            }
+            Some(clean)
+        }
+        _ => return None,
+    };
+    // ── 저장 (Python 과 같은 순서 · 같은 덩어리) ──
+    if let Some(bv) = bin {
+        let mut cur = sect_of(&settings(data), "wallets")?;
+        match bv {
+            None => { cur.shift_remove("binance_enc"); }
+            Some(e) => { cur.insert("binance_enc".into(), json!(e)); }
+        }
+        crate::settings::update(data, &json!({"wallets": cur}), false, None).ok()?;
+    }
+    if let Some(out) = manual {
+        let mut cur = sect_of(&settings(data), "banks")?;
+        cur.insert("manual".into(), Value::Array(out));
+        crate::settings::update(data, &json!({"banks": cur}), false, None).ok()?;
+    }
+    let mut cur = sect_of(&settings(data), "wallets")?;
+    if let Some(c) = lst {
+        cur.insert("list".into(), Value::Array(c));
+        cur.shift_remove("bsc");
+    }
+    if let Some(n) = b.get("notify").filter(|v| !v.is_null()) {
+        cur.insert("notify".into(), json!(truthy(Some(n))));
+    }
+    crate::settings::update(data, &json!({"wallets": cur}), false, None).ok()?;
+    admin_cfg(data)
 }

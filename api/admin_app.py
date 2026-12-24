@@ -28,6 +28,79 @@ OPEN_BROWSER = os.getenv("TRADEROS_OPEN_BROWSER", "1").strip().lower() not in ("
 ALREADY_OPEN_WAIT = 8   # 이미 열려 있던 관리 화면 탭이 다시 붙는지 기다리는 시간(초)
 
 admin_app = FastAPI(title="TraderOS 관리", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+class _AdminRustFirst:
+    """🦀 관리 API 도 Rust 먼저 (rust/server/src/admin.rs) - Rust /rs/health 의 routes 에 '/admin/api/…' 로 적힌 것만
+    로그인 검사(admin_remote.check)를 여기서 먼저 하고, 통과하면 Rust 에게 · Rust 가 2xx 가 아니면 Python 이 원래대로
+    (8100 직접 · :8000/admin 둘 다 이 앱을 지나감)
+    바꾸는 요청(PUT · POST · PATCH · DELETE)도 같음 - Rust 는 아무것도 안 바꿨을 때만 2xx 가 아닌 답을 냄 (그래서 Python 이 다시 해도 한 번)"""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        method = scope.get("method")
+        if scope["type"] != "http" or method not in ("GET", "PUT", "POST", "PATCH", "DELETE") or not path.startswith("/api/"):
+            return await self.app(scope, receive, send)
+        try:
+            from services import rust_server
+            hit = await rust_server.route_for(method, "/admin" + path)
+        except Exception:
+            hit = False
+        if not hit:
+            return await self.app(scope, receive, send)
+        try:
+            from starlette.requests import Request
+            from services import admin_remote
+            req = Request(scope)
+            ok, _, _ = admin_remote.check(req)
+            if ok and method != "GET" and not admin_remote.is_local(req) and not admin_remote.same_origin(req):
+                ok = False                           # 바꾸는 요청은 원래 규칙대로 (Python 이 판정)
+        except Exception:
+            ok = False
+        if not ok:                                   # 거절 글은 Python 이 원래대로
+            return await self.app(scope, receive, send)
+        body = b""
+        if method != "GET":
+            more = True
+            while more:
+                m = await receive()
+                body += m.get("body", b"")
+                more = m.get("more_body", False)
+        r = None
+        try:
+            from services.worker_client import shared_client
+            qs = scope.get("query_string", b"").decode("latin-1")
+            hdr = {"Content-Type": "application/json", "x-admin-local": "1" if admin_remote.is_local(req) else "0",
+                   "x-admin-via": str(scope.get("traderos_via") or "")}
+            r = await shared_client().request(method, f"{rust_server.BASE}/rs/admin{path}" + (f"?{qs}" if qs else ""),
+                                              content=body if method != "GET" else None, headers=hdr, timeout=120)
+            if not (200 <= r.status_code < 300):
+                r = None
+        except Exception:
+            r = None
+        if r is None:
+            rust_server.FIRST["python"] += 1
+            sent = False
+
+            async def replay():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": body, "more_body": False}
+                return await receive()
+            return await self.app(scope, replay if method != "GET" else receive, send)
+        rust_server.FIRST["rust"] += 1
+        await send({"type": "http.response.start", "status": r.status_code,
+                    "headers": [(b"content-type", r.headers.get("content-type", "application/json").encode()),
+                                (b"content-length", str(len(r.content)).encode()), (b"x-served-by", b"rust")]
+                               + ([(b"location", r.headers["location"].encode())] if r.headers.get("location") else [])})
+        await send({"type": "http.response.body", "body": r.content})
+
+
+admin_app.add_middleware(_AdminRustFirst)
 admin_app.include_router(admin_router.login_router)   # 로그인 화면·로그인 (원격일 때 로그인 전에도 열림)
 admin_app.include_router(admin_router.router)
 

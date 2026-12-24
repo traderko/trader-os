@@ -9,7 +9,7 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.76.0"
+version = "0.77.0"
 edition = "2021"
 
 [dependencies]
@@ -25,6 +25,7 @@ cbc = { version = "0.1", features = ["alloc"] }
 hmac = "0.12"    # 바이낸스 서명 · Fernet 확인
 sha2 = "0.10"
 base64 = "0.22"
+getrandom = "0.2"   # 🛠 관리 화면 비밀번호 소금 · 로그인 키 (Python secrets 와 같은 OS 난수)
 tiny-skia = "0.11"   # 🖼 차트 그림 (src/chart.rs) - matplotlib 대신
 ab_glyph = "0.2"    # 차트 글자 (맑은 고딕)
 

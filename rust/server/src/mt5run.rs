@@ -198,6 +198,79 @@ fn spawn_terminal(data: &Path, aid: i64, terminal_path: &Path) -> Result<u32, St
     Ok(pid)
 }
 
+
+/// 데이터 폴더 logs 의 가장 새 로그 (경로, 크기)
+fn newest_log(dd: &Path) -> Option<(PathBuf, u64)> {
+    let mut v: Vec<(std::time::SystemTime, PathBuf, u64)> = std::fs::read_dir(dd.join("logs")).ok()?.flatten()
+        .filter_map(|e| { let m = e.metadata().ok()?; let p = e.path(); (p.extension()? == "log" && p.file_stem()?.to_string_lossy().chars().all(|c| c.is_ascii_digit())).then_some((m.modified().ok()?, p, m.len())) })
+        .collect();
+    v.sort();
+    v.pop().map(|x| (x.1, x.2))
+}
+
+/// 로그에서 from 바이트 뒤 (UTF-16 이면 풀어서)
+fn log_since(p: &Path, from: u64) -> String {
+    let Ok(b) = std::fs::read(p) else { return String::new() };
+    let utf16 = b.starts_with(&[0xff, 0xfe]);
+    let start = (from as usize).min(b.len());
+    let start = if utf16 { (start.max(2)) & !1 } else { start };
+    let body = &b[start..];
+    if utf16 {
+        let u: Vec<u16> = body.chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&u)
+    } else {
+        String::from_utf8_lossy(body).to_string()
+    }
+}
+
+/// 띄운 뒤 MT5 가 스스로 업데이트(LiveUpdate)하면 - config.ini 없이 다시 켜져 tradeLock EA · 로그인이 빠짐
+///   → 업데이트가 끝나 새로 켜질 때까지 기다렸다가 창 닫기로 끄고 config.ini 로 한 번 더 띄움 (2026-12-25 build 6410 때 겪음)
+fn spawn_checked(data: &Path, aid: i64, terminal_path: &Path, dd: Option<&Path>) -> Result<u32, String> {
+    let before = dd.and_then(newest_log);
+    let pid = spawn_terminal(data, aid, terminal_path)?;
+    let Some(dd) = dd else { return Ok(pid) };
+    let t0 = Instant::now();
+    let mut updating = false;
+    while t0.elapsed().as_secs() < 25 {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some((p, _)) = newest_log(dd) else { continue };
+        let from = match &before { Some((bp, n)) if *bp == p => *n, _ => 0 };
+        let t = log_since(&p, from);
+        if t.contains("LiveUpdate") {
+            updating = true;
+            break;
+        }
+        if t.contains("authorized on") || t.contains("tradeLock") {
+            return Ok(pid);
+        }
+    }
+    if !updating {
+        return Ok(pid);
+    }
+    eprintln!("[ea] account={aid} MT5 가 스스로 업데이트 중 - 끝나고 다시 켜지면 config.ini 로 한 번 더 띄웁니다");
+    let t1 = Instant::now();
+    let mut newpid = None;
+    while t1.elapsed().as_secs() < 240 {
+        std::thread::sleep(Duration::from_secs(3));
+        if let Some(np) = find_running(terminal_path) {
+            if np != pid || !alive(pid) {
+                newpid = Some(np);
+                break;
+            }
+        }
+    }
+    let Some(np) = newpid else {
+        eprintln!("[ea] account={aid} 업데이트 뒤 MT5 가 다시 켜지지 않았습니다 - config.ini 로 띄웁니다");
+        return spawn_terminal(data, aid, terminal_path);
+    };
+    std::thread::sleep(Duration::from_secs(8));         // 업데이트 뒤 첫 실행이 자리 잡게
+    if !close_terminal(np, 30.0) {
+        return Err("MT5 업데이트 뒤 다시 켜진 MT5 가 꺼지지 않습니다. 작업 관리자에서 terminal64.exe 를 직접 끈 뒤 [MT5 재시작]을 눌러 주세요.".into());
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    spawn_terminal(data, aid, terminal_path)
+}
+
 fn wait_data_dir(terminal_dir: &Path, secs: u64, root: &Path) -> Option<PathBuf> {
     let t0 = Instant::now();
     while t0.elapsed().as_secs() < secs {
@@ -234,7 +307,7 @@ pub fn launch(data: &Path, aid: i64, terminal_path: &Path) -> Result<u32, String
     }
     if let Some(dd) = &data_dir {
         mt5::prepare(data, aid, dd, &terminal_dir, false, &root);
-        return spawn_terminal(data, aid, terminal_path);
+        return spawn_checked(data, aid, terminal_path, Some(dd));
     }
     let pid = spawn_terminal(data, aid, terminal_path)?;
     let Some(dd) = wait_data_dir(&terminal_dir, 90, &root) else {
@@ -248,7 +321,7 @@ pub fn launch(data: &Path, aid: i64, terminal_path: &Path) -> Result<u32, String
         force_kill(pid);
     }
     mt5::prepare(data, aid, &dd, &terminal_dir, false, &root);
-    spawn_terminal(data, aid, terminal_path)
+    spawn_checked(data, aid, terminal_path, Some(&dd))
 }
 
 /// _restart_terminal_blocking - 떠 있으면 창 닫기로 끄고 다시 띄움
@@ -261,4 +334,34 @@ pub fn restart(data: &Path, aid: i64, terminal_path: &Path) -> Result<u32, Strin
         std::thread::sleep(Duration::from_secs(2));
     }
     launch(data, aid, terminal_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_update_seen_in_new_part() {
+        let dir = std::env::temp_dir().join("mt5run_t");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let Ok(src) = std::fs::read("/mnt/user-data/uploads/Terminal/7D519EE86B2BB0DE09751688362B3D72/logs/20261225.log") else { return };   // 실제 MT5 로그가 있는 곳에서만
+        // 00:32:47 까지 (끄기) 를 먼저, 그 뒤 (띄움 · LiveUpdate) 는 나중에 붙인 것처럼
+        let cut = {
+            let u: Vec<u16> = src[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let t = String::from_utf16_lossy(&u);
+            let i = t.find("00:32:52").unwrap();
+            let head: String = t[..t[..i].rfind('\n').unwrap() + 1].to_string();
+            2 + head.encode_utf16().count() * 2
+        };
+        let p = dir.join("logs").join("20261225.log");
+        std::fs::write(&p, &src[..cut]).unwrap();
+        let (np, n) = newest_log(&dir).unwrap();
+        assert_eq!(np, p);
+        assert!(!log_since(&p, n).contains("LiveUpdate"));
+        std::fs::write(&p, &src).unwrap();
+        let t = log_since(&p, n);
+        assert!(t.contains("LiveUpdate"), "{t}");
+        assert!(!t.contains("removed"));
+    }
 }

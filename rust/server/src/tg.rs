@@ -273,7 +273,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     } else if (low.starts_with("/잔고") || low.starts_with("/wallet")) && !data.join("rust_wallet_cmd.off").exists() {
                         // 💰 /잔고 보기 · 목록 (src/wallets.rs cmd) - 설정 바꾸기 · CODEF 새로 부르기는 Python
                         let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
-                        did = crate::wallets::cmd(&data, &http, &tg, &base, &token, &cid, &arg).await;
+                        did = crate::wallets::cmd(&data, &http, &py, &tg, &base, &token, &cid, &arg).await;
                     } else if low.starts_with("/calc") {
                         // 🧮 /calc (src/tpos.rs calc) - 예상 손익 · 새 진입 계산 · 금액 → 가격
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);

@@ -93,6 +93,7 @@ mod cmp;
 mod mt5;
 mod mt5run;
 mod saves;
+mod admin;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -609,7 +610,12 @@ const ONCE: [&str; 8] = ["POST /lock/confirm", "POST /lock/manual-lock",
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 55] = [
+const ROUTES: [&str; 91] = [
+    "GET /admin/api/events",
+    "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets",
+    "PUT /admin/api/settings", "PUT /admin/api/no-avg", "PUT /admin/api/guidelines", "POST /admin/api/guidelines/to-phrases", "POST /admin/api/guidelines/test", "PUT /admin/api/alerts", "POST /admin/api/alerts/test", "GET /admin/api/access", "PUT /admin/api/access", "GET /admin/api/admin-remote", "PUT /admin/api/admin-remote",
+    "GET /admin/api/settings", "GET /admin/api/settings/defaults", "GET /admin/api/guidelines", "GET /admin/api/phrases/defaults", "GET /admin/api/no-avg", "GET /admin/api/alerts",
+    "GET /admin/api/logs", "GET /admin/api/logs/{name}", "GET /admin/api/brokers", "GET /admin/api/phrases",
     "GET /accounts/{account_number}/grid/detail",
     "POST /accounts/{account_number}/grid/plan",
     "POST /analysis/{account_number}/excursions",
@@ -2377,6 +2383,33 @@ fn app(state: Shared) -> Router {
             };
             Json(json!({"answer": ans, "pending": tgp::get(cid)})).into_response()
         }))
+        .route("/rs/admin/api/logs", get(admin::logs))
+        .route("/rs/admin/api/events", get(admin::events))
+        .route("/rs/admin/api/settings", get(admin::settings).put(admin::settings_put))
+        .route("/rs/admin/api/guidelines/to-phrases", axum::routing::post(admin::guidelines_to_phrases))
+        .route("/rs/admin/api/guidelines/test", axum::routing::post(admin::guidelines_test))
+        .route("/rs/admin/api/alerts/test", axum::routing::post(admin::alerts_test))
+        .route("/rs/admin/api/access", get(admin::access_get).put(admin::access_put))
+        .route("/rs/admin/api/admin-remote", get(admin::admin_remote_get).put(admin::admin_remote_put))
+        .route("/rs/admin/api/settings/defaults", get(admin::settings_defaults))
+        .route("/rs/admin/api/guidelines", get(admin::guidelines).put(admin::guidelines_put))
+        .route("/rs/admin/api/phrases/defaults", get(admin::phrase_defaults).post(admin::phrase_defaults_put))
+        .route("/rs/admin/api/no-avg", get(admin::no_avg).put(admin::no_avg_put))
+        .route("/rs/admin/api/alerts", get(admin::alerts).put(admin::alerts_put))
+        .route("/rs/admin/api/logs/{name}", get(admin::log_read))
+        .route("/rs/admin/api/brokers", get(admin::brokers))
+        .route("/rs/admin/api/phrases", get(admin::phrases).post(admin::phrase_add))
+        .route("/rs/admin/api/phrases/{id}", axum::routing::patch(admin::phrase_weight).delete(admin::phrase_delete))
+        .route("/rs/admin/api/phrases/to-guidelines", axum::routing::post(admin::phrases_to_guidelines))
+        .route("/rs/admin/api/accounts", axum::routing::post(admin::account_add))
+        .route("/rs/admin/api/accounts/{id}", axum::routing::patch(admin::account_edit).delete(admin::account_delete))
+        .route("/rs/admin/api/accounts/{id}/restart-mt5", axum::routing::post(admin::account_restart))
+        .route("/rs/admin/api/accounts/{id}/unlock", axum::routing::post(admin::account_unlock))
+        .route("/rs/admin/api/accounts/{id}/loss-limit-release", axum::routing::post(admin::loss_release))
+        .route("/rs/admin/api/accounts/{id}/loss-limit-reset", axum::routing::post(admin::loss_reset))
+        .route("/rs/admin/api/telegram/chats", get(admin::telegram_chats))
+        .route("/rs/admin/api/wallets", axum::routing::put(admin::wallets_put))
+        .route("/rs/admin/api/telegram/updates", get(admin::telegram_updates))
         .route("/rs/mt5/config", axum::routing::post(|State(s): State<Shared>| async move {
             // 🖥 config.ini · 프리셋 만들기 (src/mt5.rs) - data/rust_mt5.on 이 없으면 409 → Python 이 직접
             if !mt5run::enabled(&s.data) { return err(StatusCode::CONFLICT, "rust_mt5 꺼짐"); }
@@ -2419,7 +2452,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/debug/wallet", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
             let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
-            let r = wallets::cmd(&s.data, &s.http, &s.http, &base, "TEST", v["cid"].as_str().unwrap_or("-1"), v["arg"].as_str().unwrap_or("")).await;
+            let py = py_base();
+            let r = wallets::cmd(&s.data, &s.http, &py, &s.http, &base, "TEST", v["cid"].as_str().unwrap_or("-1"), v["arg"].as_str().unwrap_or("")).await;
             Json(json!({"r": r})).into_response()
         }))
         .route("/rs/debug/tgrid", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {

@@ -8,6 +8,7 @@
 
   이 PC 에서 직접 온 요청만 (리버스 프록시 · 밖에서 온 건 로그인했어도 403)
 """
+import httpx
 import asyncio
 
 from fastapi import APIRouter, HTTPException, Request
@@ -76,6 +77,98 @@ SAVERS = {
     "size_rule": ("services.size_rule", "save_cfg"), "float_loss": ("services.float_loss", "save_cfg"),
     "withdraw_notice": ("services.withdraw_notice", "save_cfg"),
 }
+
+
+# 🛠 관리 앱 (rust/server/src/admin.rs) - Rust 가 관리 화면 API 를 답할 때, Python 이 들고 있는 실행 상태만 물음
+#   (워커가 도는지 · 켜는 중 · 켜기 실패 글 · EA 가 마지막으로 물은 때 · 최근 봇 대화방 · 업데이트 확인 중 등)
+@router.get("/internal/admin-runtime-state")
+async def admin_runtime_state(request: Request):
+    _local(request)
+    from api import admin_app, admin_router as AR
+    from services import ea_status, updater
+    from services.telegram_live import recent_chats, status as tg_status
+    from services.telegram_service import TelegramService
+    procs = AR.RUNTIME.get("worker_procs") or {}
+    running = {}
+    for k, p in list(procs.items()):
+        try:
+            running[str(k)] = p is not None and p.poll() is None
+        except Exception:
+            running[str(k)] = False
+    ids = set(running) | {str(x) for x in AR.RUNTIME["starting"]} | {str(x) for x in AR.RUNTIME["start_errors"]}
+    try:
+        from db.session import AsyncSessionLocal
+        from sqlalchemy import select
+        from db.models.account import Account
+        async with AsyncSessionLocal() as db:
+            ids |= {str(a) for a in (await db.execute(select(Account.id))).scalars().all()}
+    except Exception:
+        pass
+    return {"running": running, "starting": sorted(AR.RUNTIME["starting"]), "start_errors": {str(k): v for k, v in AR.RUNTIME["start_errors"].items()},
+            "started_at": AR.RUNTIME["started_at"], "ea": {i: ea_status.state(int(i), AR.RUNTIME["started_at"]) for i in ids},
+            "web_app": AR.RUNTIME.get("web_app"), "telegram_enabled": TelegramService().enabled, "version": AR._version(),
+            "update_status": dict(updater.status), "recent_chats": list(reversed(recent_chats)), "tg_status": dict(tg_status),
+            "listening": admin_app._current.get("host"), "admin_port": admin_app.ADMIN_PORT,
+            "can_start": AR.RUNTIME.get("start_account") is not None, "can_restart": AR.RUNTIME.get("restart_terminal") is not None,
+            "terminal_dir_for": AR.RUNTIME.get("terminal_dir_for") is not None}
+
+
+@router.post("/internal/admin-runtime")
+async def admin_runtime(body: dict, request: Request):
+    """계좌 MT5 · 워커 켜기(start) · 끄기(stop) · MT5 재시작(restart_terminal) - 관리 화면과 같은 뒤에서 하기"""
+    _local(request)
+    from api import admin_router as AR
+    aid, action = int(body.get("account_id")), str(body.get("action") or "")
+    if action == "restart_terminal":
+        if aid in AR.RUNTIME["starting"]:
+            raise HTTPException(409, "이미 켜는 중입니다. 잠시 기다려 주세요.")
+        if AR.RUNTIME.get("restart_terminal") is None:
+            raise HTTPException(503, "이 서버에서는 MT5 재시작을 쓸 수 없습니다.")
+        AR._run_in_background(aid, start=True, action="restart_terminal")
+    elif action in ("start", "stop"):
+        AR._run_in_background(aid, start=action == "start")
+    else:
+        raise HTTPException(422, "action")
+    return {"ok": True}
+
+
+@router.post("/internal/admin-rebind")
+async def admin_rebind(request: Request):
+    """관리 화면 원격 접속을 켜고 끈 뒤 - 관리 서버를 새 주소로 다시 엶"""
+    _local(request)
+    from api import admin_app
+    asyncio.create_task(admin_app.rebind())
+    return {"ok": True}
+
+
+# 💰 /잔고 화면만 (Rust 가 /잔고 추가 · 삭제 · 은행을 저장한 뒤, 화면은 Rust 가 못 만들 때 - rust/server/src/wallets.rs)
+@router.post("/internal/wallet-cache-clear")
+async def wallet_cache_clear(request: Request):
+    """🦀 Rust 가 관리 화면 지갑 설정을 저장한 뒤 - 잔고 캐시 비움 (wallets.save_cfg 와 같게)"""
+    _local(request)
+    from services import wallets
+    wallets._cache.clear()
+    return {"ok": True}
+
+
+@router.post("/internal/wallet-view")
+async def wallet_view(body: dict, request: Request):
+    _local(request)
+    import html as _html
+    from services import wallets
+    from services.telegram_live import live, telegram_cfg
+    token, cid = telegram_cfg()["bot_token"], str(body.get("cid") or "")
+    if not token or not cid:
+        return {"ok": False}
+    wallets._cache.clear()
+    client = live._client or httpx.AsyncClient()
+    try:
+        d = await wallets.summary(refresh=True)
+    except Exception as e:
+        await live._send(client, token, cid, f"잔고 조회 실패: {_html.escape(str(e))[:200]}")
+        return {"ok": True}
+    await live._send(client, token, cid, wallets.text(d) + "\n\n<i>/잔고 추가 네트워크 주소 이름 · /잔고 삭제 번호 · /잔고 목록 · /잔고 은행 토스 1234000 · /잔고 알림 끄기</i>")
+    return {"ok": True}
 
 
 @router.post("/internal/save")

@@ -89,6 +89,10 @@ fn k_(v: Option<f64>) -> String {
     match v { None => "-".into(), Some(x) => crate::live::fc(x, if x >= 100.0 { 1 } else if x >= 1.0 { 2 } else { 4 }, false) }
 }
 
+pub(crate) fn g_pub(x: f64) -> String {
+    crate::pyfmt::g(x)
+}
+
 fn g(x: f64) -> String {
     crate::pyfmt::g(x)
 }
@@ -1377,8 +1381,37 @@ pub async fn cmd_ma120(c: &Ctx<'_>, cid: &str, args: &str) -> bool {
     let a = args.replace(',', " ");
     let w: Vec<&str> = a.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect();
     let gk = w.iter().find_map(|x| group(c.st, x));
-    if gk.is_some() && w.len() >= 3 && ["랏", "lot", "간격", "step", "구간", "n"].contains(&w[1]) {
-        return false;                                  // 기본값 바꾸기 - Python (settings.json)
+    if let (Some(g), true) = (gk.as_ref(), w.len() >= 3 && ["랏", "lot", "간격", "step", "구간", "n"].contains(&w[1])) {
+        // 기본값 바꾸기 (grid.ma120_save) - 골드 · 나스닥만 (그 밖은 Python 이 저장 뒤 오류)
+        if g != "gold" && g != "nasdaq" || c.data.join("rust_save.off").exists() {
+            return false;
+        }
+        let key = match w[1] { "랏" | "lot" => "lot", "간격" | "step" => "step", _ => "n" };
+        let v = w[2].to_lowercase().replace("랏", "").replace("lot", "").replace("구간", "");
+        let val = if ["최소", "기본", "min"].contains(&v.as_str()) {
+            Value::Null
+        } else {
+            match pyf(&v) {
+                Ok(Some(x)) => if key == "n" { json!(x.trunc() as i64) } else { json!(x) },
+                Ok(None) => {
+                    say(c, cid, &format!("❌ 숫자를 넣어 주세요\n{MA120_HELP}"), None).await;
+                    return true;
+                }
+                Err(()) => return false,
+            }
+        };
+        let mut allc = match c.st.get("ma120_grid") { Some(Value::Object(m)) => m.clone(), Some(x) if crate::pyfmt::truthy(Some(x)) => return false, _ => Map::new() };
+        let mut cur = match allc.get(g.as_str()) { Some(Value::Object(m)) => m.clone(), Some(x) if crate::pyfmt::truthy(Some(x)) => return false, _ => Map::new() };
+        cur.insert(key.into(), val);
+        allc.insert(g.clone(), Value::Object(cur));
+        let d = c.data.to_path_buf();
+        let ok = tokio::task::spawn_blocking(move || crate::settings::update(&d, &json!({"ma120_grid": allc}), false, None).ok()).await.ok().flatten();
+        let Some(st2) = ok else { return false };
+        let Ok(Some((sv, nv, lv))) = crate::gp::ma120_cfg(&st2, g) else { return true };
+        let Some(sf) = sv.as_f64().filter(|_| sv.is_number()) else { return true };
+        let lot_t = if crate::pyfmt::truthy(Some(&lv)) { crate::settings::py_str(&lv) } else { "최소".into() };
+        say(c, cid, &format!("✅ {g} 120이평 구간 기본값: {}pt 간격 × {}개 · 랏 {lot_t}", crate::tgrid::g_pub(sf), crate::settings::py_str(&nv)), None).await;
+        return true;
     }
     let side = if w.iter().any(|x| ["매수", "buy", "롱"].contains(x)) { Some("buy") } else if w.iter().any(|x| ["매도", "sell", "숏"].contains(x)) { Some("sell") } else { None };
     let mut lot = None;

@@ -1,0 +1,728 @@
+{
+ "guide_rules": [
+  {
+   "key": "revenge",
+   "label": "손절 직후 재진입",
+   "desc": "손실로 청산한 뒤 정한 시간 안에 다시 진입하면",
+   "params": [
+    {
+     "k": "minutes",
+     "label": "분 안에",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "key": "overtrade",
+   "label": "과매매",
+   "desc": "정한 시간 동안 진입이 정한 횟수 이상이면 · 나눠 들어간 건 위 '나눠 진입 묶기' 기준으로 한 번",
+   "params": [
+    {
+     "k": "minutes",
+     "label": "분 동안",
+     "type": "int"
+    },
+    {
+     "k": "count",
+     "label": "번 이상",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "key": "same_price",
+   "label": "뇌동매매 (비슷한 가격 반복 진입)",
+   "desc": "같은 종목·방향으로 비슷한 가격에 따로따로 반복 진입하면 · 나눠 들어간 건 '나눠 진입 묶기' 기준으로 한 번",
+   "params": [
+    {
+     "k": "minutes",
+     "label": "분 동안",
+     "type": "int"
+    },
+    {
+     "k": "count",
+     "label": "번째 진입부터",
+     "type": "int"
+    },
+    {
+     "k": "pct",
+     "label": "% 안 (가격 차이)",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "key": "size_jump",
+   "label": "비중 급증",
+   "desc": "이번 진입이 평소 진입 크기(최근 진입들의 중앙값)보다 크게 들어가면 · 나눠 들어간 건 위 '나눠 진입 묶기' 기준으로 합산",
+   "params": [
+    {
+     "k": "ratio",
+     "label": "배 이상",
+     "type": "float"
+    },
+    {
+     "k": "lookback",
+     "label": "최근 진입 수로 평소 크기 계산",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "key": "loss_aversion",
+   "label": "손실회피 체크",
+   "desc": "진입한 순간 '잃기 싫은 상태'의 행동 신호를 점수로 셈 - 물타기(2점) · 평가손실 중인 포지션 보유 · 손실 청산 직후 · 그 방향 그대로 재진입 · 오늘 실현손익 마이너스 · 연속 손실 · 손실 뒤 비중 키움(각 1점). 점수가 기준 이상이면 어떤 신호인지 같이 알림",
+   "params": [
+    {
+     "k": "min_score",
+     "label": "점 이상이면 알림",
+     "type": "int"
+    },
+    {
+     "k": "minutes",
+     "label": "분 안 재진입이면 '손실 직후'",
+     "type": "int"
+    },
+    {
+     "k": "streak",
+     "label": "연속 손실 N번부터",
+     "type": "int"
+    },
+    {
+     "k": "ratio",
+     "label": "배 이상 키우면 '비중 키움' (평소 진입 크기 대비)",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "key": "asia_counter",
+   "label": "아시아장 역매매",
+   "desc": "아시아장 집중 구간 시간에 진입하면 - 정한 요일 또는 고영향 지표가 있는 날",
+   "params": [
+    {
+     "k": "weekdays",
+     "label": "요일",
+     "type": "weekdays"
+    },
+    {
+     "k": "event_days",
+     "label": "지표 발표일 포함",
+     "type": "bool"
+    }
+   ]
+  },
+  {
+   "key": "no_sl",
+   "label": "손절 미설정",
+   "desc": "진입하고 정한 시간이 지나도 손절(SL)이 없으면 · 포지션마다 한 번, 여러 개면 한 메시지로 모아서",
+   "params": [
+    {
+     "k": "seconds",
+     "label": "초 뒤",
+     "type": "int"
+    },
+    {
+     "k": "repeat",
+     "label": "분마다 다시 (SL 걸 때까지 · 0 = 한 번만)",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "key": "event_hold",
+   "label": "지표·장 시작 전 포지션 보유",
+   "desc": "고영향 지표 발표(또는 체크한 장 시작) 정한 시간 전인데 포지션을 들고 있으면 · 장 시작은 서머타임 자동 (아시아 07:00/08:00 · 유로 16:00/17:00 · 미국 22:30/23:30, 서머타임/아닐 때)",
+   "params": [
+    {
+     "k": "minutes",
+     "label": "분 전",
+     "type": "int"
+    },
+    {
+     "k": "repeat",
+     "label": "분마다 다시 (정리할 때까지 · 0 = 한 번만)",
+     "type": "int"
+    },
+    {
+     "k": "asia_open",
+     "label": "아시아장 시작",
+     "type": "bool"
+    },
+    {
+     "k": "euro_open",
+     "label": "유로장 시작",
+     "type": "bool"
+    },
+    {
+     "k": "us_open",
+     "label": "미국장 개장",
+     "type": "bool"
+    }
+   ]
+  },
+  {
+   "key": "margin_use",
+   "label": "증거금 경고",
+   "desc": "증거금 사용률(사용 증거금 ÷ 평가금, 실시간 현황의 '증거금 %')이 정한 단계를 넘으면 · 진입으로 넘었으면 체결 즉시 '비중 경고'로 (이번 진입 크기와 같이) · 단계마다 한 번, 내려갔다 다시 넘으면 또",
+   "params": [
+    {
+     "k": "levels",
+     "label": "% 단계 (쉼표로)",
+     "type": "levels"
+    },
+    {
+     "k": "repeat",
+     "label": "분마다 다시 (그 단계 위에 있는 동안 · 0 = 한 번만)",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "key": "float_loss",
+   "label": "평가손실 경고",
+   "desc": "들고 있는 포지션 평가손실(평가금 - 잔고, SL 이 있어도)이 잔고의 정한 단계를 넘으면 · 청산은 안 함 · 단계마다 한 번, 내려갔다 다시 넘으면 또 · 텔레그램 /손실률",
+   "params": [
+    {
+     "k": "levels",
+     "label": "% 단계 (쉼표로)",
+     "type": "levels"
+    },
+    {
+     "k": "repeat",
+     "label": "분마다 다시 (그 단계 위에 있는 동안 · 0 = 한 번만)",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "key": "loss_warn",
+   "label": "일일 손실 경고",
+   "desc": "일일 손실 한도 '경고' 단계 알림에 덧붙임 (잠금 규칙 탭의 일일 손실 한도가 켜져 있어야 함)",
+   "params": []
+  },
+  {
+   "key": "random_items",
+   "label": "무작위 지침",
+   "notext": true,
+   "desc": "지침 목록에서 무작위 시각마다 몇 개씩 · 정한 시간대·요일에만 · 목록을 한 바퀴 다 돌 때까지 같은 지침은 다시 안 나옴",
+   "params": [
+    {
+     "k": "count",
+     "label": "개씩",
+     "type": "int"
+    },
+    {
+     "k": "gap_min",
+     "label": "분 ~",
+     "type": "int"
+    },
+    {
+     "k": "gap_max",
+     "label": "분 사이 무작위 간격",
+     "type": "int"
+    },
+    {
+     "k": "start",
+     "label": "부터",
+     "type": "hhmm"
+    },
+    {
+     "k": "end",
+     "label": "까지",
+     "type": "hhmm"
+    },
+    {
+     "k": "weekdays",
+     "label": "요일",
+     "type": "weekdays"
+    }
+   ]
+  },
+  {
+   "key": "first_entry",
+   "label": "그날 첫 진입",
+   "desc": "거래일(06:00 기준) 첫 진입 때 지침 목록에서 무작위로 · 문구를 비워 두면 목록에서 고름",
+   "params": [
+    {
+     "k": "count",
+     "label": "개",
+     "type": "int"
+    }
+   ]
+  }
+ ],
+ "default_phrases": {
+  "checkin": [
+   "트레이딩 지침을 확인했고 뇌동매매를 하지 않겠습니다"
+  ],
+  "consec_loss": [
+   "연속 손절은 시장이 내 생각과 다르다는 신호이니 지금은 한 발 물러서겠습니다",
+   "잃은 돈을 바로 되찾으려고 진입하지 않고 계획된 자리만 기다리겠습니다",
+   "손절가를 넓히거나 물을 타지 않고 정한 손절을 그대로 지키겠습니다",
+   "다음 진입은 평소보다 작은 랏으로 하겠습니다",
+   "지금 진입하려는 이유가 계획인지 복구 욕심인지 먼저 확인했습니다"
+  ],
+  "session": [
+   "지표 발표일과 목요일 금요일 아시아장은 되돌림이 클 수 있음을 인지했습니다",
+   "오늘은 변동성이 큰 날이므로 계획한 자리에서 계획한 랏만 진입하겠습니다",
+   "주간 고가에서 추격 매수하지 않고 주간 저가에서 추격 매도하지 않겠습니다"
+  ]
+ },
+ "weekday_kr": [
+  "월요일",
+  "화요일",
+  "수요일",
+  "목요일",
+  "금요일",
+  "토요일",
+  "일요일"
+ ],
+ "no_avg_modes": {
+  "close": "바로 청산",
+  "warn": "경고만",
+  "lock": "청산 + 종목 잠금"
+ },
+ "no_avg_ktr_tfs": [
+  "2m",
+  "5m",
+  "10m",
+  "1h",
+  "2h"
+ ],
+ "alert_levels": [
+  "urgent",
+  "high",
+  "normal",
+  "quiet",
+  "off"
+ ],
+ "alert_level_kr": {
+  "urgent": "🔴 긴급",
+  "high": "🟠 중요",
+  "normal": "⚪ 보통",
+  "quiet": "🔕 조용",
+  "off": "🚫 끔"
+ },
+ "room_names": {
+  "reason": "📝 근거방",
+  "tv": "📍 매물대방",
+  "journal": "📒 일지방",
+  "live": "📊 현황방",
+  "flow": "📈 흐름방"
+ },
+ "room_desc": {
+  "reason": "진입 · 청산할 때 근거만 짧게 (체결 알림은 메인방 그대로)",
+  "tv": "매물대 지지 · 저항 도착 · 익절 자리 (서버 계산 · 트뷰 웹훅)",
+  "journal": "매매일지 그림 (묶음이 끝나면 자동)",
+  "live": "실시간 현황 (메인방엔 더 안 올라옴)",
+  "flow": "원웨이 · 장 성격 · 우위표 · 쌍봉 · 120이평 터치 · 되돌림 · 시나리오 · 예측 · KTR 브리핑 · 지표 예정"
+ },
+ "extra_max": 5,
+ "categories": [
+  [
+   "trade_lock_forced_close",
+   "잠금 중 진입 → 강제청산",
+   "urgent",
+   "잠금"
+  ],
+  [
+   "trade_stopout",
+   "증거금 부족 강제청산 (스탑아웃)",
+   "urgent",
+   "체결"
+  ],
+  [
+   "daily_loss_block",
+   "일일 손실 한도 - 새 진입 차단",
+   "urgent",
+   "손실 한도"
+  ],
+  [
+   "daily_loss_close",
+   "일일 손실 한도 - 전부 청산",
+   "urgent",
+   "손실 한도"
+  ],
+  [
+   "margin_lock",
+   "증거금 잠금 걸림",
+   "urgent",
+   "증거금"
+  ],
+  [
+   "mt5_down",
+   "MT5 응답 없음",
+   "urgent",
+   "서버 · MT5"
+  ],
+  [
+   "nosl_guard",
+   "손절 없는 포지션 자동청산 카운트다운",
+   "urgent",
+   "체결"
+  ],
+  [
+   "nosl_result",
+   "손절 없는 포지션 청산 · 버팀 · 취소",
+   "high",
+   "체결"
+  ],
+  [
+   "auto_sl",
+   "자동 손절 걸었음 · 못 걸었음",
+   "high",
+   "체결"
+  ],
+  [
+   "trail_sl",
+   "이익 중 자동 스탑 (본절 이동 · SL 따라감)",
+   "high",
+   "체결"
+  ],
+  [
+   "profit_lock",
+   "오늘 목표 이익 달성 - 새 진입 잠금",
+   "high",
+   "손실 한도"
+  ],
+  [
+   "no_avg",
+   "물타기 차단 (손실 중 추가 진입 청산)",
+   "high",
+   "체결"
+  ],
+  [
+   "guide:margin_use",
+   "증거금 경고 (10 · 20 · 30%)",
+   "high",
+   "증거금"
+  ],
+  [
+   "daily_loss_warn",
+   "일일 손실 경고",
+   "high",
+   "손실 한도"
+  ],
+  [
+   "guide:float_loss",
+   "평가손실 경고 (잔고의 5 · 10 · 20%)",
+   "high",
+   "손실 한도"
+  ],
+  [
+   "breakout",
+   "돌파캔들(BOB) · 반대 포지션",
+   "high",
+   "시장"
+  ],
+  [
+   "trade_lock_consec_loss",
+   "연속 손절 잠금",
+   "high",
+   "잠금"
+  ],
+  [
+   "trade_lock_whipsaw",
+   "양방향 손절 잠금",
+   "high",
+   "잠금"
+  ],
+  [
+   "loss_reentry",
+   "손실 직후 빠른 재진입",
+   "high",
+   "체결"
+  ],
+  [
+   "ea_outdated",
+   "EA 예전 버전 · 두 개 실행",
+   "high",
+   "서버 · MT5"
+  ],
+  [
+   "market",
+   "휴장 · 조기 종료 · 거래 멈춤",
+   "high",
+   "시장"
+  ],
+  [
+   "market_info",
+   "휴장 예정 - 포지션 없는 종목",
+   "quiet",
+   "시장"
+  ],
+  [
+   "guide:no_sl",
+   "지침 - 손절 미설정",
+   "high",
+   "지침"
+  ],
+  [
+   "guide:event_hold",
+   "지침 - 지표 · 장 시작 전 포지션",
+   "high",
+   "지침"
+  ],
+  [
+   "guide:revenge",
+   "지침 - 손절 직후 재진입",
+   "high",
+   "지침"
+  ],
+  [
+   "guide:loss_aversion",
+   "지침 - 손실회피 체크 (물타기 · 만회 진입)",
+   "high",
+   "지침"
+  ],
+  [
+   "guide",
+   "지침 - 나머지 (과매매 · 비중 급증 등)",
+   "normal",
+   "지침"
+  ],
+  [
+   "trade_open",
+   "체결 알림 - 진입",
+   "normal",
+   "체결"
+  ],
+  [
+   "trade_close",
+   "체결 알림 - 청산",
+   "normal",
+   "체결"
+  ],
+  [
+   "trade_lock_checkin_block",
+   "정기 재확인 잠금",
+   "normal",
+   "잠금"
+  ],
+  [
+   "trade_lock_session",
+   "집중 구간 잠금",
+   "normal",
+   "잠금"
+  ],
+  [
+   "trade_lock_manual",
+   "수동 잠금",
+   "normal",
+   "잠금"
+  ],
+  [
+   "trade_lock_unlocked",
+   "잠금 풀림 · 연속 손절 풀림",
+   "normal",
+   "잠금"
+  ],
+  [
+   "margin_unlock",
+   "증거금 잠금 풀림",
+   "normal",
+   "증거금"
+  ],
+  [
+   "daily_loss_release",
+   "손실 한도 잠금 풀림",
+   "normal",
+   "손실 한도"
+  ],
+  [
+   "mt5_up",
+   "MT5 다시 연결됨",
+   "normal",
+   "서버 · MT5"
+  ],
+  [
+   "withdraw",
+   "출금 가능 · 출금 확인",
+   "normal",
+   "돈"
+  ],
+  [
+   "withdraw_big",
+   "큰 수익 출금 알림",
+   "high",
+   "돈"
+  ],
+  [
+   "deposit",
+   "계좌 입금",
+   "normal",
+   "돈"
+  ],
+  [
+   "donate",
+   "기부 몫 (출금한 돈의 %)",
+   "normal",
+   "돈"
+  ],
+  [
+   "wallet",
+   "지갑 입금",
+   "normal",
+   "돈"
+  ],
+  [
+   "oneway",
+   "원웨이 장",
+   "normal",
+   "시장"
+  ],
+  [
+   "zone",
+   "매물대 · 120이평 도착",
+   "quiet",
+   "시장"
+  ],
+  [
+   "zone_tp",
+   "익절 자리 도착 (이익 중 포지션이 매물대에)",
+   "high",
+   "체결"
+  ],
+  [
+   "event",
+   "지표 발표 예정",
+   "normal",
+   "시장"
+  ],
+  [
+   "grid",
+   "구간매매 시작 · 추가 리밋",
+   "normal",
+   "체결"
+  ],
+  [
+   "ktr_brief",
+   "장 시작 KTR 브리핑",
+   "quiet",
+   "시장"
+  ],
+  [
+   "scenario",
+   "아침 시나리오 카드 (주봉 ~ 1시간봉 · 매물대)",
+   "normal",
+   "시장"
+  ],
+  [
+   "regime",
+   "장 성격 (신호 · 1시간 뒤 브리핑)",
+   "normal",
+   "시장"
+  ],
+  [
+   "forecast",
+   "오늘 장 예측 (일봉 · 주봉, 아침 한 번)",
+   "quiet",
+   "시장"
+  ],
+  [
+   "edge_table",
+   "더캔이지추격깨 우위표 (1시간 · 2시간봉 마감마다)",
+   "normal",
+   "시장"
+  ],
+  [
+   "retrace",
+   "1시간봉 되돌림 (레벨에 닿을 때)",
+   "normal",
+   "시장"
+  ],
+  [
+   "double_pattern",
+   "더블탑 · 더블바텀 (꺾임 · 넥라인 확정)",
+   "normal",
+   "시장"
+  ],
+  [
+   "ma_touch",
+   "3분 · 5분 120이평 터치 (다가옴 · 터치)",
+   "normal",
+   "시장"
+  ],
+  [
+   "weather",
+   "아침 날씨 · 컨디션 체크",
+   "normal",
+   "생활"
+  ]
+ ],
+ "default_level": {
+  "trade_lock_forced_close": "urgent",
+  "trade_stopout": "urgent",
+  "daily_loss_block": "urgent",
+  "daily_loss_close": "urgent",
+  "margin_lock": "urgent",
+  "mt5_down": "urgent",
+  "nosl_guard": "urgent",
+  "nosl_result": "high",
+  "auto_sl": "high",
+  "trail_sl": "high",
+  "profit_lock": "high",
+  "no_avg": "high",
+  "guide:margin_use": "high",
+  "daily_loss_warn": "high",
+  "guide:float_loss": "high",
+  "breakout": "high",
+  "trade_lock_consec_loss": "high",
+  "trade_lock_whipsaw": "high",
+  "loss_reentry": "high",
+  "ea_outdated": "high",
+  "market": "high",
+  "market_info": "quiet",
+  "guide:no_sl": "high",
+  "guide:event_hold": "high",
+  "guide:revenge": "high",
+  "guide:loss_aversion": "high",
+  "guide": "normal",
+  "trade_open": "normal",
+  "trade_close": "normal",
+  "trade_lock_checkin_block": "normal",
+  "trade_lock_session": "normal",
+  "trade_lock_manual": "normal",
+  "trade_lock_unlocked": "normal",
+  "margin_unlock": "normal",
+  "daily_loss_release": "normal",
+  "mt5_up": "normal",
+  "withdraw": "normal",
+  "withdraw_big": "high",
+  "deposit": "normal",
+  "donate": "normal",
+  "wallet": "normal",
+  "oneway": "off",
+  "zone": "off",
+  "zone_tp": "high",
+  "event": "normal",
+  "grid": "normal",
+  "ktr_brief": "off",
+  "scenario": "off",
+  "regime": "off",
+  "forecast": "off",
+  "edge_table": "off",
+  "retrace": "off",
+  "double_pattern": "off",
+  "ma_touch": "normal",
+  "weather": "off"
+ },
+ "kind_room": {
+  "zone": "tv",
+  "zone_tp": "tv",
+  "tv_zone": "tv",
+  "tv_zone_tp": "tv",
+  "oneway": "flow",
+  "regime": "flow",
+  "regime_brief": "flow",
+  "edge_table": "flow",
+  "double_pattern": "flow",
+  "ma_touch": "flow",
+  "retrace": "flow",
+  "scenario": "flow",
+  "forecast": "flow",
+  "ktr_brief": "flow",
+  "event": "flow"
+ }
+}

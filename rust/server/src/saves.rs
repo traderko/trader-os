@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 
 /// dict(get_settings().get(k) or {}) - dict 가 아니면 None (Python 이)
-fn sect(st: &Value, k: &str) -> Option<Map<String, Value>> {
+pub(crate) fn sect(st: &Value, k: &str) -> Option<Map<String, Value>> {
     match st.get(k) {
         None | Some(Value::Null) => Some(Map::new()),
         Some(v) if !crate::pyfmt::truthy(Some(v)) => Some(Map::new()),
@@ -126,7 +126,7 @@ fn in_keys(v: &Value, keys: &[&str]) -> Option<bool> {
 }
 
 /// raw = get_settings().get(k) or {} - 사전이 아니면 None (raw.get 이 AttributeError)
-fn raw_of(st: &Value, k: &str) -> Option<Map<String, Value>> {
+pub(crate) fn raw_of(st: &Value, k: &str) -> Option<Map<String, Value>> {
     sect(st, k)
 }
 
@@ -268,7 +268,7 @@ fn int_of(v: &Value) -> Option<Value> {
     Some(json!(x.trunc() as i64))
 }
 
-fn no_avg_norm(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
+pub(crate) fn no_avg_norm(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
     let f = json!(false);
     let b = |k: &str| json!(crate::pyfmt::truthy(Some(get_or(raw, k, &f))));
     let mut out = Map::new();
@@ -306,7 +306,7 @@ fn no_avg_norm(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
     Some(out)
 }
 
-fn alert_levels_cfg(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
+pub(crate) fn alert_levels_cfg(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
     let mut lv = sub(raw, "levels")?;
     if !crate::pyfmt::truthy(raw.get("off_v1")) {
         for k in crate::alerts::DEFAULT_OFF_PUB {
@@ -484,7 +484,7 @@ fn patch_for2(st: &Value, module: &str, p: &Map<String, Value>) -> Option<Value>
 
 const ROOM_NAMES: [&str; 5] = ["reason", "tv", "journal", "live", "flow"];
 
-fn extras(st: &Value) -> Option<Vec<(String, String, String)>> {
+pub(crate) fn extras(st: &Value) -> Option<Vec<(String, String, String)>> {
     let a = match st.get("rooms_extra") {
         None | Some(Value::Null) => vec![],
         Some(v) if !crate::pyfmt::truthy(Some(v)) => vec![],
@@ -511,7 +511,7 @@ fn super_ws(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
-fn routes(st: &Value) -> Option<Map<String, Value>> {
+pub(crate) fn routes(st: &Value) -> Option<Map<String, Value>> {
     match st.get("room_route") {
         None | Some(Value::Null) => Some(Map::new()),
         Some(v) if !crate::pyfmt::truthy(Some(v)) => Some(Map::new()),
