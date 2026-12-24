@@ -1214,7 +1214,7 @@ pub(crate) fn admin_put(data: &Path, b: &Map<String, Value>) -> Option<Value> {
     if let Some(bv) = bin {
         let mut cur = sect_of(&settings(data), "wallets")?;
         match bv {
-            None => { cur.shift_remove("binance_enc"); }
+            None => { cur.insert("binance_enc".into(), json!("")); }   // 빈 값 = 지움 (services/wallets.py save_binance 와 같게)
             Some(e) => { cur.insert("binance_enc".into(), json!(e)); }
         }
         crate::settings::update(data, &json!({"wallets": cur}), false, None).ok()?;

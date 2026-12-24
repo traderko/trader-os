@@ -1709,6 +1709,7 @@ async fn mt5_job(s: Shared, v: Value, restart: bool) -> Response {
     let d = s.data.clone();
     match tokio::task::spawn_blocking(move || if restart { mt5run::restart(&d, aid, &tp) } else { mt5run::launch(&d, aid, &tp) }).await {
         Ok(Ok(pid)) => Json(json!({"pid": pid})).into_response(),
+        Ok(Err(e)) if e.starts_with("PY:") => err(StatusCode::CONFLICT, &e),     // Python 이 직접
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
         Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "MT5 작업이 멈췄습니다"),
     }

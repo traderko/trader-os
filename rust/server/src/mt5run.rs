@@ -189,7 +189,10 @@ fn spawn_terminal(data: &Path, aid: i64, terminal_path: &Path) -> Result<u32, St
         return Err("MT5 는 Windows 에서만 띄울 수 있습니다".into());
     }
     let ini = terminal_path.parent().unwrap_or(terminal_path).join("config.ini");
-    let arg = format!("\" /config:{}\"", ini.display());
+    // PowerShell Start-Process 에 Python 모양(" /config:…")을 넘기면 MT5 가 끝에 따옴표가 붙은 경로로 읽음 (2026-12-25 겪음)
+    //   → 빈칸 없는 경로면 따옴표 없이, 있으면 통째로 따옴표
+    let ip = ini.display().to_string();
+    let arg = if ip.chars().any(|c| c.is_whitespace() || c == '"') { format!("\"/config:{ip}\"") } else { format!("/config:{ip}") };
     let out = pwsh(&format!("$p = Start-Process -FilePath {} -ArgumentList {} -WorkingDirectory {} -PassThru; $p.Id",
                             q(&terminal_path.to_string_lossy()), q(&arg), q(&terminal_path.parent().unwrap_or(terminal_path).to_string_lossy())), 60)
         .ok_or("MT5 를 띄우지 못했습니다 (PowerShell 응답 없음)")?;
@@ -236,6 +239,12 @@ fn spawn_checked(data: &Path, aid: i64, terminal_path: &Path, dd: Option<&Path>)
         let Some((p, _)) = newest_log(dd) else { continue };
         let from = match &before { Some((bp, n)) if *bp == p => *n, _ => 0 };
         let t = log_since(&p, from);
+        if t.contains("cannot load config") {
+            // 설정 파일을 못 읽고 켜짐 (EA · 로그인 없음) → 끄고 Python 이 예전 방식으로 띄우게
+            eprintln!("[ea] account={aid} MT5 가 config.ini 를 못 읽었습니다 - 끄고 Python 이 다시 띄웁니다");
+            close_terminal(pid, 30.0);
+            return Err("PY:config".into());
+        }
         if t.contains("LiveUpdate") {
             updating = true;
             break;

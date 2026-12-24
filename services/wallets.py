@@ -104,7 +104,7 @@ def save_binance(key: str | None, secret: str | None, clear: bool = False) -> No
     from services.settings_service import get_settings, update_settings
     cur = dict(get_settings().get("wallets") or {})
     if clear:
-        cur.pop("binance_enc", None)
+        cur["binance_enc"] = ""                         # 빈 값 = 지움 (저장은 합치기라 키를 빼면 예전 값이 남음)
     else:
         key, secret = (key or "").strip(), (secret or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9]{20,128}", key) or not re.fullmatch(r"[A-Za-z0-9]{20,128}", secret):
