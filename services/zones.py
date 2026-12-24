@@ -786,7 +786,7 @@ async def _profit_positions(group: str, side: str) -> list[str]:
     out = []
     for aid in await _account_ids():
         try:
-            rows = await asyncio.wait_for(worker_get(aid, "/positions"), 6) or []
+            rows = await asyncio.wait_for(worker_get(aid, "/positions-all"), 6) or []
         except Exception:
             continue
         n = lots = pnl = 0.0

@@ -2317,6 +2317,7 @@ class TelegramLive:
                             {"command": "withdraw", "description": "출금 가능액 · 출금 알림 (/출금 알림 30 · /출금 큰수익 20)"},
                             {"command": "wallet", "description": "바이낸스 · 개인 지갑 잔고 (/잔고 · /잔고 추가 네트워크 주소 이름)"},
                             {"command": "events", "description": "이번 주 지표 발표·지표일 잠금 (/지표)"},
+                            {"command": "holiday", "description": "휴장 · 조기 종료 - 앞으로 3일 (/휴장)"},
                             {"command": "condition", "description": "오늘 컨디션 기록 · 컨디션별 손익 (/컨디션)"},
                             {"command": "weather", "description": "오늘 날씨 · 동네 · 아침 알림 (/날씨 서울 강남구)"},
                             {"command": "stats", "description": "매매 통계 - 승률·PF·종목·장별 (/통계)"},

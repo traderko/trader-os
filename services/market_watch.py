@@ -443,7 +443,7 @@ async def _check_account(aid: int, an: str, now: float) -> None:
     from services.worker_client import worker_get
     hl = _health.setdefault(aid, {"ok": None, "down": None, "alerted": False, "err": ""})
     try:
-        positions = await asyncio.wait_for(worker_get(aid, "/positions"), 8) or []
+        positions = await asyncio.wait_for(worker_get(aid, "/positions-all"), 8) or []
     except Exception as e:
         if hl["ok"] is not None:                     # 한 번이라도 연결됐던 계좌만
             hl["down"] = hl["down"] or now

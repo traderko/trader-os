@@ -648,7 +648,7 @@ fn err_text(e: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 async fn check_account(data: &Path, http: &reqwest::Client, py: &str, st: &Value, aid: i64, an: &str, now: f64, wall: f64) {
-    let url = format!("http://127.0.0.1:{}/positions", crate::WORKER_PORT_BASE + aid);
+    let url = format!("http://127.0.0.1:{}/positions-all", crate::WORKER_PORT_BASE + aid);   // /positions 는 종목이 꼭 있어야 해서 (422)
     let res: Result<Vec<Value>, String> = match tokio::time::timeout(std::time::Duration::from_secs(8), http.get(&url).send()).await {
         Err(_) => Err("TimeoutError".into()),
         Ok(Err(e)) => Err(if e.is_connect() { format!("워커(account_id={aid})에 연결할 수 없습니다.") } else { "ReadError".into() }),
@@ -910,4 +910,72 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(POLL_SEC)).await;
     }
+}
+
+/// 📅 텔레그램 /휴장 (/holiday) - 앞으로 3일 휴장 · 조기 종료 (계좌마다) + 7일 안 미국 휴일
+pub async fn cmd_view(data: &Path, http: &reqwest::Client, now: f64) -> Option<String> {
+    let st = crate::settings::get(data).ok()?;
+    refresh_files(data);
+    let ahead = 3.0 * 86400.0;
+    let src = |x: &str| match x { "cme" => "CME 기준 예상", "learned" => "지난번 실제 시각", "broker" => "브로커 공지", "ea" => "브로커 MT5 거래 시간", _ => "" };
+    let mut out = vec!["📅 <b>휴장 · 조기 종료</b> (앞으로 3일 · 한국 시간)".to_string()];
+    for (aid, an) in accounts(data) {
+        let broker = broker_of(http, aid).await;
+        let who = match broker.as_str() { "infinox" => " · 인피녹스", "hantec" => " · 한텍", _ => "" };
+        let mut lines: Vec<String> = vec![];
+        let mut have_ea = false;
+        let mut ea_seen: Vec<(Option<String>, i64)> = vec![];
+        for (key, s) in sessions_all() {
+            let Some((k_an, sym)) = key.split_once('|') else { continue };
+            if k_an != an || now - s["at"].as_f64().unwrap_or(0.0) > 36.0 * 3600.0 {
+                continue;
+            }
+            have_ea = true;
+            for c in closes(&win_of(&s), now, ahead) {
+                if c.kind == "unusual" {
+                    let g = crate::syms::group_of(&st, sym);
+                    if ea_seen.iter().any(|(gg, e)| *gg == g && g.is_some() && (*e - c.end).abs() <= 1800) {
+                        continue;
+                    }
+                    ea_seen.push((g, c.end));
+                    lines.push(format!("· {sym} {} 종료 → {} 재개 ({})", hm(c.end as f64), c.reopen.map(|r| hm(r as f64)).unwrap_or("?".into()), src("ea")));
+                }
+            }
+        }
+        for (key, label, rep) in [("nasdaq", "나스닥", "NAS100"), ("gold", "골드", "XAUUSD"), ("oil", "오일", "USOIL")] {
+            for c in predicted_closes(&st, &an, rep, now, ahead, &broker) {
+                if ea_seen.iter().any(|(g, e)| g.as_deref() == Some(key) && (*e - c.end).abs() <= 1800) {
+                    continue;
+                }
+                let nm = c.name.clone().unwrap_or_default();
+                lines.push(format!("· {label} {} 종료 → {} 재개 ({nm}{}{})", hm(c.end as f64), c.reopen.map(|r| hm(r as f64)).unwrap_or("?".into()),
+                                   if nm.is_empty() { "" } else { " · " }, src(c.source)));
+            }
+        }
+        out.push(String::new());
+        out.push(format!("<b>계좌 {an}</b>{who}"));
+        if lines.is_empty() {
+            out.push("· 예정된 휴장 · 조기 종료 없음 (매일 쉬는 1시간 · 주말 빼고)".into());
+        } else {
+            out.extend(lines);
+        }
+        if !have_ea {
+            out.push("<i>(MT5 거래 시간 EA 없음 - CME 시간표 · 브로커 공지로만)</i>".into());
+        }
+    }
+    let today = ny(now).0;
+    let hs: Vec<String> = (0..7).filter_map(|k| {
+        let d = today + k;
+        hol(d).map(|n| { let (_, m, dd) = ymd(d); format!("· {m:02}/{dd:02} {n}") })
+    }).collect();
+    out.push(String::new());
+    if hs.is_empty() {
+        out.push("🇺🇸 7일 안 미국 휴일 없음".into());
+    } else {
+        out.push("🇺🇸 <b>미국 휴일</b> (미국 날짜)".into());
+        out.extend(hs);
+    }
+    out.push(String::new());
+    out.push("<i>CME 예상은 브로커와 몇 분 다를 수 있어요 · 포지션이 있으면 60분 · 15분 전에도 알려 드려요</i>".into());
+    Some(out.join("\n"))
 }

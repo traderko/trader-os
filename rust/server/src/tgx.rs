@@ -175,6 +175,9 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let v = crate::zn::cmd_view(data, http, arg, now, now).await?;
         return Some(v.into_iter().map(|t| (t, None)).collect());
     }
+    if text.starts_with("/휴장") || text.starts_with("/holiday") {
+        return Some(vec![(crate::mw::cmd_view(data, http, at.unwrap_or_else(now_s)).await?, None)]);
+    }
     if text.starts_with("/출금") || text.starts_with("/withdraw") {
         return crate::withdraw::cmd(data, http, arg).await;     // 설정 바꾸기는 None → Python
     }

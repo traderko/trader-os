@@ -691,7 +691,7 @@ async fn profit_positions(data: &Path, http: &reqwest::Client, st: &Value, group
     let fx = crate::live::Fx { rate: crate::fx::rate().map(|x| x.0), krw: crate::pyfmt::truthy(st["display"].get("krw")), bal: false, sltp_raw: false };
     let mut out = vec![];
     for (aid, name) in lock_accounts(data) {
-        let url = format!("http://127.0.0.1:{}/positions", crate::WORKER_PORT_BASE + aid);
+        let url = format!("http://127.0.0.1:{}/positions-all", crate::WORKER_PORT_BASE + aid);   // /positions 는 종목이 꼭 있어야 해서 (422)
         let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(6), http.get(url).send()).await else { continue };
         let Ok(rows) = r.json::<Value>().await else { continue };
         let rows = rows.as_array().cloned().unwrap_or_default();
