@@ -1662,6 +1662,11 @@ struct RItem {
     tags: Vec<String>,
     causes: Vec<(&'static str, String)>,
     day: i64,
+    key: String,
+    vol: f64,
+    r: Option<f64>,
+    pnl: Option<f64>,
+    la: Option<String>,
 }
 
 fn sv_truthy(v: &rusqlite::types::Value) -> bool {
@@ -1692,7 +1697,24 @@ fn rank_tags(data: &Path, items: &mut [&mut RItem]) -> Option<()> {
             None => by.push((tid, vec![nm])),
         }
     }
+    let mut la: Vec<(i64, String)> = vec![];
+    if let Ok(mut q2) = c.prepare(&format!("SELECT trades.id, trades.loss_aversion \nFROM trades \nWHERE trades.id IN ({qs})")) {
+        if let Ok(rs) = q2.query_map(rusqlite::params_from_iter(ids.iter()), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))) {
+            for x in rs.flatten() {
+                if let (i, Some(v)) = x {
+                    la.push((i, v));
+                }
+            }
+        }
+    }
     for x in items.iter_mut() {
+        for i in &x.ids {
+            if let Some((_, v)) = la.iter().find(|y| y.0 == *i) {
+                if !v.is_empty() && x.la.is_none() {
+                    x.la = Some(v.clone());
+                }
+            }
+        }
         let mut seen: Vec<String> = vec![];
         for i in &x.ids {
             if let Some(e) = by.iter().find(|e| e.0 == *i) {
@@ -1721,13 +1743,17 @@ struct Ranked {
 
 /// journal.ranked (aid = 전부 · causes = 켬)
 async fn ranked(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: usize, money: bool, now: f64) -> Option<Ranked> {
+    ranked_for(data, http, d_from, d_to, None, n, money, now).await
+}
+
+async fn ranked_for(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, aid: Option<i64>, n: usize, money: bool, now: f64) -> Option<Ranked> {
     let st = crate::settings::get(data).ok()?;
     let d_from = if d_to - d_from > RANK_MAX_DAYS { d_to - RANK_MAX_DAYS } else { d_from };
     let mut items: Vec<RItem> = vec![];
     let mut skipped = 0;
     for d in d_from..=d_to {
         let (f, t) = day_range(d);
-        for ((a, g), ts) in trades_for(data, &st, f, t, None)? {
+        for ((a, g), ts) in trades_for(data, &st, f, t, aid.filter(|x| *x != 0))? {
             for s_ in sessions(&ts) {
                 let pnl = fsum(s_.iter().map(|x| x.pnl));
                 let r = r_of(pnl, sess_bal(&s_));
@@ -1742,7 +1768,9 @@ async fn ranked(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: 
                                    t1: s_.iter().map(|x| x.close).fold(f64::NEG_INFINITY, f64::max), n: s_.len(),
                                    win: s_.iter().filter(|x| x.pnl > 0.0).count(), loss: s_.iter().filter(|x| x.pnl < 0.0).count(),
                                    side: if vb > vs { "매수" } else if vs > vb { "매도" } else { "양쪽" }, val,
-                                   ids: s_.iter().filter(|x| x.id != 0).map(|x| x.id).collect(), tags: vec![], causes: vec![], day: d });
+                                   ids: s_.iter().filter(|x| x.id != 0).map(|x| x.id).collect(), tags: vec![], causes: vec![], day: d,
+                                   key: sess_key(d, a, &g, &s_), vol: crate::settings::py_round(vb + vs, 2), r: r.map(|r| crate::settings::py_round(r, 2)),
+                                   pnl: if money { Some(crate::settings::py_round(pnl, 2)) } else { None }, la: None });
             }
         }
     }
@@ -2023,4 +2051,28 @@ pub async fn losscause_cmd(data: &Path, http: &reqwest::Client, arg: &str, now: 
     }
     let _ = res.d_from;
     Some(vec![format!("🔍 최근 {days}일 손실 묶음을 5분봉으로 확인하는 중… (조금 걸려요)"), crate::rp::cut_n(&l.join("\n"), 3900)])
+}
+
+fn ritem_json(x: &RItem, causes: bool) -> Value {
+    let mut v = json!({"key": x.key, "day": iso_day(x.day), "group": x.group, "label": x.label, "account_id": x.account_id, "t0": x.t0, "t1": x.t1,
+                       "n": x.n, "win": x.win, "loss": x.loss, "side": x.side, "vol": x.vol, "r": x.r, "pnl": x.pnl, "tags": x.tags, "la": x.la});
+    if causes {
+        v["causes"] = json!(x.causes.iter().map(|(k, t)| json!({"k": k, "txt": t})).collect::<Vec<_>>());
+    }
+    v
+}
+
+/// 웹 GET /journal/rank (api/journal_router.rank) - aid = 계좌 id (None = 전부)
+pub async fn rank_json(data: &Path, http: &reqwest::Client, days: i64, aid: Option<i64>, n: i64, money: bool, now: f64) -> Option<Value> {
+    let to = trading_day(now);
+    let days = days.clamp(1, RANK_MAX_DAYS);
+    let n = n.clamp(1, 30) as usize;
+    let d_from = to - (days - 1);
+    let res = ranked_for(data, http, d_from, to, aid, n, money, now).await?;
+    let wc = !res.worst.is_empty();
+    let sum = |xs: &[RItem]| crate::settings::py_round(fsum(xs.iter().map(|x| x.val)), 2);
+    Some(json!({"from": iso_day(res.d_from), "to": iso_day(to), "money": money, "count": res.count, "skipped": res.skipped,
+                "best": res.best.iter().map(|x| ritem_json(x, false)).collect::<Vec<_>>(),
+                "worst": res.worst.iter().map(|x| ritem_json(x, wc)).collect::<Vec<_>>(),
+                "share": {"best_sum": sum(&res.best), "pos_sum": res.pos_sum, "worst_sum": sum(&res.worst), "neg_sum": res.neg_sum}}))
 }

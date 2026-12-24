@@ -585,7 +585,10 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 32] = [
+const ROUTES: [&str; 35] = [
+    "GET /live/retrace",
+    "GET /journal/rank",
+    "GET /live/{account_number}/check",
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
     "GET /trades", "GET /trades/balance-before", "GET /trades/annual",
@@ -1277,6 +1280,71 @@ async fn live_forecast(State(s): State<Shared>) -> Response {
     }
 }
 
+/// 📋 GET /rs/live/{account_number}/check?group= - 실시간 차트 아래 단타 점검표 (src/ck.rs) · 봉을 못 받으면 409 → Python
+async fn live_check(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let mut now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") {
+        if let Some(t) = q.get("_now").and_then(|x| x.parse::<f64>().ok()) {
+            now = t;                                   // 시험용 시각
+        }
+    }
+    match ck::web(&s.http, id, &g, now).await {
+        Some((200, v)) => Json(v).into_response(),
+        Some((c, v)) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(v)).into_response(),
+        None => err(StatusCode::CONFLICT, "봉을 못 받음 - Python 이"),
+    }
+}
+
+/// ↩️ GET /rs/live/retrace?group= - 1시간봉 되돌림 (src/retrace.rs web)
+async fn live_retrace(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match retrace::web(s.data.clone(), s.http.clone(), &g, now).await {
+        Ok(v) => Json(v).into_response(),
+        Err((409, _)) => err(StatusCode::CONFLICT, "Python 이"),
+        Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::NOT_FOUND), &m),
+    }
+}
+
+/// FastAPI int 쿼리 (없으면 기본) - 애매하면 None
+fn q_int(q: &std::collections::HashMap<String, String>, k: &str, d: i64) -> Option<i64> {
+    match q.get(k) {
+        None => Some(d),
+        Some(v) => {
+            let t = v.strip_prefix('-').unwrap_or(v);
+            if t.is_empty() || t.len() > 15 || !t.chars().all(|c| c.is_ascii_digit()) { None } else { v.parse().ok() }
+        }
+    }
+}
+
+fn q_bool(q: &std::collections::HashMap<String, String>, k: &str) -> Option<bool> {
+    match q.get(k).map(|v| v.as_str()) {
+        None | Some("false") | Some("0") => Some(false),
+        Some("true") | Some("1") => Some(true),
+        _ => None,
+    }
+}
+
+/// 🏆 GET /rs/journal/rank?days=&account_number=&n=&money= - 잘한 · 잘못한 묶음 (src/jn.rs rank_json) · 봉을 못 받으면 409
+async fn journal_rank(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (Some(days), Some(n), Some(money)) = (q_int(&q, "days", 30), q_int(&q, "n", 10), q_bool(&q, "money")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let aid = match q_int(&q, "account_number", 0) {
+        None => return err(StatusCode::CONFLICT, "Python 이"),
+        Some(0) => None,
+        Some(a) => match account_id(&s, a.to_string()).await { Ok(v) => Some(v), Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") },
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match jn::rank_json(&s.data, &s.http, days, aid, n, money, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
 /// 🕰 GET /rs/market/sessions?account_number= - 받은 거래 시간 · 3일 안 종료 (src/views.rs)
 async fn market_sessions(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
     let Some(n) = q.get("account_number").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
@@ -1631,6 +1699,9 @@ fn app(state: Shared) -> Router {
         .route("/rs/fx", get(fx_get))
         .route("/rs/mt5/{account_id}/positions", get(mt5_positions))
         .route("/rs/live/forecast", get(live_forecast))
+        .route("/rs/journal/rank", get(journal_rank))
+        .route("/rs/live/retrace", get(live_retrace))
+        .route("/rs/live/{account_number}/check", get(live_check))
         .route("/rs/market/sessions", get(market_sessions))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
             let ts: Vec<f64> = v["t"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();

@@ -353,6 +353,30 @@ pub fn pstdev(w: &[f64]) -> f64 {
     (a as f64) * 2f64.powi((e0 - k) as i32)
 }
 
+/// statistics.mean (양수 · 0 만 정확히 - 아니면 보통 평균)
+pub fn mean_exact(w: &[f64]) -> f64 {
+    use big::B;
+    let n = w.len() as u64;
+    if n == 0 {
+        return 0.0;
+    }
+    let parts: Option<Vec<(u64, i64)>> = w.iter().map(|x| decompose(*x)).collect();
+    let Some(parts) = parts else { return fsum(w.iter().copied()) / n as f64 };
+    let Some(e0) = parts.iter().filter(|p| p.0 != 0).map(|p| p.1).min() else { return 0.0 };
+    let mut s = B::zero();
+    for &(m, e) in &parts {
+        if m != 0 {
+            s = s.add(&B::from_u128(m as u128).shl((e - e0) as u64));
+        }
+    }
+    let nbits = 64 - n.leading_zeros() as i64;
+    let k = 124 - s.bits() + nbits;
+    let (num, lost) = if k >= 0 { (s.shl(k as u64), false) } else { s.shr((-k) as u64) };
+    let (q, rem) = num.divmod_small(n);
+    let a = q.to_u128() | (lost || rem != 0) as u128;
+    (a as f64) * 2f64.powi((e0 - k) as i32)
+}
+
 fn approx_sd(w: &[f64]) -> f64 {
     let m = fsum(w.iter().copied()) / w.len() as f64;
     (fsum(w.iter().map(|x| (x - m) * (x - m))) / w.len() as f64).sqrt()

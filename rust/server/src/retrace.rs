@@ -103,6 +103,7 @@ pub struct Level {
 
 #[derive(Clone, Debug)]
 pub struct R {
+    pub avg: f64,
     pub bar: Bar,
     pub down: bool,
     pub range: f64,
@@ -145,9 +146,9 @@ pub fn compute(cs: &[Bar], now_ts: f64, price: Option<f64>, min_ratio: f64) -> O
     let beyond = if down { lo < l } else { hi > h };
     let n = closed.len();
     let prev: Vec<f64> = closed[n.saturating_sub(AVG_N + 1)..n - 1].iter().map(|x| x.h - x.l).collect();
-    let avg = if prev.is_empty() { r } else { prev.iter().sum::<f64>() / prev.len() as f64 };
+    let avg = if prev.is_empty() { r } else { crate::et::mean_exact(&prev) };
     let levels = LEVELS.iter().map(|&lv| Level { pct: lv, price: round5(if down { l + r * lv / 100.0 } else { h - r * lv / 100.0 }), hit: max_pct >= lv }).collect();
-    Some(R { bar: b, down, range: r, ratio: if avg != 0.0 { r / avg } else { 1.0 }, big: r >= avg * min_ratio, price, now_pct, max_pct, close_pct: pct(c), beyond, levels })
+    Some(R { avg, bar: b, down, range: r, ratio: if avg != 0.0 { r / avg } else { 1.0 }, big: r >= avg * min_ratio, price, now_pct, max_pct, close_pct: pct(c), beyond, levels })
 }
 
 /// 천 단위 쉼표 (Python f"{v:,.{d}f}")
@@ -420,4 +421,32 @@ pub async fn view(data: PathBuf, http: reqwest::Client) -> Option<String> {
         c.groups.join(", ")
     );
     Some(format!("{}\n\n{}\n{}", parts.join("\n\n"), status, HELP))
+}
+
+/// 웹 GET /live/retrace?group= (api/live_router.retrace_get · retrace.measure) - Err((상태, 글)) · 409 = Python 이
+pub async fn web(data: PathBuf, http: reqwest::Client, group: &str, now: f64) -> Result<Value, (u16, String)> {
+    let mut job = Job::new(data, http, String::new());
+    let st = settings(&job.data);
+    let c = cfg(&st);
+    let Some(aid) = job.account_id().await else { return Err((404, "잠금을 켠 계좌가 없습니다".into())) };
+    let nowi = now as i64;
+    let cs = job.rates(aid, group, "H1", nowi - 40 * 3600, nowi).await.map_err(|_| (409, String::new()))?;
+    let price = match job.rates(aid, group, "M2", nowi - 30 * 60, nowi).await {
+        Ok(v) => v.last().filter(|b| now - (b.t as f64) <= 30.0 * 60.0).and_then(|b| b.c),
+        Err(_) => None,
+    };
+    let ok = |x: &Option<f64>| matches!(x, Some(v) if *v != 0.0);
+    if !cs.iter().any(|x| (x.t + 3600) as f64 <= now && ok(&x.o) && ok(&x.c)) {
+        return Err((404, "마감한 1시간봉이 없어요".into()));
+    }
+    let Some(r) = compute(&cs, now, price, c.min_ratio) else { return Err((404, "기준 봉 범위가 0이에요".into())) };
+    let stats = match job.stats_for(group, r.big) {
+        v if truthy(&v) => v,
+        _ => json!({}),
+    };
+    let b = &r.bar;
+    Ok(json!({"bar": {"t": b.t, "o": b.o, "h": b.h, "l": b.l, "c": b.c}, "dir": if r.down { "down" } else { "up" }, "range": r.range, "avg": r.avg,
+              "ratio": r.ratio, "big": r.big, "price": r.price, "now_pct": r.now_pct, "max_pct": r.max_pct, "close_pct": r.close_pct, "beyond": r.beyond,
+              "levels": r.levels.iter().map(|l| json!({"pct": l.pct, "price": l.price, "hit": l.hit})).collect::<Vec<_>>(), "end_t": b.t + 3600,
+              "group": group, "label": label(&st, group), "stats": stats}))
 }

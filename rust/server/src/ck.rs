@@ -9,6 +9,7 @@ const PV: usize = 3;
 const PASS_PCT: f64 = 60.0;
 
 struct Row {
+    k: &'static str,
     name: &'static str,
     tf: &'static str,
     v: i64,
@@ -165,34 +166,60 @@ fn label(st: &Value, g: &str) -> Option<String> {
     }
 }
 
+/// checklist7.build → 칸들 (봉을 못 받으면 None · 봉이 모자라면 Some(Err))
+async fn build_rows(http: &reqwest::Client, aid: i64, g: &str, now: f64) -> Option<Result<(Vec<Row>, i64), ()>> {
+    let raw = rates(http, aid, g, "M5", MA_SLOW + 60, now).await?;
+    let d1 = rates(http, aid, g, "D1", MA_SLOW + 40, now).await?;
+    let h1 = rates(http, aid, g, "H1", 60, now).await?;
+    let cs: Vec<C> = raw.into_iter().filter(|x| (x.t + 300) as f64 <= now).collect();
+    let h1: Vec<C> = h1.into_iter().filter(|x| (x.t + 3600) as f64 <= now).collect();
+    if cs.len() < 30 {
+        return Some(Err(()));
+    }
+    let mk = |k: &'static str, name: &'static str, tf: &'static str, (v, txt): (i64, String), grp: &'static str| Row { k, name, tf, v, txt, grp };
+    let rows = vec![
+        mk("일봉캔들", "일봉 캔들", "일봉", day_candle(&d1), "우위"),
+        mk("이평선", "이평선", "5분봉", ma_align(&cs), "우위"),
+        mk("이평선", "이평선", "일봉", ma_align(&d1), "우위"),
+        mk("추세선", "추세선", "5분봉", trend_line(&cs), "우위"),
+        mk("추세선", "추세선", "일봉", trend_line(&d1), "우위"),
+        mk("캔들", "캔들", "5분봉", wick(&cs), "진입"),
+        mk("캔들", "캔들", "1시간봉", wick(&h1), "진입"),
+        mk("볼린저", "볼린저 밴드", "5분봉", double_band(&cs), "진입"),
+        mk("볼린저", "볼린저 밴드", "1시간봉", double_band(&h1), "진입"),
+    ];
+    let closed = cs[cs.len() - 1].t + 300;
+    Some(Ok((rows, closed)))
+}
+
 /// /점검표 [종목...] → 보낼 글들 (못 받으면 None → Python)
 pub async fn cmd(data: &Path, http: &reqwest::Client, st: &Value, gs: Vec<String>, aid: i64, now: f64) -> Option<Vec<String>> {
     let mut out = vec![];
     for g in gs {
         let lab = label(st, &g)?;
-        let raw = rates(http, aid, &g, "M5", MA_SLOW + 60, now).await?;
-        let d1 = rates(http, aid, &g, "D1", MA_SLOW + 40, now).await?;
-        let h1 = rates(http, aid, &g, "H1", 60, now).await?;
-        let cs: Vec<C> = raw.into_iter().filter(|x| (x.t + 300) as f64 <= now).collect();
-        let h1: Vec<C> = h1.into_iter().filter(|x| (x.t + 3600) as f64 <= now).collect();
-        if cs.len() < 30 {
-            out.push(format!("📋 {lab} 점검표를 못 만들었어요: 봉이 모자라요 (MT5 가 켜져 있어야 해요)"));
-            continue;
+        match build_rows(http, aid, &g, now).await? {
+            Err(()) => out.push(format!("📋 {lab} 점검표를 못 만들었어요: 봉이 모자라요 (MT5 가 켜져 있어야 해요)")),
+            Ok((rows, _)) => out.push(text(&lab, &rows)),
         }
-        let mk = |name: &'static str, tf: &'static str, (v, txt): (i64, String), grp: &'static str| Row { name, tf, v, txt, grp };
-        let rows = vec![
-            mk("일봉 캔들", "일봉", day_candle(&d1), "우위"),
-            mk("이평선", "5분봉", ma_align(&cs), "우위"),
-            mk("이평선", "일봉", ma_align(&d1), "우위"),
-            mk("추세선", "5분봉", trend_line(&cs), "우위"),
-            mk("추세선", "일봉", trend_line(&d1), "우위"),
-            mk("캔들", "5분봉", wick(&cs), "진입"),
-            mk("캔들", "1시간봉", wick(&h1), "진입"),
-            mk("볼린저 밴드", "5분봉", double_band(&cs), "진입"),
-            mk("볼린저 밴드", "1시간봉", double_band(&h1), "진입"),
-        ];
-        out.push(text(&lab, &rows));
     }
     let _ = data;
     Some(out)
+}
+
+/// 웹 GET /live/{계좌}/check - (상태, JSON) · None = 봉을 못 받음 (Python 이 오류 글까지)
+pub async fn web(http: &reqwest::Client, aid: i64, g: &str, now: f64) -> Option<(u16, Value)> {
+    match build_rows(http, aid, g, now).await? {
+        Err(()) => Some((400, json!({"detail": "봉이 모자라요"}))),
+        Ok((rows, closed)) => {
+            let buy = rows.iter().filter(|r| r.v > 0).count();
+            let sell = rows.iter().filter(|r| r.v < 0).count();
+            let side = if buy > sell { "매수" } else if sell > buy { "매도" } else { "" };
+            let pct = crate::settings::py_round(buy.max(sell) as f64 / rows.len() as f64 * 100.0, 2);
+            let pass = !side.is_empty() && pct >= PASS_PCT;
+            let verdict = format!("{}{}", if side.is_empty() { "중립".to_string() } else { format!("{side} 우위") }, if pass { " · 60% 넘음" } else { "" });
+            let rs: Vec<Value> = rows.iter().map(|r| json!({"k": r.k, "name": r.name, "tf": r.tf, "v": r.v, "txt": r.txt, "grp": r.grp})).collect();
+            Some((200, json!({"rows": rs, "buy": buy, "sell": sell, "side": side, "pct": pct, "pass": pass, "verdict": verdict,
+                              "group": g, "tf": "5m", "closed_t": closed})))
+        }
+    }
 }

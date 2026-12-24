@@ -201,6 +201,19 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let (t, kb) = crate::fc::cmd_view(data, http).await?;
         return Some(vec![(t, Some(kb))]);
     }
+    if text.starts_with("/백업") || text.starts_with("/backup") {
+        if split(arg).first().map(|x| ["켜기", "on", "끄기", "off"].contains(&x.as_str())).unwrap_or(false) {
+            return None;                               // 켜기 · 끄기는 Python
+        }
+        if !crate::backup::claimed() {
+            return None;
+        }
+        let (token, chat, base) = crate::backup::CREDS.lock().unwrap().clone()?;
+        // 백업 파일보다 안내가 먼저 가게 바로 보냄 (Python 과 같은 순서)
+        crate::tg::send(http, &base, &token, &chat, "💾 백업을 만들고 있어요…", None).await;
+        let res = crate::backup::run(data.to_path_buf(), "지금").await;
+        return Some(if res == "보냈어요" { vec![] } else { vec![(res, None)] });
+    }
     if text.starts_with("/원웨이") || text.starts_with("/oneway") {
         return crate::ow::cmd_view(data, http, arg, at.unwrap_or_else(now_s)).await;
     }
