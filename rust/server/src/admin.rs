@@ -1644,3 +1644,234 @@ pub async fn wallets_put(State(s): State<Shared>, Json(body): Json<Value>) -> Re
     let _ = s.http.post(format!("{}/internal/wallet-cache-clear", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await;
     Json(json!({"config": c})).into_response()
 }
+
+// ── 업데이트 탭 (services/updater.py summary · source) ──
+
+fn root_dir(s: &Shared) -> std::path::PathBuf {
+    s.data.parent().unwrap_or(&s.data).to_path_buf()
+}
+
+fn read_json(p: &std::path::Path) -> Option<Value> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// updater.source() - (repo, token)
+fn up_source(s: &Shared) -> Option<(String, String)> {
+    match read_json(&s.data.join("update").join("source.json")) {
+        Some(Value::Object(d)) => {
+            let g = |k: &str| -> Option<String> { match d.get(k) { Some(v) if crate::pyfmt::truthy(Some(v)) => match v { Value::String(x) => Some(x.trim_matches(crate::tgset::py_space).to_string()), _ => None }, _ => Some(String::new()) } };
+            Some((g("repo")?, g("token")?))
+        }
+        Some(_) => None,
+        None => {
+            if s.data.join("update").join("source.json").exists() && std::fs::read(s.data.join("update").join("source.json")).is_ok() {
+                // 깨진 파일 → Python 도 except → 빈 값 + 환경 변수
+            }
+            Some((String::new(), std::env::var("TRADEROS_GITHUB_TOKEN").unwrap_or_default().trim().to_string()))
+        }
+    }
+}
+
+/// updater.release_info()
+fn release_info(s: &Shared) -> Option<Option<Value>> {
+    let Some(Value::Object(mut info)) = read_json(&root_dir(s).join("release.json")) else { return Some(None) };
+    if !crate::pyfmt::truthy(info.get("version")) || !crate::pyfmt::truthy(info.get("repo")) {
+        return Some(None);
+    }
+    let (repo, _) = up_source(s)?;
+    if !repo.is_empty() {
+        info.insert("repo".into(), json!(repo));
+    }
+    Some(Some(Value::Object(info)))
+}
+
+fn ver(v: &str) -> Vec<i64> {
+    let v = v.trim_matches(crate::tgset::py_space).trim_start_matches(['v', 'V']);
+    let mut out: Vec<i64> = v.split('.').map(|p| { let n: String = p.chars().filter(|c| c.is_ascii_digit()).collect(); n.parse().unwrap_or(0) }).collect();
+    while out.len() < 3 {
+        out.push(0);
+    }
+    out
+}
+
+/// GET /api/update (check 없이)
+pub async fn update_summary(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !q.is_empty() {
+        return no(StatusCode::CONFLICT);
+    }
+    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(info) = release_info(&s) else { return no(StatusCode::CONFLICT) };
+    let st = match read_json(&s.data.join("update").join("state.json")) { Some(Value::Object(m)) => m, _ => serde_json::Map::new() };
+    let latest = st.get("latest").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!({}));
+    if !latest.is_object() {
+        return no(StatusCode::CONFLICT);
+    }
+    let current = info.as_ref().map(|i| i["version"].clone());
+    let cur_s = match &current { Some(Value::String(x)) => Some(x.clone()), None => None, _ => return no(StatusCode::CONFLICT) };
+    let notes = if latest.as_object().map(|m| m.is_empty()).unwrap_or(true) { String::new() } else {
+        let rows: Vec<Value> = match latest.get("between").filter(|v| crate::pyfmt::truthy(Some(v))) { Some(Value::Array(a)) => a.clone(), Some(_) => return no(StatusCode::CONFLICT), None => vec![latest.clone()] };
+        let mut rows2 = vec![];
+        for x in rows {
+            let Some(v) = x.get("version").and_then(|v| v.as_str()) else { return no(StatusCode::CONFLICT) };
+            if cur_s.as_deref().map(|c| ver(v) > ver(c)).unwrap_or(true) {
+                rows2.push((ver(v), x.clone()));
+            }
+        }
+        rows2.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut parts = vec![];
+        for (_, x) in rows2 {
+            let pa = x.get("published_at").filter(|v| crate::pyfmt::truthy(Some(v)));
+            let head = format!("■ {}{}", x["version"].as_str().unwrap_or(""), match pa { Some(Value::String(p)) => format!("  ({})", p.chars().take(10).collect::<String>()), Some(_) => return no(StatusCode::CONFLICT), None => String::new() });
+            let n = match x.get("notes").filter(|v| crate::pyfmt::truthy(Some(v))) { Some(Value::String(n)) => n.clone(), Some(_) => return no(StatusCode::CONFLICT), None => "(노트 없음)".into() };
+            parts.push(format!("{head}\n{}", n.trim_matches(crate::tgset::py_space)));
+        }
+        parts.join("\n\n")
+    };
+    let lv = latest.get("version").filter(|v| crate::pyfmt::truthy(Some(v)));
+    let available = match (&cur_s, lv) { (Some(c), Some(Value::String(l))) if info.is_some() => ver(l) > ver(c), (_, Some(Value::String(_))) | (_, None) => false, _ => return no(StatusCode::CONFLICT) };
+    let mut out = json!({"enabled": info.is_some(), "current": current, "repo": info.as_ref().map(|i| i["repo"].clone()),
+        "latest": if latest.as_object().map(|m| m.is_empty()).unwrap_or(true) { Value::Null } else { latest.clone() },
+        "notes_all": notes, "available": available, "checked_at": st.get("checked_at").cloned().unwrap_or(Value::Null),
+        "pending_restart": s.data.join("update").join("apply.flag").exists(), "auto": crate::pyfmt::truthy(st.get("auto"))});
+    if let Some(Value::Object(us)) = rt.get("update_status") {
+        for (k, v) in us {
+            out[k] = v.clone();
+        }
+    } else {
+        return no(StatusCode::CONFLICT);
+    }
+    Json(out).into_response()
+}
+
+fn source_out(s: &Shared) -> Option<Value> {
+    let (repo, tok) = up_source(s)?;
+    let using = release_info(s)?.map(|i| i["repo"].clone()).unwrap_or(Value::Null);
+    Some(json!({"repo": repo, "has_token": !tok.is_empty(), "using": using}))
+}
+
+/// GET /api/update/source
+pub async fn update_source_get(State(s): State<Shared>) -> Response {
+    match source_out(&s) { Some(v) => Json(v).into_response(), None => no(StatusCode::CONFLICT) }
+}
+
+/// PUT /api/update/source {repo?, token?}
+pub async fn update_source_put(State(s): State<Shared>, Json(body): Json<Value>) -> Response {
+    let Value::Object(b) = &body else { return no(StatusCode::CONFLICT) };
+    let Some((mut repo, mut tok)) = up_source(&s) else { return no(StatusCode::CONFLICT) };
+    match b.get("repo") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(r)) => {
+            let mut r = r.trim_matches(crate::tgset::py_space).trim_matches('/').to_string();
+            if let Some(x) = r.strip_prefix("https://github.com/") {
+                r = x.to_string();
+            }
+            if let Some(x) = r.strip_suffix(".git") {
+                r = x.to_string();
+            }
+            if !r.is_empty() && (r.matches('/').count() != 1 || r.contains(' ')) {
+                return no(StatusCode::CONFLICT);
+            }
+            repo = r;
+        }
+        _ => return no(StatusCode::CONFLICT),
+    }
+    match b.get("token") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) => tok = t.trim_matches(crate::tgset::py_space).to_string(),
+        _ => return no(StatusCode::CONFLICT),
+    }
+    let dir = s.data.join("update");
+    let Some(txt) = crate::saves::dumps_ascii(&json!({"repo": repo, "token": tok})) else { return no(StatusCode::CONFLICT) };
+    if std::fs::create_dir_all(&dir).is_err() || std::fs::write(dir.join("source.json.tmp"), txt).is_err() || std::fs::rename(dir.join("source.json.tmp"), dir.join("source.json")).is_err() {
+        return no(StatusCode::CONFLICT);
+    }
+    let Some(out) = source_out(&s) else { return no(StatusCode::CONFLICT) };
+    println!("[update] 업데이트 받을 곳: {} · 토큰 {}", if repo.is_empty() { "(설치 파일 기본)" } else { &repo }, if out["has_token"].as_bool() == Some(true) { "있음" } else { "없음" });
+    Json(out).into_response()
+}
+
+// ── 상태 · 계좌 목록 (api/admin_router.py status · list_accounts) ──
+
+async fn account_info(s: &Shared, aid: i64) -> Option<Value> {
+    let r = s.http.get(format!("http://127.0.0.1:{}/account-info", crate::WORKER_PORT_BASE + aid)).timeout(std::time::Duration::from_secs(4)).send().await.ok()?;
+    if r.status().as_u16() != 200 {
+        return None;
+    }
+    r.json().await.ok()
+}
+
+fn running(rt: &Value, aid: i64) -> bool {
+    rt["running"].get(aid.to_string()).and_then(|v| v.as_bool()) == Some(true)
+}
+
+fn login_with(s: &Shared, a: &Acc, info: &Option<Value>, rt: &Value) -> &'static str {
+    if let Some(i) = info {
+        let l = i.get("login").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default();
+        if l == a.number.clone().unwrap_or_else(|| "None".into()) {
+            return "ok";
+        }
+    }
+    login_state(s, &a.number, rt)
+}
+
+fn all_accounts(c: &rusqlite::Connection, only_active: bool) -> Option<Vec<Acc>> {
+    let mut q = c.prepare(if only_active { "SELECT id FROM accounts WHERE archived = 0 ORDER BY id" } else { "SELECT id FROM accounts ORDER BY id" }).ok()?;
+    let ids: Vec<i64> = q.query_map([], |r| r.get(0)).ok()?.collect::<Result<_, _>>().ok()?;
+    ids.into_iter().map(|i| load_acc(c, i)).collect()
+}
+
+/// GET /api/accounts
+pub async fn accounts_list(State(s): State<Shared>) -> Response {
+    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let s2 = s.clone();
+    let Ok(Some(accs)) = tokio::task::spawn_blocking(move || db_open(&s2).and_then(|c| all_accounts(&c, false))).await else { return no(StatusCode::CONFLICT) };
+    let mut out = vec![];
+    for a in &accs {
+        let info = if a.lock_enabled && running(&rt, a.id) { account_info(&s, a.id).await } else { None };
+        let mut o = acc_out(&s, a, &rt);
+        o["mt5_login"] = json!(login_with(&s, a, &info, &rt));
+        out.push(o);
+    }
+    Json(out).into_response()
+}
+
+/// GET /api/status - 잠금 상태 전체는 src/lockx.rs (Python 이 보낸 잠금 설정이 10분 안일 때만)
+pub async fn status(State(s): State<Shared>) -> Response {
+    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    if crate::lockx::fresh_cfg().is_none() {
+        return no(StatusCode::CONFLICT);
+    }
+    let s2 = s.clone();
+    let Ok(Some(accs)) = tokio::task::spawn_blocking(move || db_open(&s2).and_then(|c| all_accounts(&c, true))).await else { return no(StatusCode::CONFLICT) };
+    let starting: Vec<i64> = rt["starting"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default();
+    let mut items = vec![];
+    for a in &accs {
+        let mut worker = "off";
+        if a.lock_enabled {
+            worker = if running(&rt, a.id) { "running" } else { "stopped" };
+            if starting.contains(&a.id) {
+                worker = "starting";
+            }
+        }
+        let info = if worker == "running" { account_info(&s, a.id).await } else { None };
+        let lock = if a.lock_enabled {
+            let (s3, aid) = (s.clone(), a.id);
+            match tokio::task::spawn_blocking(move || db_open(&s3).and_then(|c| crate::lockx::full_state(&s3.data, &c, aid))).await {
+                Ok(Some(v)) => v,
+                _ => return no(StatusCode::CONFLICT),
+            }
+        } else { Value::Null };
+        let k = a.id.to_string();
+        let mt5 = info.as_ref().map(|i| { let g = |x: &str| i.get(x).cloned().unwrap_or(Value::Null); json!({"balance": g("balance"), "equity": g("equity"), "margin": g("margin"), "margin_free": g("margin_free"), "margin_level": g("margin_level"), "currency": g("currency")}) });
+        items.push(json!({"id": a.id, "account_number": a.number, "label": a.label, "broker": a.broker.as_ref().map(|b| b.0.clone()),
+            "is_default": a.is_default, "lock_enabled": a.lock_enabled, "worker": worker,
+            "start_error": rt["start_errors"].get(&k).cloned().unwrap_or(Value::Null),
+            "mt5_login": if a.lock_enabled { json!(login_with(&s, a, &info, &rt)) } else { Value::Null },
+            "ea": if a.lock_enabled { rt["ea"].get(&k).cloned().unwrap_or(Value::Null) } else { Value::Null },
+            "mt5": mt5.unwrap_or(Value::Null), "lock": lock}));
+    }
+    let started = rt["started_at"].as_f64().unwrap_or(0.0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    Json(json!({"now": kst_iso_now(false), "uptime_sec": (now - started) as i64, "web_app": rt["web_app"], "accounts": items,
+        "telegram_enabled": rt["telegram_enabled"], "version": rt["version"]})).into_response()
+}

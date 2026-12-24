@@ -142,6 +142,17 @@ async def admin_rebind(request: Request):
 
 
 # 💰 /잔고 화면만 (Rust 가 /잔고 추가 · 삭제 · 은행을 저장한 뒤, 화면은 Rust 가 못 만들 때 - rust/server/src/wallets.rs)
+@router.post("/internal/ea-mark")
+async def ea_mark(body: dict, request: Request):
+    """🦀 Rust 가 EA 잠금 확인(/lock/status)에 직접 답한 뒤 - EA 연결 표시 · 예전 EA 알림 (services/ea_status.mark 그대로)"""
+    _local(request)
+    from services import ea_status
+    ea = body.get("ea")
+    await asyncio.to_thread(ea_status.mark, int(body["account_id"]), ea if isinstance(ea, str) else None,
+                            str(body.get("account_number") or ""), bool(body.get("notify")), str(body.get("ip") or ""))
+    return {"ok": True}
+
+
 @router.post("/internal/wallet-cache-clear")
 async def wallet_cache_clear(request: Request):
     """🦀 Rust 가 관리 화면 지갑 설정을 저장한 뒤 - 잔고 캐시 비움 (wallets.save_cfg 와 같게)"""

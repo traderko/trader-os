@@ -115,6 +115,12 @@ def _diff(account_id: int, at: datetime, py: dict, rs: dict) -> None:
     STATS["last_diff"] = time.time()
     first = not STATS["off"]
     STATS["off"] = True
+    try:                                                   # 🦀 Rust 가 EA 잠금 확인을 직접 하고 있었으면 (data/rust_lockst.on) 그것도 멈춤
+        import httpx
+        from services import rust_server
+        httpx.post(rust_server.BASE + "/rs/lock/off", timeout=2)
+    except Exception:
+        pass
     keys = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
     _log(f"다름 → 이제 Python 만 씀 account={account_id} at={at.isoformat()} 다른 곳={keys}\n"
          f"  Python={json.dumps(a, ensure_ascii=False)}\n  Rust  ={json.dumps(b, ensure_ascii=False)}")

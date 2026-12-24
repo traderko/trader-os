@@ -94,6 +94,7 @@ mod mt5;
 mod mt5run;
 mod saves;
 mod admin;
+mod lockx;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -455,6 +456,7 @@ async fn lock_state(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
     let cfg = v["cfg"].clone();
     let hl: Vec<String> = v["highlight"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
     front::remember_cfg(&cfg, &hl);   // 🚪 Python 이 다시 켜지는 동안 EA 잠금 확인에 쓸 설정
+    lockx::check_cfg(&s.data, &cfg, &hl);   // 🔒 Rust 가 EA 잠금 확인을 직접 할 때 - 설정이 Python 과 같은지
     match with_db(&s, move |c| Ok(lock::state(&lock::Sqlite(c), aid, now, &cfg, &hl))).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
@@ -610,9 +612,9 @@ const ONCE: [&str; 8] = ["POST /lock/confirm", "POST /lock/manual-lock",
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 91] = [
+const ROUTES: [&str; 96] = [
     "GET /admin/api/events",
-    "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets",
+    "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
     "PUT /admin/api/settings", "PUT /admin/api/no-avg", "PUT /admin/api/guidelines", "POST /admin/api/guidelines/to-phrases", "POST /admin/api/guidelines/test", "PUT /admin/api/alerts", "POST /admin/api/alerts/test", "GET /admin/api/access", "PUT /admin/api/access", "GET /admin/api/admin-remote", "PUT /admin/api/admin-remote",
     "GET /admin/api/settings", "GET /admin/api/settings/defaults", "GET /admin/api/guidelines", "GET /admin/api/phrases/defaults", "GET /admin/api/no-avg", "GET /admin/api/alerts",
     "GET /admin/api/logs", "GET /admin/api/logs/{name}", "GET /admin/api/brokers", "GET /admin/api/phrases",
@@ -2195,6 +2197,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/{number}/positions", get(positions))
         .route("/rs/debug/retrace", axum::routing::post(debug_retrace))
         .route("/rs/lock/state", axum::routing::post(lock_state))
+        .route("/rs/lock/off", axum::routing::post(|| async { lockx::turn_off("Python 이 Rust 판단과 다르다고 함"); "ok" }))
         .route("/rs/settings/update", axum::routing::post(settings_update))
         .route("/rs/chart/{kind}", axum::routing::post(chart_route))
         .route("/rs/settings/defaults", get(|| async { Json(settings::defaults().clone()) }))
@@ -2402,7 +2405,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/admin/api/phrases", get(admin::phrases).post(admin::phrase_add))
         .route("/rs/admin/api/phrases/{id}", axum::routing::patch(admin::phrase_weight).delete(admin::phrase_delete))
         .route("/rs/admin/api/phrases/to-guidelines", axum::routing::post(admin::phrases_to_guidelines))
-        .route("/rs/admin/api/accounts", axum::routing::post(admin::account_add))
+        .route("/rs/admin/api/accounts", get(admin::accounts_list).post(admin::account_add))
+        .route("/rs/admin/api/status", get(admin::status))
         .route("/rs/admin/api/accounts/{id}", axum::routing::patch(admin::account_edit).delete(admin::account_delete))
         .route("/rs/admin/api/accounts/{id}/restart-mt5", axum::routing::post(admin::account_restart))
         .route("/rs/admin/api/accounts/{id}/unlock", axum::routing::post(admin::account_unlock))
@@ -2410,6 +2414,8 @@ fn app(state: Shared) -> Router {
         .route("/rs/admin/api/accounts/{id}/loss-limit-reset", axum::routing::post(admin::loss_reset))
         .route("/rs/admin/api/telegram/chats", get(admin::telegram_chats))
         .route("/rs/admin/api/wallets", axum::routing::put(admin::wallets_put))
+        .route("/rs/admin/api/update", get(admin::update_summary))
+        .route("/rs/admin/api/update/source", get(admin::update_source_get).put(admin::update_source_put))
         .route("/rs/admin/api/telegram/updates", get(admin::telegram_updates))
         .route("/rs/mt5/config", axum::routing::post(|State(s): State<Shared>| async move {
             // 🖥 config.ini · 프리셋 만들기 (src/mt5.rs) - data/rust_mt5.on 이 없으면 409 → Python 이 직접

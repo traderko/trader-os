@@ -68,6 +68,12 @@ async fn lock_fallback(f: &Front, num: &str) -> Option<Value> {
         let aid: i64 = c.query_row("SELECT id FROM accounts WHERE account_number = ?", [&n], |r| r.get(0)).ok()?;
         crate::lock::state(&crate::lock::Sqlite(&c), aid, now_us(), &cfg, &hl).ok()
     }).await.ok()??;
+    // 일일 손실 · 수동 잠금 종류 - 워커가 쓴 파일로 직접 (src/lockx.rs) · 못 하면 Python 의 마지막 답에서 빌려 씀
+    let mut tried = out.clone();
+    //   (꺼진 채 - data/rust_lockx.on 이 있을 때만)
+    if f.data.join("rust_lockx.on").exists() && aid_of(&f.data, num).is_some() && crate::lockx::add_extras(&f.data, aid_of(&f.data, num).unwrap_or(-1), &mut tried, &cfg_now()).is_ok() {
+        return Some(tried);
+    }
     let o = out.as_object_mut()?;
     o.remove("_manual_lock_until");
     if let Some(l) = last.as_ref() {
@@ -103,6 +109,13 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
     // EA 잠금 확인 (Python access_service.is_local 과 같은 '이 PC' - 머리말에 주소가 없음)
     let lock_num = if parts.method == axum::http::Method::GET && parts.uri.path() == "/lock/status" && local
         && !["x-forwarded-for", "x-real-ip", "forwarded"].iter().any(|h| parts.headers.contains_key(*h)) { account_number(pq) } else { None };
+    // 🔒 EA 잠금 확인을 Rust 가 직접 (data/rust_lockst.on 일 때만 - src/lockx.rs)
+    if let Some(num) = &lock_num {
+        let ua = parts.headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if let Some(v) = crate::lockx::lock_status(&f.data, &f.http, &f.to, num, pq, ua).await {
+            return axum::Json(v).into_response();
+        }
+    }
     let mut headers = HeaderMap::new();
     for (k, v) in parts.headers.iter() {
         let n = k.as_str();
@@ -238,4 +251,13 @@ pub async fn serve(bind: String, to: String, data: PathBuf) {
     let st = Arc::new(Front { to, http: client(), data });
     let app = axum::Router::new().fallback(proxy).with_state(st);
     let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+}
+
+fn aid_of(data: &std::path::Path, num: &str) -> Option<i64> {
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    c.query_row("SELECT id FROM accounts WHERE account_number = ?", [num], |r| r.get(0)).ok()
+}
+
+fn cfg_now() -> Value {
+    LOCK_CFG.lock().ok().and_then(|g| g.as_ref().map(|x| x.0.clone())).unwrap_or(Value::Null)
 }

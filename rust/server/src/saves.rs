@@ -331,7 +331,7 @@ pub(crate) fn alert_levels_cfg(raw: &Map<String, Value>) -> Option<Map<String, V
 
 
 /// json.dumps(v) 기본 모양 (", " · ": " · ensure_ascii)
-fn dumps_ascii(v: &Value) -> Option<String> {
+pub(crate) fn dumps_ascii(v: &Value) -> Option<String> {
     fn st(x: &str, o: &mut String) {
         o.push('"');
         for c in x.chars() {
