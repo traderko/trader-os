@@ -40,6 +40,16 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
         save(http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
         return Some(Btn { answer: msg.into(), edit: None, help: false });
     }
+    if d.starts_with("ph:") {
+        // 📝 /문구 종류 · 목록 보기 (src/tgguide.rs) - 바꾸는 버튼은 Python (잠금 중 막기 포함)
+        let e = crate::tgguide::ph_button(data, d)?;
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+    }
+    if d.starts_with("gd:") {
+        // 📌 /지침 목록 쪽 넘기기 · 규칙 · 무작위 설정 화면 · 🎲 (src/tgguide.rs) - 바꾸는 버튼은 Python
+        let e = crate::tgguide::button(data, d)?;
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+    }
     if d.starts_with("rp:") {
         // 📅 /손익 · /통계 기간 · 계좌 · 화면 바꾸기 (src/rp.rs)
         let (v, c, acc) = crate::rp::parse_btn(d);

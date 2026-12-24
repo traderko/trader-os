@@ -73,6 +73,7 @@ mod ev;
 mod tgev;
 mod tgx;
 mod rp;
+mod tgguide;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -1914,6 +1915,23 @@ fn app(state: Shared) -> Router {
             }
             match tgx::handle(&s.data, &s.http, v["text"].as_str().unwrap_or(""), v["arg"].as_str().unwrap_or(""), v["now"].as_f64()).await {
                 Some(m) => Json(json!(m.into_iter().map(|(t, k)| json!([t, k])).collect::<Vec<_>>())).into_response(),
+                None => Json(Value::Null).into_response(),
+            }
+        }))
+        .route("/rs/debug/btn", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") {
+                return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+            }
+            if v["fp"].as_bool().unwrap_or(false) {
+                notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+                gd::RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some(a) = v["script"].as_array() {
+                gd::reset();
+                gd::script(a.iter().filter_map(|x| x.as_f64()).collect());
+            }
+            match tgbtn::handle(&s.data, &s.http, &py_base(), v["data"].as_str().unwrap_or(""), true).await {
+                Some(b) => Json(json!({"answer": b.answer, "edit": b.edit.map(|(t, k)| json!([t, k]))})).into_response(),
                 None => Json(Value::Null).into_response(),
             }
         }))

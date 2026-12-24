@@ -788,7 +788,7 @@ fn cycle(st: &Value, items: &[String]) -> Vec<String> {
     seq
 }
 
-fn pick_items(st: &Value, n: i64) -> Vec<String> {
+pub(crate) fn pick_items(st: &Value, n: i64) -> Vec<String> {
     let items: Vec<String> = cfg(st).get("items").and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(String::from).collect()).unwrap_or_default();
     let sig: Vec<(String, i64)> = items.iter().map(|x| (x.clone(), item_weight(st, x))).collect();

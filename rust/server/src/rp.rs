@@ -275,7 +275,12 @@ fn markup(view: &str, code: &str, acc: i64, accs: &[(i64, String)]) -> Value {
 
 /// tg_text.cut (4000자 · 서식 태그 닫기)
 pub(crate) fn cut(text: &str) -> String {
-    const LIMIT: usize = 4000;
+    cut_n(text, 4000)
+}
+
+#[allow(non_snake_case)]
+pub(crate) fn cut_n(text: &str, limit: usize) -> String {
+    let LIMIT = limit;
     let more = "\n… (길어서 여기까지)";
     let ch: Vec<char> = text.chars().collect();
     if ch.len() <= LIMIT {

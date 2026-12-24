@@ -282,6 +282,28 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str, alert_ok: bool) -> Option
         let (t, kb) = help_index();
         return Some((cid, t, Some(kb)));
     }
+    if text.starts_with("/문구") || text.starts_with("/phrases") {
+        // 📝 /문구 종류 고르기 (src/tgguide.rs) - 보기만
+        if w.len() >= 2 && ["도움말", "help"].contains(&w[1].to_lowercase().as_str()) {
+            return None;
+        }
+        let (t, kb) = crate::tgguide::ph_menu(data)?;
+        return Some((cid, t, Some(kb)));
+    }
+    if text.starts_with("/무작위") || text.starts_with("/random") || text.starts_with("/지침") || text.starts_with("/guide") {
+        // 📌 /무작위 · /지침 [무작위 · 규칙] 보기 (src/tgguide.rs)
+        if w.len() >= 2 && ["도움말", "help"].contains(&w[1].to_lowercase().as_str()) {
+            return None;
+        }
+        if text.starts_with("/무작위") || text.starts_with("/random") {
+            let st = crate::settings::get(data).ok()?;
+            let (t, kb) = crate::tgguide::random_view(&st)?;
+            return Some((cid, t, Some(kb)));
+        }
+        let arg = match raw.find(py_space) { Some(i) => raw[i..].trim_start_matches(py_space).to_string(), None => String::new() };
+        let (t, kb) = crate::tgguide::cmd(data, &arg)?;
+        return Some((cid, t, Some(kb)));
+    }
     if text.starts_with("/지표") || text.starts_with("/events") {
         // 📅 이번 주 지표 (src/tgev.rs) - Rust 가 지표를 받고 있을 때만 (받기 상태를 알아서)
         if w.len() >= 2 && ["도움말", "help"].contains(&w[1].to_lowercase().as_str()) {
