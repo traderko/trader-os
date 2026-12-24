@@ -148,3 +148,175 @@ pub fn ktr_from(cs: &[Candle], sid: &str, opened: i64, tf: &str) -> Option<f64> 
     let lo = used.iter().map(|c| c.l).fold(f64::MAX, f64::min);
     Some(hi - lo)
 }
+
+fn kst_iso(t: i64) -> String {
+    let x = t + 9 * 3600;
+    let (y, m, d) = crate::lock::civil_from_days(x.div_euclid(86400));
+    let r = x.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+09:00", r / 3600, r % 3600 / 60, r % 60)
+}
+
+/// 웹 GET /accounts/{번호}/grid/ktr (grid.compute_ktr · mt5 만) - Err((상태, 글)) · 409 = Python 이
+pub async fn ktr_web(http: &reqwest::Client, aid: i64, symbol: &str, tf: &str, session: &str, now: f64) -> Result<Value, (u16, String)> {
+    if !["2m", "5m", "10m", "1h", "2h"].contains(&tf) {
+        return Err((400, "시간봉은 2m, 5m, 10m, 1h, 2h 중 하나입니다.".into()));
+    }
+    let sid = match SESSIONS.iter().find(|x| x.0 == session && session != "auto") {
+        Some(x) => x.0,
+        None => current_session(now).ok_or((409, String::new()))?,
+    };
+    let opened = session_open(sid, now).ok_or((409, String::new()))?;
+    let (s, e) = window(opened, tf, now);
+    let cs = candles(http, aid, symbol, tf, s, e).await.map_err(|_| (409, String::new()))?;
+    let mins = tf_min(tf) * 60;
+    let idx = (0..cs.len()).rev().find(|&i| cs[i].t <= opened && opened < cs[i].t + mins).or_else(|| cs.iter().position(|c| c.t >= opened));
+    let Some(idx) = idx else {
+        let o = opened + 9 * 3600;
+        let (_, mo, d) = crate::lock::civil_from_days(o.div_euclid(86400));
+        let r = o.rem_euclid(86400);
+        return Err((400, format!("{} 시작({mo:02}/{d:02} {:02}:{:02}) 봉을 아직 찾지 못했습니다.", session_name(sid), r / 3600, r % 3600 / 60)));
+    };
+    let mut used = vec![&cs[idx]];
+    if sid == "asia" {
+        if idx == 0 {
+            return Err((400, "아시아장 직전 봉을 찾지 못했습니다.".into()));
+        }
+        used.insert(0, &cs[idx - 1]);
+    }
+    let hi = used.iter().map(|c| c.h).fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
+    let lo = used.iter().map(|c| c.l).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
+    Ok(json!({"ktr": hi - lo, "session": sid, "session_name": session_name(sid), "open": kst_iso(opened), "tf": tf, "source": "mt5",
+              "high": hi, "low": lo, "candles": used.iter().map(|c| json!({"time": kst_iso(c.t), "high": c.h, "low": c.l})).collect::<Vec<_>>()}))
+}
+
+fn sql_us(us: i64) -> String {
+    const U: i64 = 1_000_000;
+    let (y, m, d) = crate::lock::civil_from_days(us.div_euclid(86400 * U));
+    let r = us.rem_euclid(86400 * U);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}.{:06}", r / (3600 * U), r / (60 * U) % 60, r / U % 60, r % U)
+}
+
+struct Slot {
+    ts: i64,
+    names: Vec<String>,
+    name: String,
+    pending: bool,
+}
+
+/// grid.key_event_slots - 못 읽으면 빈 목록 (Python 도 실패하면 [])
+fn key_event_slots(data: &std::path::Path, st: &Value, now: f64) -> Vec<Slot> {
+    let words: Vec<String> = match st.get("events").and_then(|e| if crate::pyfmt::truthy(Some(e)) { Some(e) } else { None }) {
+        None => vec![],
+        Some(Value::Object(e)) => match e.get("highlight") {
+            Some(v) if crate::pyfmt::truthy(Some(v)) => match v.as_array() {
+                Some(a) => match a.iter().map(|w| w.as_str().map(String::from)).collect::<Option<Vec<_>>>() { Some(ws) => ws.into_iter().filter(|w| !w.trim().is_empty()).collect(), None => return vec![] },
+                None => return vec![],
+            },
+            _ => vec![],
+        },
+        Some(_) => return vec![],
+    };
+    let now_us = (now * 1e6).round() as i64;
+    let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
+    let Ok(mut q) = c.prepare("SELECT economic_events.event_name, economic_events.event_time \nFROM economic_events \nWHERE economic_events.event_time >= ? AND economic_events.event_time <= ? ORDER BY economic_events.event_time") else { return vec![] };
+    let rows: Vec<(Option<String>, String)> = match q.query_map(rusqlite::params![sql_us(now_us - 86400 * 1_000_000), sql_us(now_us + 86400 * 1_000_000)], |r| Ok((r.get(0)?, r.get(1)?))) {
+        Ok(r) => r.filter_map(|x| x.ok()).collect(),
+        Err(_) => return vec![],
+    };
+    let mut slots: Vec<Slot> = vec![];
+    for (name, t) in rows {
+        let name = name.unwrap_or_default().replace("[FF] ", "").trim_matches(crate::tgset::py_space).to_string();
+        let low = name.to_lowercase();
+        if !words.iter().any(|w| low.contains(&w.to_lowercase())) {
+            continue;
+        }
+        let Some(k) = crate::lock::parse_kst(&t) else { return vec![] };
+        let ts = (k + 9 * 3600 * 1_000_000).div_euclid(1_000_000).div_euclid(60) * 60;
+        match slots.iter_mut().find(|s| s.ts == ts) {
+            Some(s) => {
+                if !s.names.contains(&name) {
+                    s.names.push(name);
+                }
+            }
+            None => slots.push(Slot { ts, names: vec![name], name: String::new(), pending: false }),
+        }
+    }
+    for s in slots.iter_mut() {
+        let first = s.names[0].to_lowercase();
+        let hit = words.iter().find(|w| first.contains(&w.to_lowercase())).cloned().unwrap_or_else(|| s.names[0].clone());
+        s.name = if s.names.len() > 1 { format!("{hit} 외 {}", s.names.len() - 1) } else { hit };
+        s.pending = s.ts as f64 > now;
+    }
+    slots.sort_by_key(|s| s.ts);
+    let past: Vec<Slot> = { let p: Vec<&Slot> = slots.iter().filter(|s| !s.pending).collect(); p[p.len().saturating_sub(2)..].iter().map(|s| Slot { ts: s.ts, names: s.names.clone(), name: s.name.clone(), pending: false }).collect() };
+    let ahead = slots.iter().find(|s| s.pending).map(|s| Slot { ts: s.ts, names: s.names.clone(), name: s.name.clone(), pending: true });
+    past.into_iter().chain(ahead).collect()
+}
+
+fn hm_md(t: i64) -> String {
+    let o = t + 9 * 3600;
+    let (_, mo, d) = crate::lock::civil_from_days(o.div_euclid(86400));
+    let r = o.rem_euclid(86400);
+    format!("{mo:02}/{d:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
+}
+
+/// 웹 GET /accounts/{번호}/grid/ktr-table (grid.ktr_table · mt5 만) - 봉을 못 받으면 None → Python
+pub async fn ktr_table_web(data: &std::path::Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, now: f64) -> Option<Value> {
+    const TFS: [&str; 5] = ["2m", "5m", "10m", "1h", "2h"];
+    let opens: Vec<(&str, i64)> = SESSIONS.iter().map(|x| Some((x.0, session_open(x.0, now)?))).collect::<Option<_>>()?;
+    let events = key_event_slots(data, st, now);
+    let mut cells = serde_json::Map::new();
+    for (sid, _) in &opens {
+        cells.insert(sid.to_string(), json!({}));
+    }
+    for ev in &events {
+        cells.insert(format!("ev{}", ev.ts), json!({}));
+    }
+    let ev_times: Vec<i64> = events.iter().filter(|e| !e.pending).map(|e| e.ts).collect();
+    let all: Vec<i64> = opens.iter().map(|x| x.1).chain(ev_times.iter().copied()).collect();
+    let (mn, mx) = (*all.iter().min()?, *all.iter().max()?);
+    let omax = opens.iter().map(|x| x.1).max()?;
+    for tf in TFS {
+        let mins = tf_min(tf) * 60;
+        let span = mins as f64;
+        let (s, e) = (mn as f64 - 3.0 * 86400.0 - span * 3.0, now.min(mx as f64 + span * 3.0));
+        let cs = candles(http, aid, group, tf, s, e).await.ok()?;
+        for (sid, opened) in &opens {
+            let idx = (0..cs.len()).rev().find(|&i| cs[i].t <= *opened && *opened < cs[i].t + mins).or_else(|| cs.iter().position(|c| c.t >= *opened));
+            let cell = match idx {
+                None => json!({"error": format!("{} 시작({}) 봉을 아직 찾지 못했습니다.", session_name(sid), hm_md(*opened))}),
+                Some(0) if *sid == "asia" => json!({"error": "아시아장 직전 봉을 찾지 못했습니다."}),
+                Some(i) => {
+                    let used: Vec<&Candle> = if *sid == "asia" { vec![&cs[i - 1], &cs[i]] } else { vec![&cs[i]] };
+                    let hi = used.iter().map(|c| c.h).fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
+                    let lo = used.iter().map(|c| c.l).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
+                    json!({"ktr": hi - lo, "high": hi, "low": lo})
+                }
+            };
+            cells[*sid][tf] = cell;
+        }
+        // 하루 ATR (grid._atr_from)
+        let nb = 14.max(1440 / tf_min(tf)) as usize;
+        let done: Vec<&Candle> = cs.iter().filter(|c| ((c.t + mins) as f64) <= omax as f64).collect();
+        let use_ = &done[done.len().saturating_sub(nb + 1)..];
+        if use_.len() >= 15 {
+            let trs: Vec<f64> = use_.windows(2).map(|w| match w[0].c { None => w[1].h - w[1].l, Some(pc) => w[1].h.max(pc) - w[1].l.min(pc) }).collect();
+            let a = crate::live::fsum(trs.iter().copied()) / trs.len() as f64;
+            if !cells.contains_key("atr") {
+                cells.insert("atr".into(), json!({}));
+            }
+            cells["atr"][tf] = json!({"ktr": a, "bars": trs.len()});
+        }
+        for ev in events.iter().filter(|e| !e.pending) {
+            let c = cs.iter().find(|c| c.t <= ev.ts && ev.ts < c.t + mins);
+            cells[&format!("ev{}", ev.ts)][tf] = match c {
+                None => json!({"error": "발표 봉을 아직 찾지 못했습니다."}),
+                Some(c) => json!({"ktr": c.h - c.l, "high": c.h, "low": c.l, "live": now < (c.t + mins) as f64}),
+            };
+        }
+    }
+    Some(json!({"symbol": group, "source": "mt5", "current": current_session(now)?,
+                "sessions": opens.iter().map(|(sid, o)| json!({"id": sid, "name": session_name(sid), "open": kst_iso(*o)})).collect::<Vec<_>>(),
+                "events": events.iter().map(|e| json!({"id": format!("ev{}", e.ts), "name": e.name, "names": e.names, "time": kst_iso(e.ts), "pending": e.pending})).collect::<Vec<_>>(),
+                "tfs": TFS, "cells": cells, "errors": {}, "atr_bars": {"2m": 720, "5m": 288, "10m": 144, "1h": 24, "2h": 14}}))
+}

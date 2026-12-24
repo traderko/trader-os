@@ -1320,7 +1320,8 @@ async def zone_boxes(aid: int, g: str, at: float, cache: bool = False) -> list[d
     from services import zones
     boxes = []
     try:
-        z = await asyncio.wait_for(zones.compute(aid, g, datetime.fromtimestamp(at, KST), cache=cache), 90)
+        # 기억 쓰기(지금 시점 - 실시간 차트)면 시각을 넘기지 않음 → Rust 가 기억한 매물대를 같이 씀 (services/zones.py compute)
+        z = await asyncio.wait_for(zones.compute(aid, g, None if cache else datetime.fromtimestamp(at, KST), cache=cache), 90)
     except Exception as e:
         print(f"[journal] 차트 매물대 실패 (빼고 보냄): {e}")
         z = None

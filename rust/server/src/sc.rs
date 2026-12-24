@@ -74,9 +74,16 @@ struct TfRow {
 }
 
 fn tf_row(cs: &[C]) -> (i64, Vec<String>) {
+    let r = tf_row_x(cs);
+    (r.0, r.1)
+}
+
+/// (v, tags, score, txt) - scenario.tf_row 그대로
+fn tf_row_x(cs: &[C]) -> (i64, Vec<String>, f64, String) {
     if cs.len() < 30 {
-        return (0, vec!["봉 모자람".into()]);
+        return (0, vec!["봉 모자람".into()], 0.0, "봉이 모자라요".into());
     }
+    let mut why: Vec<String> = vec![];
     let cl: Vec<f64> = cs.iter().map(|b| b.c).collect();
     let (m20, m120) = (crate::et::ma_series(&cl, 20, "SMA"), crate::et::ma_series(&cl, 120, "SMA"));
     let n = cs.len() - 1;
@@ -122,6 +129,7 @@ fn tf_row(cs: &[C]) -> (i64, Vec<String>) {
                     if n - fi < TOUCH_N {
                         tags.push(format!("⭐ {nm} 뒤 첫 120이평"));
                         score += 2.0 * cross_s as f64;
+                        why.push(format!("{nm} 뒤 처음 120이평에 닿음"));
                     }
                 }
             }
@@ -132,6 +140,7 @@ fn tf_row(cs: &[C]) -> (i64, Vec<String>) {
         let nm = d.txt.split(" - ").next().unwrap_or("").replace("⭐ ", "");
         tags.push(format!("{}{nm}", if d.v > 0 { "▲ " } else { "▼ " }));
         score += d.v as f64;
+        why.push(d.txt.clone());
     }
     let mut ws = vec![];
     for j in 20usize.max(cl.len().saturating_sub(SQ_HIST + 1))..=cl.len() {
@@ -147,7 +156,8 @@ fn tf_row(cs: &[C]) -> (i64, Vec<String>) {
         }
     }
     let v = if score >= 1.0 { 1 } else if score <= -1.0 { -1 } else { 0 };
-    (v, tags)
+    let txt = if why.is_empty() { d.txt.clone() } else { why.join(" · ") };
+    (v, tags, crate::settings::py_round(score, 2), txt)
 }
 
 #[derive(Clone)]
@@ -533,4 +543,67 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
+}
+
+/// 웹 GET /live/{계좌}/scenario (scenario.build) - 봉을 못 받으면 None → Python
+pub async fn web(data: &Path, http: &reqwest::Client, aid: i64, group: &str, now: f64) -> Option<Value> {
+    let mut rows: Vec<TfRow> = vec![];
+    let mut rj: Vec<Value> = vec![];
+    let (mut h2, mut h4) = (vec![], vec![]);
+    for (tf, name, sec, lab, w) in TFS {
+        let cs = rates(http, aid, group, name, COUNT, now).await?;
+        let cs: Vec<C> = cs.into_iter().filter(|x| (x.t + sec) as f64 <= now).collect();
+        let (v, tags, score, txt) = tf_row_x(&cs);
+        if tf == "2h" {
+            h2 = cs;
+        } else if tf == "4h" {
+            h4 = cs;
+        }
+        rj.push(serde_json::json!({"tf": tf, "label": lab, "w": w, "v": v, "score": score, "tags": tags, "txt": txt}));
+        rows.push(TfRow { tf, label: lab, w, v, tags });
+    }
+    let v = verdict(&rows);
+    let m5 = rates(http, aid, group, "M5", 700, now).await?;
+    let price = m5.last().map(|x| x.c);
+    let mut cands: Vec<(String, f64, f64)> = vec![];
+    let mut zatr = None;
+    let days = crate::zn::zones_days(data);
+    if let Ok(Ok(z)) = tokio::time::timeout(std::time::Duration::from_secs(60), crate::zn::compute(http, aid, group, now, days, false)).await {
+        cands.extend(crate::zn::entry_zones(&z));
+        for (nm, p) in &z.levels {
+            if *p != 0.0 {
+                cands.push((nm.clone(), *p, *p));
+            }
+        }
+        if let Some(m) = z.ma.filter(|m| *m != 0.0) {
+            cands.push(("1시간 120이평".into(), m, m));
+        }
+        zatr = z.atr;
+    }
+    let pre: Vec<C> = m5.iter().filter(|x| (x.t + 300) as f64 <= now).cloned().collect();
+    if let Some((hi, lo)) = us_levels(&pre, now) {
+        if hi != 0.0 && lo != 0.0 {
+            cands.push(("직전 미장 고가".into(), hi, hi));
+            cands.push(("직전 미장 저가".into(), lo, lo));
+        }
+    }
+    let kan = kan_of(group).or(zatr.filter(|a| *a != 0.0)).unwrap_or(1.0);
+    let price_t = price.filter(|p| *p != 0.0);
+    let near = price_t.map(|p| zones_near(p, &cands, kan));
+    let mut pl = plan(&v, &near, kan);
+    if let Some(bn) = break_note(&h2, &h4) {
+        pl.insert(1, bn);
+    }
+    let kst_wd = crate::lock::weekday((now.floor() as i64 + 9 * 3600).div_euclid(86400));
+    if group == "gold" && (kst_wd == 0 || kst_wd == 1) {
+        pl.insert(1, "월 · 화는 짧게 끊어 가기 (지킬님 · 내 데이터도 골드 월화 하루 폭이 수~금보다 작음)".into());
+    }
+    let nj = |z: &Option<Near>, inside: bool| match z {
+        None => Value::Null,
+        Some(z) if inside => serde_json::json!({"name": z.name, "lo": z.lo, "hi": z.hi}),
+        Some(z) => serde_json::json!({"name": z.name, "lo": z.lo, "hi": z.hi, "pt": z.pt, "kan": z.kan}),
+    };
+    let near_j = match &near { None => serde_json::json!({}), Some(n) => serde_json::json!({"inside": nj(&n.inside, true), "up": nj(&n.up, false), "down": nj(&n.down, false)}) };
+    Some(serde_json::json!({"group": group, "at": now, "price": price, "rows": rj,
+        "verdict": {"side": v.side, "score": v.score, "buy": v.buy, "sell": v.sell, "txt": v.txt}, "near": near_j, "kan": kan, "plan": pl}))
 }

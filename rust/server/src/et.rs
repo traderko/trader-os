@@ -606,7 +606,11 @@ struct Day {
 }
 
 fn day_info(bar: &C, h1: &[C], off: i64) -> Option<Day> {
-    let bd = |t: i64| (t + off).div_euclid(86400);
+    day_info_f(bar, h1, &|t: i64| (t + off).div_euclid(86400))
+}
+
+/// bd = 봉 시각 → 브로커 날짜
+fn day_info_f(bar: &C, h1: &[C], bd: &dyn Fn(i64) -> i64) -> Option<Day> {
     let d = bd(bar.t);
     let day: Vec<&C> = h1.iter().filter(|x| bd(x.t) == d).collect();
     if day.is_empty() || day[0].t > bar.t {
@@ -868,6 +872,65 @@ fn break_view(cs: &[C], day: &Option<Day>) -> Row {
     let dn = matches!(d.dl, Some(v) if x.l < v);
     let txt = format!("{ot} ({}, {}) · {bt}{}{}", f(op), crate::live::fc(c - op, 1, true), if up { " · 고가갱신" } else { "" }, if dn { " · 저가갱신" } else { "" });
     row(sgni(o_side + b_side + up as i64 - dn as i64), txt)
+}
+
+/// 웹 실시간 차트 우위표 - 브로커 날짜를 봉마다 그 봉 시각의 서머타임으로 (live_router.edge 의 bdate)
+fn evaluate_pb(cs: &[C], h1: &[C], c: &Cfg, zones: &[(String, f64, f64)], zatr: Option<f64>) -> Vec<Row> {
+    let bd = |t: i64| (t + crate::lock::broker_off(t * 1_000_000) / 1_000_000).div_euclid(86400);
+    let day = day_info_f(cs.last().unwrap(), h1, &bd);
+    vec![
+        double_bb(cs, c.ma_fast as usize, &c.ma_type),
+        candle(cs),
+        ma_view(cs, c.ma_fast as usize, c.ma_slow as usize, &c.ma_type),
+        sr_view(cs, &day, zones, zatr, None),
+        trend_view(cs),
+        di_view(cs, c.di_len as usize, c.di_trend, c.di_ob, &c.di_mode, c.di_band),
+        break_view(cs, &day),
+    ]
+}
+
+/// 웹 GET /live/{계좌}/edge (api/live_router.edge) - (상태, JSON) · None = Python 이
+pub async fn web(data: &Path, http: &reqwest::Client, aid: i64, group: &str, tf: &str, now: f64) -> Option<(u16, Value)> {
+    let sec = crate::lsnap::TF.iter().find(|x| x.0 == tf)?.2;
+    let raw = crate::lsnap::rates(http, aid, group, tf, now - sec as f64, now + 60.0, 202).await?;
+    let h1raw = if tf == "1h" { raw.clone() } else { crate::lsnap::rates(http, aid, group, "1h", now - 3600.0, now + 60.0, 150).await? };
+    let conv = |xs: &[Value], s: i64| -> Vec<C> {
+        xs.iter().filter(|x| ((x["time"].as_i64().unwrap_or(0) + s) as f64) <= now).map(|x| C { t: x["time"].as_i64().unwrap_or(0), o: x["open"].as_f64().unwrap_or(0.0),
+            h: x["high"].as_f64().unwrap_or(0.0), l: x["low"].as_f64().unwrap_or(0.0), c: x["close"].as_f64().unwrap_or(0.0) }).collect()
+    };
+    let (cs, h1) = (conv(&raw, sec), conv(&h1raw, 3600));
+    if cs.len() < 30 {
+        return Some((400, serde_json::json!({"detail": "봉이 모자라요"})));
+    }
+    let st = crate::settings::get(data).ok()?;
+    let c = cfg(&st);
+    let mut zl: Vec<(String, f64, f64)> = vec![];
+    let mut zatr = None;
+    let days = crate::zn::zones_days(data);
+    if let Ok(Ok(zr)) = tokio::time::timeout(std::time::Duration::from_secs(3), crate::zn::compute(http, aid, group, now, days, false)).await {
+        zl = crate::zn::entry_zones(&zr);
+        for z in &zr.zones {
+            zl.push(("거래량 봉우리".into(), z.lo, z.hi));
+        }
+        if let Some(m) = zr.ma.filter(|m| *m != 0.0) {
+            zl.push(("1시간 120이평".into(), m, m));
+        }
+        zl.retain(|z| z.2 >= z.1);
+        zatr = zr.atr;
+    }
+    let rows = evaluate_pb(&cs, &h1, &c, &zl, zatr);
+    let mut hist = vec![];
+    for j in (1..HIST).rev() {
+        let sub = &cs[..cs.len().saturating_sub(j)];
+        if sub.len() >= 30 {
+            hist.push(serde_json::json!({"t": sub.last().unwrap().t + sec, "v": evaluate_pb(sub, &h1, &c, &zl, zatr).iter().map(|r| r.v).collect::<Vec<_>>()}));
+        }
+    }
+    hist.push(serde_json::json!({"t": cs.last().unwrap().t + sec, "v": rows.iter().map(|r| r.v).collect::<Vec<_>>()}));
+    let sc: i64 = rows.iter().map(|r| r.v).sum();
+    Some((200, serde_json::json!({"group": group, "tf": tf, "closed_t": cs.last().unwrap().t + sec, "score": sc, "strong": c.strong,
+        "verdict": verdict(sc, c.strong), "zones": !zl.is_empty(),
+        "rows": ROWS.iter().zip(rows.iter()).map(|((k, nm), r)| serde_json::json!({"k": k, "name": nm, "v": r.v, "txt": r.txt})).collect::<Vec<_>>(), "hist": hist})))
 }
 
 /// 시험용: 봉 · 1시간봉 · 설정 · 매물대로 7칸 [(점수, 글)]

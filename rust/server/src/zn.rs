@@ -168,6 +168,7 @@ pub struct BoxZ {
     pub hi: f64,
     pub lo: f64,
     pub n: i64,
+    pub count: i64,
     pub poc: Option<f64>,
     pub ma: bool,
     pub range: bool,
@@ -187,7 +188,7 @@ fn find_boxes(h1: &[Bar], atr: f64) -> Vec<BoxZ> {
             e += 1;
         }
         if e - s + 1 >= BOX_MIN_H {
-            out.push(BoxZ { t0: h1[s].t, t1: h1[e].t + 3600, hi, lo, n: (e - s + 1) as i64, poc: None, ma: false, range: false });
+            out.push(BoxZ { t0: h1[s].t, t1: h1[e].t + 3600, hi, lo, n: (e - s + 1) as i64, count: 1, poc: None, ma: false, range: false });
             s = e + 1;
         } else {
             s += 1;
@@ -204,6 +205,7 @@ fn find_boxes(h1: &[Bar], atr: f64) -> Vec<BoxZ> {
                 m.hi = m.hi.max(b.hi);
                 m.lo = m.lo.min(b.lo);
                 m.n += b.n;
+                m.count += 1;
             }
             None => merged.push(b),
         }
@@ -1068,4 +1070,41 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
+}
+
+fn z_json(z: &Z, news: bool) -> Value {
+    let mut v = serde_json::json!({"side": z.side, "hi": z.hi, "lo": z.lo, "t": z.t, "i": z.i});
+    if news {
+        v["news"] = serde_json::json!(z.news);
+    }
+    v
+}
+
+fn kst_iso_f(t: f64) -> String {
+    let s = t.floor() as i64 + 9 * 3600;
+    let us = ((t - t.floor()) * 1e6).round() as i64;
+    let (y, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
+    let r = s.rem_euclid(86400);
+    let base = format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", r / 3600, r % 3600 / 60, r % 60);
+    if us > 0 && us < 1_000_000 { format!("{base}.{us:06}+09:00") } else { format!("{base}+09:00") }
+}
+
+/// zones.compute 의 결과 모양 (Python dict 와 같게) - /rs/zones/compute (Python 이 Rust 가 기억한 결과를 같이 씀)
+pub fn r_json(r: &R, group: &str, days: i64, at: f64) -> Value {
+    serde_json::json!({
+        "group": group, "days": days,
+        "boxes": r.boxes.iter().map(|b| serde_json::json!({"t0": b.t0, "t1": b.t1, "hi": b.hi, "lo": b.lo, "n": b.n, "count": b.count, "poc": b.poc, "ma": b.ma, "range": b.range})).collect::<Vec<_>>(),
+        "zones": r.zones.iter().map(|z| serde_json::json!({"lo": z.lo, "hi": z.hi, "mid": z.mid, "vol": z.vol, "ma": z.ma})).collect::<Vec<_>>(),
+        "ma": r.ma,
+        "am": r.am.iter().map(|z| z_json(z, true)).collect::<Vec<_>>(),
+        "bob": r.bob.iter().map(|z| z_json(z, true)).collect::<Vec<_>>(),
+        "usrev": r.usrev.iter().map(|z| z_json(z, false)).collect::<Vec<_>>(),
+        "levels": r.levels.iter().map(|(n, p)| serde_json::json!([n, p])).collect::<Vec<_>>(),
+        "trend": r.trend, "atr": r.atr, "at": kst_iso_f(at),
+    })
+}
+
+/// 기억해 둔 결과를 구한 시각 (없으면 None)
+pub fn cache_at(group: &str, days: i64) -> Option<f64> {
+    CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&(group.to_string(), days)).map(|x| x.0))
 }

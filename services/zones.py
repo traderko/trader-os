@@ -298,11 +298,34 @@ def key_levels(h1: list[dict]) -> list[tuple[str, float]]:
     return out
 
 
+async def _rust_compute(aid: int, group: str, days: int, fresh: bool) -> dict | None:
+    """🦀 Rust 가 맡고 있으면 그 결과 (모양은 아래 compute 와 같음 · 가격선은 튜플로) - 안 되면 None → Python 이 계산"""
+    try:
+        from services import rust_server
+        if not await rust_server.handles("zones"):
+            return None
+        from services.worker_client import shared_client
+        res = await shared_client().get(rust_server.BASE + "/rs/zones/compute",
+                                        params={"aid": aid, "group": group, "days": days, "fresh": 1 if fresh else 0}, timeout=60)
+        if res.status_code != 200:
+            return None
+        r = res.json()
+        r["levels"] = [tuple(x) for x in r.get("levels") or []]
+        return r
+    except Exception:
+        return None
+
+
 async def compute(aid: int, group: str, now: datetime | None = None, fresh: bool = False, days: int | None = None,
                   cache: bool = True) -> dict:
-    """cache=False: 지난 시점(매매일지 - services/journal.py) - 저장된 결과를 쓰지도 덮어쓰지도 않음"""
-    now = now or datetime.now(KST)
+    """cache=False: 지난 시점(매매일지 - services/journal.py) - 저장된 결과를 쓰지도 덮어쓰지도 않음
+    🦀 지금 시점 · 기억 쓰기면 Rust 가 기억한 결과를 먼저 (Rust · Python 이 같은 매물대를 보게 - rust/server/src/zn.rs)"""
     days = days or _load()["days"]
+    if now is None and cache:
+        r = await _rust_compute(aid, group, days, fresh)
+        if r is not None:
+            return r
+    now = now or datetime.now(KST)
     from services import grid
     try:                                                     # 지금 장 시가박스(첫 1시간봉)가 다 만들어진 때 - 그 뒤엔 저장된 결과를 다시 계산
         _sid = grid.current_session(now)

@@ -2076,3 +2076,142 @@ pub async fn rank_json(data: &Path, http: &reqwest::Client, days: i64, aid: Opti
                 "worst": res.worst.iter().map(|x| ritem_json(x, wc)).collect::<Vec<_>>(),
                 "share": {"best_sum": sum(&res.best), "pos_sum": res.pos_sum, "worst_sum": sum(&res.worst), "neg_sum": res.neg_sum}}))
 }
+
+const STYLE: i64 = 10;      // journal.STYLE - 그림 모양 판 (그려 둔 그림 파일 이름에 들어감)
+
+/// 웹 GET /journal (api/journal_router.day_list) - day = 거래일 (None = 오늘) · aid = 계좌 id (None = 전부)
+pub fn day_list_json(data: &Path, day: Option<i64>, aid: Option<i64>, money: bool, now: f64) -> Option<Value> {
+    let st = crate::settings::get(data).ok()?;
+    let today = trading_day(now);
+    let d = day.unwrap_or(today);
+    let (f, t) = day_range(d);
+    let mut tr = trades_for(data, &st, f, t, aid.filter(|x| *x != 0))?;
+    tr.sort_by(|a, b| a.0.cmp(&b.0));
+    let sfx = if money { "" } else { ".r" };
+    let mut out: Vec<(f64, Value)> = vec![];
+    for ((a, g), ts) in tr {
+        for s in sessions(&ts) {
+            let key = sess_key(d, a, &g, &s);
+            let pnl = fsum(s.iter().map(|x| x.pnl));
+            let t0 = s.iter().map(|x| x.open).fold(f64::INFINITY, f64::min);
+            let ready = data.join("journal").join(format!("{key}.v{STYLE}{sfx}.png")).exists();
+            out.push((t0, json!({"key": key, "account_id": a, "group": g, "label": label_of(&g), "t0": t0,
+                                 "t1": s.iter().map(|x| x.close).fold(f64::NEG_INFINITY, f64::max), "n": s.len(), "rows": rows(&s).len(),
+                                 "pnl": if money { Some(crate::settings::py_round(pnl, 2)) } else { None },
+                                 "r": r_of(pnl, sess_bal(&s)).map(|v| crate::settings::py_round(v, 2)),
+                                 "win": s.iter().filter(|x| x.pnl > 0.0).count(), "loss": s.iter().filter(|x| x.pnl < 0.0).count(), "ready": ready})));
+        }
+    }
+    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    Some(json!({"day": iso_day(d), "today": iso_day(today), "sessions": out.into_iter().map(|x| x.1).collect::<Vec<_>>()}))
+}
+
+/// "2026-12-10" → 날짜 (그 밖의 모양은 None → Python)
+pub fn parse_iso_day(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' || !s.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit()) {
+        return None;
+    }
+    let (y, m, d) = (s[..4].parse::<i64>().ok()?, s[5..7].parse::<i64>().ok()?, s[8..].parse::<i64>().ok()?);
+    if !(1..=12).contains(&m) || d < 1 || y < 1 {
+        return None;
+    }
+    let day = crate::lock::days_from_civil(y, m, d);
+    if crate::lock::civil_from_days(day) == (y, m, d) { Some(day) } else { None }
+}
+
+/// 묶음 이름이 journal._png_status 의 모양인가 (\d{8}_\d+_[a-z]+_\d+_\d+_\d+)
+pub fn key_ok(key: &str) -> bool {
+    let p: Vec<&str> = key.split('_').collect();
+    let dig = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    p.len() == 6 && p[0].len() == 8 && dig(p[0]) && dig(p[1]) && !p[2].is_empty() && p[2].chars().all(|c| c.is_ascii_lowercase())
+        && dig(p[3]) && dig(p[4]) && dig(p[5])
+}
+
+/// 웹 GET /journal/png/{key} - 그려 둔 그림이 있으면 그 파일 (없으면 None → Python 이 그리기 시작)
+pub fn png_ready(data: &Path, key: &str, money: bool) -> Option<Vec<u8>> {
+    if !key_ok(key) {
+        return None;
+    }
+    std::fs::read(data.join("journal").join(format!("{key}.v{STYLE}{}.png", if money { "" } else { ".r" }))).ok()
+}
+
+/// 웹 GET /journal/note/{key} (cafe_post.note) - 요약이 있으면 설명 글 (없으면 None → Python 이 그려서)
+pub fn note_json(data: &Path, key: &str) -> Option<Value> {
+    if !key_ok(key) {
+        return None;
+    }
+    let info: Value = serde_json::from_slice(&std::fs::read(data.join("journal").join(format!("{key}.r.json"))).ok()?).ok()?;
+    let o = info.as_object().filter(|o| !o.is_empty())?;
+    let num = |v: Option<&Value>| -> Option<f64> { match v { Some(Value::Number(n)) => n.as_f64(), _ => None } };
+    let t0 = num(o.get("t0"))?;
+    let t1 = num(o.get("t1"))?;
+    let n = match o.get("n") { Some(Value::Number(x)) if x.is_i64() => x.as_i64()?, _ => return None };
+    let pnl = num(o.get("pnl"))?;
+    let bal = match o.get("bal") { None | Some(Value::Null) => 0.0, v => num(v)? };
+    let rows: Vec<f64> = match o.get("rows") {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(a)) => a.iter().map(|r| num(r.get("pnl"))).collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    let wl = if rows.is_empty() { String::new() } else { format!(" · {}승 {}패", rows.iter().filter(|p| **p > 0.0).count(), rows.iter().filter(|p| **p < 0.0).count()) };
+    let mut out = vec![format!("{}~{} · {n}건{wl} · {}", kst(t0, "%H:%M"), kst(t1, "%H:%M"), pnl_txt(pnl, bal, false))];
+    match o.get("lines") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(a)) => {
+            for x in a.iter().skip(1) {
+                out.push(x.as_str()?.to_string());
+            }
+        }
+        _ => return None,
+    }
+    for (k, head) in [("good", "👍 잘한 것"), ("bad", "✋ 고칠 것")] {
+        match o.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) if s.is_empty() => {}
+            Some(Value::String(s)) => out.push(format!("{head}: {s}")),
+            _ => return None,
+        }
+    }
+    Some(json!({"text": out.join("\n")}))
+}
+
+/// journal.zone_boxes (지금 · 기억 쓰기) - 매물대 · 횡보 · AM · BOB 상자
+pub(crate) async fn zone_boxes_now(data: &Path, http: &reqwest::Client, aid: i64, g: &str, now: f64) -> Vec<Value> {
+    let mut boxes = vec![];
+    let days = crate::zn::zones_days(data);
+    let Ok(Ok(z)) = tokio::time::timeout(std::time::Duration::from_secs(90), crate::zn::compute(http, aid, g, now, days, false)).await else { return boxes };
+    for b in &z.boxes {
+        boxes.push(json!({"t0": b.t0, "lo": b.lo, "hi": b.hi, "kind": if b.range { "range" } else { "box" }, "label": if b.range { "횡보" } else { "매물대" }}));
+    }
+    for (k, zs) in [("am", &z.am), ("bob", &z.bob)] {
+        for q in zs.iter() {
+            let up = q.side == 1;
+            let kind = if k == "am" { if up { "am_r" } else { "am_s" } } else if up { "bob_u" } else { "bob_d" };
+            let nm = if k == "am" { if up { "AM 저항" } else { "AM 지지" } } else if up { "BOB ▲" } else { "BOB ▼" };
+            boxes.push(json!({"t0": q.t, "lo": q.lo, "hi": q.hi, "kind": kind, "news": q.news,
+                              "label": format!("{nm}{} {}", if q.news { " 뉴스" } else { "" }, kst(q.t as f64, "%m/%d %H시"))}));
+        }
+    }
+    boxes
+}
+
+/// journal.ob_boxes - 장마다 시가박스 (봉을 못 받으면 None)
+pub(crate) async fn ob_boxes(http: &reqwest::Client, aid: i64, g: &str, t_from: f64, end: f64) -> Option<Vec<Value>> {
+    let c1h = to_b(&crate::zn::candles(http, aid, g, "1h", t_from - 86400.0, end).await.ok()?);
+    Some(opening_boxes(&c1h, t_from, end).into_iter().map(|(nm, ot, h, l)| {
+        let color = match nm.as_str() { "아시아" => "#FFD54F", "유로" => "#29B6F6", "미장" => "#CE93D8", _ => C_OB };
+        json!({"t0": ot as i64, "t1": (ot + 86400.0) as i64, "lo": l, "hi": h, "kind": "ob", "color": color, "label": format!("{nm} 시가박스")})
+    }).collect())
+}
+
+/// 웹 GET /live/{계좌}/boxes (api/live_router.boxes) - 봉을 못 받으면 None → Python
+pub async fn live_boxes(data: &Path, http: &reqwest::Client, aid: i64, g: &str, tf: &str, now: f64) -> Option<Value> {
+    let mut out = zone_boxes_now(data, http, aid, g, now).await;
+    let sec = crate::lsnap::TF.iter().find(|x| x.0 == tf).map(|x| x.2).unwrap_or(3600);
+    out.extend(ob_boxes(http, aid, g, now - if sec < 3600 { 2.0 * 86400.0 } else { 86400.0 }, now).await?);
+    let c1h = crate::zn::candles(http, aid, g, "1h", now - 12.0 * 86400.0, now).await.ok()?;
+    let closed: Vec<crate::zn::Bar> = c1h.into_iter().filter(|c| ((c.t + 3600) as f64) <= now).collect();
+    let lv: Vec<Value> = crate::zn::key_levels(&closed).into_iter().map(|(n, p)| json!({"name": n, "price": p})).collect();
+    Some(json!({"group": g, "boxes": out, "levels": lv}))
+}

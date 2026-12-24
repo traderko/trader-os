@@ -63,6 +63,8 @@ mod et;
 mod sc;
 mod jn;
 mod lc;
+mod simu;
+mod lsnap;
 mod ck;
 mod sq;
 mod mw;
@@ -585,7 +587,19 @@ fn jobs() -> Vec<&'static str> {
 }
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
-const ROUTES: [&str; 36] = [
+const ROUTES: [&str; 50] = [
+    "GET /live/{account_number}/boxes",
+    "GET /live/{account_number}/scenario",
+    "GET /live/{account_number}/edge",
+    "GET /accounts/{account_number}/simulate",
+    "GET /live/{account_number}/at",
+    "GET /live/{account_number}",
+    "GET /accounts/{account_number}/grid/ktr-table",
+    "GET /accounts/{account_number}/liquidation",
+    "GET /accounts/{account_number}/risk-summary",
+    "GET /accounts/{account_number}/grid/ktr", "GET /accounts/{account_number}/grid/ma120",
+    "GET /journal/png/{key}", "GET /journal/note/{key}",
+    "GET /journal",
     "GET /live/regime",
     "GET /live/retrace",
     "GET /journal/rank",
@@ -1321,6 +1335,335 @@ async fn live_regime(State(s): State<Shared>, axum::extract::Query(q): Q) -> Res
     }
 }
 
+/// 📒 GET /rs/journal?day=&account_number=&money= - 일지 탭 하루 묶음 목록 (src/jn.rs day_list_json)
+async fn journal_day(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let Some(money) = q_bool(&q, "money") else { return err(StatusCode::CONFLICT, "Python 이") };
+    let day = match q.get("day").map(|x| x.as_str()) {
+        None | Some("") => None,
+        Some(d) => match jn::parse_iso_day(d) { Some(x) => Some(x), None => return err(StatusCode::CONFLICT, "Python 이") },
+    };
+    let aid = match q_int(&q, "account_number", 0) {
+        None => return err(StatusCode::CONFLICT, "Python 이"),
+        Some(0) => None,
+        Some(a) => match account_id(&s, a.to_string()).await { Ok(v) => Some(v), Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") },
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || jn::day_list_json(&data, day, aid, money, now)).await {
+        Ok(Some(v)) => Json(v).into_response(),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🖼 GET /rs/journal/png/{key}?money= - 그려 둔 일지 그림 (없거나 redraw 면 409 → Python 이 그림)
+async fn journal_png(State(s): State<Shared>, axum::extract::Path(key): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let (Some(money), Some(false)) = (q_bool(&q, "money"), q_bool(&q, "redraw")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    match jn::png_ready(&s.data, &key, money) {
+        Some(b) => ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📝 GET /rs/journal/note/{key} - 묶음 설명 (요약이 없으면 409 → Python 이 그려서)
+async fn journal_note(State(s): State<Shared>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
+    match jn::note_json(&s.data, &key) {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📏 GET /rs/accounts/{번호}/grid/ktr?symbol=&source=&tf=&session= - 장 시작 KTR (src/sess.rs ktr_web · mt5 만)
+async fn grid_ktr(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(sym) = q.get("symbol").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    if q.get("source").map(|x| x == "oanda").unwrap_or(false) {
+        return err(StatusCode::CONFLICT, "OANDA - Python 이");
+    }
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "2m".into());
+    let session = q.get("session").cloned().unwrap_or_else(|| "auto".into());
+    match sess::ktr_web(&s.http, id, &sym, &tf, &session, now).await {
+        Ok(v) => Json(v).into_response(),
+        Err((409, _)) => err(StatusCode::CONFLICT, "Python 이"),
+        Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), &m),
+    }
+}
+
+/// 📊 GET /rs/accounts/{번호}/grid/ktr-table?symbol=&source= - 장 3개 × 시간봉 5개 KTR 표 (src/sess.rs ktr_table_web)
+async fn grid_ktr_table(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(sym) = q.get("symbol").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    if q.get("source").map(|x| x == "oanda").unwrap_or(false) {
+        return err(StatusCode::CONFLICT, "OANDA - Python 이");
+    }
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
+    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match sess::ktr_table_web(&s.data, &s.http, &st, id, &sym, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📈 GET /rs/live/{계좌}?group=&tf=&since= - 실시간 차트 봉 · 포지션 · 비중 (src/lsnap.rs)
+async fn live_snap(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(since) = q_int(&q, "since", 0) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "1m".into());
+    if !lsnap::tf_ok(&tf) {
+        return (StatusCode::BAD_REQUEST, Json(lsnap::tf_err())).into_response();
+    }
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match lsnap::snap(&s.data, &s.http, id, &g, &tf, since, now).await {
+        Some((200, v)) => Json(v).into_response(),
+        Some((c, v)) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(v)).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📅 GET /rs/live/{계좌}/at?group=&tf=&t= - 날짜로 이동 (src/lsnap.rs at)
+async fn live_at(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(t) = q_int(&q, "t", 0) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "1m".into());
+    if !lsnap::tf_ok(&tf) {
+        return (StatusCode::BAD_REQUEST, Json(lsnap::tf_err())).into_response();
+    }
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match lsnap::at(&s.http, id, &g, &tf, t, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// FastAPI float 쿼리 (없으면 None) - 애매하면 Err
+fn q_float(q: &std::collections::HashMap<String, String>, k: &str) -> Result<Option<f64>, ()> {
+    match q.get(k) {
+        None => Ok(None),
+        Some(v) => {
+            if v.is_empty() || !v.chars().all(|c| c.is_ascii_digit() || ".eE+-".contains(c)) {
+                return Err(());
+            }
+            v.parse::<f64>().ok().filter(|x| x.is_finite()).map(Some).ok_or(())
+        }
+    }
+}
+
+/// 🧮 GET /rs/accounts/{번호}/simulate?symbol=&side=&volume=&price_open=&price_close=&hold_min= (src/simu.rs)
+async fn simulate(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Some(sym), Some(side)) = (q.get("symbol").cloned(), q.get("side").cloned()) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Ok(Some(vol)), Ok(Some(po)), Ok(Some(pc)), Ok(hold)) = (q_float(&q, "volume"), q_float(&q, "price_open"), q_float(&q, "price_close"), q_float(&q, "hold_min")) else {
+        return err(StatusCode::CONFLICT, "Python 이");
+    };
+    if !(vol > 0.0 && po > 0.0 && pc > 0.0) {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
+    let num = n.to_string();
+    let anum = match with_db(&s, move |c| c.query_row("SELECT account_number FROM accounts WHERE account_number = ?1", [num], |r| r.get::<_, String>(0))).await { Ok(v) => v, Err(e) => return e };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    let sq = simu::Q { symbol: sym, side, volume: vol, price_open: po, price_close: pc, hold_min: hold };
+    match simu::run(&s.data, &s.http, id, &anum, &sq, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📊 GET /rs/live/{계좌}/edge?group=&tf= - 실시간 차트 위 우위표 (src/et.rs web)
+async fn live_edge(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "1h".into());
+    if !lsnap::tf_ok(&tf) {
+        return (StatusCode::BAD_REQUEST, Json(lsnap::tf_err())).into_response();
+    }
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match et::web(&s.data, &s.http, id, &g, &tf, now).await {
+        Some((200, v)) => Json(v).into_response(),
+        Some((c, v)) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(v)).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🧭 GET /rs/live/{계좌}/scenario?group= - 실시간 차트 아래 오늘 시나리오 (src/sc.rs web)
+async fn live_scenario(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match sc::web(&s.data, &s.http, id, &g, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📦 GET /rs/live/{계좌}/boxes?group=&tf= - 실시간 차트 매물대 · 시가박스 · 주요 가격선 (src/jn.rs live_boxes)
+async fn live_boxes(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(g) = q.get("group").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let tf = q.get("tf").cloned().unwrap_or_else(|| "1m".into());
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match jn::live_boxes(&s.data, &s.http, id, &g, &tf, now).await {
+        Some(v) => Json(v).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 📍 GET /rs/zones/compute?aid=&group=&days=&fresh= - 매물대 (Rust 가 기억한 결과를 Python 도 같이 쓰게 · zones.compute 모양)
+async fn zones_compute(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (Some(Some(aid)), Some(g), Some(Some(days))) = (q.get("aid").map(|x| x.parse::<i64>().ok()), q.get("group").cloned(), q.get("days").map(|x| x.parse::<i64>().ok())) else {
+        return err(StatusCode::CONFLICT, "Python 이");
+    };
+    let fresh = q.get("fresh").map(|x| x == "1").unwrap_or(false);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
+    match zn::compute(&s.http, aid, &g, now, days, fresh).await {
+        Ok(r) => Json(zn::r_json(&r, &g, days, zn::cache_at(&g, days).unwrap_or(now))).into_response(),
+        Err(_) => err(StatusCode::CONFLICT, "봉을 못 받음 - Python 이"),
+    }
+}
+
+/// 🧱 GET /rs/accounts/{번호}/grid/ma120 - 120이평 구간 기본값 (grid.ma120_cfg)
+async fn grid_ma120(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
+    if n.parse::<i64>().is_err() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let all = match st.get("ma120_grid") {
+        None | Some(Value::Null) => json!({}),
+        Some(v) if !pyfmt::truthy(Some(v)) => json!({}),
+        Some(v @ Value::Object(_)) => v.clone(),
+        _ => return err(StatusCode::CONFLICT, "Python 이"),
+    };
+    let mut out = serde_json::Map::new();
+    for (g, step, nn) in [("gold", 10.0, 6), ("nasdaq", 100.0, 5)] {
+        let mut b = json!({"step": step, "n": nn, "lot": null});
+        match all.get(g) {
+            None | Some(Value::Null) => {}
+            Some(v) if !pyfmt::truthy(Some(v)) => {}
+            Some(Value::Object(m)) => {
+                for (k, v) in m {
+                    if ["step", "n", "lot"].contains(&k.as_str()) {
+                        b[k.as_str()] = v.clone();
+                    }
+                }
+            }
+            _ => return err(StatusCode::CONFLICT, "Python 이"),
+        }
+        out.insert(g.into(), b);
+    }
+    Json(Value::Object(out)).into_response()
+}
+
+/// ⚖️ GET /rs/accounts/{번호}/risk-summary - 증거금 · 실제 레버리지 (api/account_router.get_risk_summary · RiskSummary)
+async fn risk_summary(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
+    let info = match worker_get(&s, id, "/account-info", &[]).await { Ok(v) => v, Err(e) => return e };
+    let num = |k: &str| -> Option<f64> { match info.get(k) { Some(Value::Number(x)) => x.as_f64(), _ => None } };
+    let (Some(balance), Some(equity), Some(margin), Some(free), Some(lev), Some(profit)) =
+        (num("balance"), num("equity"), num("margin"), num("margin_free"), num("leverage"), num("profit")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if lev.fract() != 0.0 || !lev.is_finite() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let util = if equity > 0.0 { margin / equity * 100.0 } else { 0.0 };
+    let level = if margin > 0.0 { match num("margin_level") { Some(v) => Some(v), None => return err(StatusCode::CONFLICT, "Python 이") } } else { None };
+    let eq_s = match &info["equity"] { Value::Number(x) if x.is_i64() || x.is_u64() => x.to_string(), _ => backup::py_float(equity) };
+    let lr = match worker_get(&s, id, "/real-leverage", &[("equity", eq_s.as_str())]).await { Ok(v) => v, Err(e) => return e };
+    let Some(real) = lr.get("real_leverage").and_then(|x| x.as_f64()) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let risk = if util < 50.0 { "safe" } else if util < 80.0 { "warning" } else { "danger" };
+    Json(json!({"balance": balance, "equity": equity, "margin": margin, "margin_free": free,
+                "margin_utilization_pct": settings::py_round(util, 2), "margin_level_pct": level.map(|v| settings::py_round(v, 2)),
+                "real_leverage": settings::py_round(real, 2), "nominal_leverage": lev as i64, "risk_level": risk, "profit": profit})).into_response()
+}
+
+/// Python float(x) - 숫자 · None · False 만 (그 밖은 None → Python 에게)
+fn pf_num(v: Option<&Value>) -> Option<f64> {
+    match v {
+        None | Some(Value::Null) => Some(0.0),
+        Some(Value::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
+        Some(Value::Number(n)) => n.as_f64(),
+        _ => None,
+    }
+}
+
+/// services/risk.stop_out_room → (견딜 손실, 스탑아웃 %) · Err = 애매
+fn stop_out_room(info: &Value) -> Result<Option<(f64, f64)>, ()> {
+    let or0 = |k: &str| -> Result<f64, ()> { match info.get(k) { Some(v) if pyfmt::truthy(Some(v)) => pf_num(Some(v)).ok_or(()), _ => Ok(0.0) } };
+    let (eq, used) = (or0("equity")?, or0("margin")?);
+    if used <= 0.0 || eq <= 0.0 {
+        return Ok(None);
+    }
+    let so = or0("margin_so_so")?;
+    let mode = match info.get("margin_so_mode") { Some(v) if pyfmt::truthy(Some(v)) => match v { Value::Number(n) => n.as_f64().ok_or(())?.trunc() as i64, Value::Bool(_) => 1, _ => return Err(()) }, _ => 0 };
+    if mode == 1 {
+        return Ok(Some((eq - so, so)));
+    }
+    let so = if so != 0.0 { so } else { 50.0 };
+    Ok(Some((eq - used * so / 100.0, so)))
+}
+
+/// 🧯 GET /rs/accounts/{번호}/liquidation - 종목별 강제청산까지 (services/risk.py liquidation)
+async fn liquidation(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
+    let info = match worker_get(&s, id, "/account-info", &[]).await { Ok(v) => v, Err(e) => return e };
+    let positions = match worker_get(&s, id, "/positions-all", &[]).await { Ok(v) => v, Err(e) => return e };
+    let Ok(r) = stop_out_room(&info) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let mut items: Vec<(f64, Value)> = vec![];
+    if let Some((room, so)) = r {
+        let Some(ps) = positions.as_array() else { return err(StatusCode::CONFLICT, "Python 이") };
+        struct D { sym: String, pp: f64, lots: f64, now: Value, digits: Value }
+        let mut by: Vec<D> = vec![];
+        for p in ps {
+            if !pyfmt::truthy(p.get("contract_size")) {
+                continue;
+            }
+            let Some(Value::String(sym)) = p.get("symbol") else { return err(StatusCode::CONFLICT, "Python 이") };
+            let (Some(cs), Some(vol)) = (pf_num(p.get("contract_size")), p.get("volume").and_then(|v| if v.is_null() { None } else { pf_num(Some(v)) })) else { return err(StatusCode::CONFLICT, "Python 이") };
+            if by.iter().all(|d| &d.sym != sym) {
+                let now = match p.get("price_current") { Some(v) if pyfmt::truthy(Some(v)) => v.clone(), _ => p.get("price_open").cloned().unwrap_or(Value::Null) };
+                by.push(D { sym: sym.clone(), pp: 0.0, lots: 0.0, now, digits: p.get("digits").cloned().unwrap_or(Value::Null) });
+            }
+            let d = by.iter_mut().find(|d| &d.sym == sym).unwrap();
+            let t0 = match p.get("type") { Some(Value::Number(x)) => x.as_f64() == Some(0.0), Some(Value::Bool(false)) => true, _ => false };
+            let sign = if t0 { 1.0 } else { -1.0 };
+            d.pp += sign * vol * cs;
+            d.lots += sign * vol;
+        }
+        for d in by {
+            if d.pp.abs() < 1e-12 || !pyfmt::truthy(Some(&d.now)) {
+                continue;
+            }
+            let Some(now) = (match &d.now { Value::Number(x) => x.as_f64(), _ => None }) else { return err(StatusCode::CONFLICT, "Python 이") };
+            let pts = room.max(0.0) / d.pp.abs();
+            let long_ = d.pp > 0.0;
+            let price = if long_ { now - pts } else { now + pts };
+            items.push((-d.pp.abs(), json!({"symbol": d.sym, "side": if long_ { "BUY" } else { "SELL" }, "lots": d.lots.abs(), "per_point": d.pp.abs(),
+                                            "points": pts, "pct": pts / now * 100.0, "price": price, "now": d.now, "digits": d.digits, "so": so, "room": room})));
+        }
+        items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    }
+    Json(json!({"stop_out_pct": r.map(|x| x.1), "room": r.map(|x| x.0), "items": items.into_iter().map(|x| x.1).collect::<Vec<_>>()})).into_response()
+}
+
 /// FastAPI int 쿼리 (없으면 기본) - 애매하면 None
 fn q_int(q: &std::collections::HashMap<String, String>, k: &str, d: i64) -> Option<i64> {
     match q.get(k) {
@@ -1713,6 +2056,21 @@ fn app(state: Shared) -> Router {
         .route("/rs/journal/rank", get(journal_rank))
         .route("/rs/live/retrace", get(live_retrace))
         .route("/rs/live/regime", get(live_regime))
+        .route("/rs/live/{account_number}", get(live_snap))
+        .route("/rs/zones/compute", get(zones_compute))
+        .route("/rs/live/{account_number}/edge", get(live_edge))
+        .route("/rs/live/{account_number}/boxes", get(live_boxes))
+        .route("/rs/live/{account_number}/scenario", get(live_scenario))
+        .route("/rs/accounts/{account_number}/simulate", get(simulate))
+        .route("/rs/live/{account_number}/at", get(live_at))
+        .route("/rs/journal", get(journal_day))
+        .route("/rs/accounts/{account_number}/liquidation", get(liquidation))
+        .route("/rs/accounts/{account_number}/risk-summary", get(risk_summary))
+        .route("/rs/accounts/{account_number}/grid/ktr", get(grid_ktr))
+        .route("/rs/accounts/{account_number}/grid/ma120", get(grid_ma120))
+        .route("/rs/accounts/{account_number}/grid/ktr-table", get(grid_ktr_table))
+        .route("/rs/journal/png/{key}", get(journal_png))
+        .route("/rs/journal/note/{key}", get(journal_note))
         .route("/rs/live/{account_number}/check", get(live_check))
         .route("/rs/market/sessions", get(market_sessions))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
