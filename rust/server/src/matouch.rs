@@ -229,12 +229,9 @@ pub fn judge(st: &State, cur: &Bar, kan: f64, near: f64) -> Option<&'static str>
     None
 }
 
+/// Python sum() - 3.12 부터 오차 보정 (Neumaier) 하며 더함
 fn pysum(xs: &[f64]) -> f64 {
-    let mut s = 0.0;
-    for x in xs {
-        s += x;
-    }
-    s
+    crate::live::fsum(xs.iter().copied())
 }
 
 pub fn h1_dir(h1: &[Bar]) -> Option<i64> {
@@ -614,4 +611,11 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
 #[cfg(test)]
 pub mod testing {
     pub use super::{h1_dir, judge, state, text, Bar};
+}
+
+/// 진입 알림의 '피해야 할 구간' (services/avoid_zone.py entry_note 의 계산 - 설정 · 종목 확인은 부르는 쪽 src/en.rs)
+pub(crate) async fn avoid_note(http: &reqwest::Client, aid: i64, group: &str, buy: bool, price: f64, now: f64) -> Option<String> {
+    let b = tokio::time::timeout(std::time::Duration::from_secs(8), avoid_bars(http, aid, group, now)).await.ok()??;
+    let kan = match group { "gold" => 10.0, "nasdaq" => 100.0, _ => 1.0 };
+    avoid_text(&avoid_check(if buy { 1 } else { -1 }, price, now, kan, &b)?)
 }

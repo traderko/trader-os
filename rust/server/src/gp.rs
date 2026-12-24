@@ -4,6 +4,7 @@
 use crate::live::fsum;
 use crate::settings::py_round;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 pub const MAX_LEVELS: i64 = 30;
 
@@ -928,4 +929,259 @@ pub async fn execute(data: &std::path::Path, http: &reqwest::Client, py: &str, n
         eprintln!("[grid] 알림 글을 못 만듦 (주문은 들어감)");
     }
     Ex::Ok(json!({"plan": Value::Object(plan), "result": res}))
+}
+
+// ── 주문 닫기 · 시장가 (grid.close · live_router close · market) - ONCE 주소 ──
+
+enum WP {
+    Connect,
+    Timeout,
+    Status(String),
+}
+
+/// worker_post - 오류 글은 grid._detail 과 같게
+async fn wpost(http: &reqwest::Client, aid: i64, path: &str, body: &Value, secs: u64) -> Result<Value, WP> {
+    let url = format!("http://127.0.0.1:{}{}", crate::WORKER_PORT_BASE + aid, path);
+    let r = match http.post(url).json(body).timeout(std::time::Duration::from_secs(secs)).send().await {
+        Ok(r) => r,
+        Err(e) if e.is_connect() => return Err(WP::Connect),
+        Err(_) => return Err(WP::Timeout),
+    };
+    let st = r.status().as_u16();
+    let text = r.text().await.map_err(|_| WP::Timeout)?;
+    if st != 200 {
+        return Err(WP::Status(wdetail(&text).unwrap_or(text)));
+    }
+    serde_json::from_str(&text).map_err(|_| WP::Status("워커 답을 읽지 못했어요 - MT5 에서 먼저 확인하세요.".into()))
+}
+
+fn wp_msg(e: WP, aid: i64) -> String {
+    match e {
+        WP::Connect => format!("워커(account_id={aid})에 연결할 수 없습니다."),
+        WP::Timeout => "워커 답이 늦어요 - 주문이 처리됐는지 MT5 에서 먼저 확인하세요.".into(),
+        WP::Status(s) => s,
+    }
+}
+
+/// 계좌 (id, 잠금 켬) - 없으면 None
+async fn acc_of(data: &std::path::Path, num: &str) -> Option<(i64, bool)> {
+    let n = num.to_string();
+    let dbp = data.join("traderos.db");
+    tokio::task::spawn_blocking(move || {
+        let c = rusqlite::Connection::open_with_flags(dbp, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        c.query_row("SELECT id, lock_enabled FROM accounts WHERE account_number = ?", [&n], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))).ok()
+            .map(|(a, l)| (a, l.unwrap_or(0) != 0))
+    }).await.ok().flatten()
+}
+
+/// Python int(x) - None = 애매 (Python 500)
+fn py_int(v: &Value) -> Option<i64> {
+    match crate::pyfmt::int(v)? {
+        Ok(i) => Some(i),
+        Err(()) => None,
+    }
+}
+
+/// POST /accounts/{번호}/grid/close {magic, pending_only}
+pub async fn grid_close(data: &std::path::Path, http: &reqwest::Client, num: &str, body: &Value) -> Ex {
+    let Some((aid, _)) = acc_of(data, num).await else { return Ex::Py };
+    let magic = match body.get("magic") {
+        Some(v) if crate::pyfmt::truthy(Some(v)) => match py_int(v) { Some(i) => i, None => return Ex::Py },
+        _ => 0,
+    };
+    let pending = crate::pyfmt::truthy(body.get("pending_only"));
+    match wpost(http, aid, "/grid/close", &json!({"magic": magic, "pending_only": pending}), 10).await {
+        Ok(v) => Ex::Ok(v),
+        Err(e) => Ex::Status(400, wp_msg(e, aid)),
+    }
+}
+
+/// POST /live/{번호}/close {tickets}
+pub async fn live_close(data: &std::path::Path, http: &reqwest::Client, num: &str, body: &Value) -> Ex {
+    let Some((aid, _)) = acc_of(data, num).await else { return Ex::Py };
+    let raw = match body.get("tickets") {
+        Some(v) if crate::pyfmt::truthy(Some(v)) => match v.as_array() { Some(a) => a.clone(), None => return Ex::Py },
+        _ => vec![],
+    };
+    let mut tickets = vec![];
+    for t in &raw {
+        match py_int(t) {
+            Some(i) => tickets.push(i),
+            None => return Ex::Py,
+        }
+    }
+    tickets.truncate(50);
+    if tickets.is_empty() {
+        return Ex::Status(400, "청산할 포지션이 없어요".into());
+    }
+    match wpost(http, aid, "/grid/close-tickets", &json!({"tickets": tickets}), 30).await {
+        Ok(v) => Ex::Ok(v),
+        Err(e) => Ex::Status(502, format!("청산 실패: {}", wp_msg(e, aid))),
+    }
+}
+
+/// POST /live/{번호}/market {group, side, lot, sl}
+pub async fn live_market(data: &std::path::Path, http: &reqwest::Client, num: &str, body: &Value) -> Ex {
+    let Some((aid, lock_on)) = acc_of(data, num).await else { return Ex::Py };
+    if lock_on {
+        let d = data.to_path_buf();
+        match tokio::task::spawn_blocking(move || locked_now(&d, aid)).await.ok().flatten() {
+            None => return Ex::Py,
+            Some(true) => return Ex::Status(423, "거래가 잠겨 있어요. 잠금을 먼저 풀고 다시 하세요.".into()),
+            Some(false) => {}
+        }
+    }
+    let buy = matches!(body.get("side"), Some(Value::String(s)) if s.to_lowercase().starts_with('b'));
+    let fl = |v: Option<&Value>| -> Result<Option<f64>, Ex> {
+        match v {
+            Some(x) if crate::pyfmt::truthy(Some(x)) => match crate::pyfmt::float(x) {
+                None => Err(Ex::Py),
+                Some(Ok(f)) => Ok(Some(f)),
+                Some(Err(())) => Err(Ex::Status(400, "랏 · 손절가는 숫자로".into())),
+            },
+            _ => Ok(None),
+        }
+    };
+    if let Some(Value::String(s)) = body.get("lot").or(body.get("sl")) {
+        if !s.is_ascii() {
+            return Ex::Py;
+        }
+    }
+    let lot = match fl(body.get("lot")) { Ok(v) => v.unwrap_or(0.0), Err(e) => return e };
+    let sl = match fl(body.get("sl")) { Ok(v) => v, Err(e) => return e };
+    if lot <= 0.0 {
+        return Ex::Status(400, "랏을 넣으세요".into());
+    }
+    let req = json!({"symbol": body.get("group").cloned().unwrap_or(Value::Null), "side": if buy { "buy" } else { "sell" }, "lot": lot, "sl": sl});
+    match wpost(http, aid, "/grid/market", &req, 20).await {
+        Ok(v) => Ex::Ok(v),
+        Err(e) => Ex::Status(400, wp_msg(e, aid)),
+    }
+}
+
+// ── SL/TP 한꺼번에 바꾸기 (services/sltp.apply_sltp · account_router set-sl · set-tp) - ONCE 주소 ──
+
+fn py_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+        Value::Number(n) => crate::backup::py_float(n.as_f64().unwrap_or(0.0)),
+        Value::Bool(b) => if *b { "True".into() } else { "False".into() },
+        Value::Null => "None".into(),
+        x => x.to_string(),
+    }
+}
+
+fn same(a: Option<&Value>, b: f64) -> bool {
+    let a = a.and_then(|v| v.as_f64()).unwrap_or(0.0);
+    (a - b).abs() <= f64::max(1e-9, b.abs() * 1e-7)
+}
+
+pub async fn set_sltp(data: &std::path::Path, http: &reqwest::Client, num: &str, field: &str, body: &Value) -> Ex {
+    let key = if field == "sl" { "sl_price" } else { "tp_price" };
+    // pydantic: tickets list[int] · 가격 float - JSON 정수 · 숫자만 (그 밖은 Python 이 422 등)
+    let Some(arr) = body.get("tickets").and_then(|v| v.as_array()) else { return Ex::Py };
+    let mut raw = vec![];
+    for t in arr {
+        match t.as_i64() {
+            Some(i) => raw.push(i),
+            None => return Ex::Py,
+        }
+    }
+    let price = match body.get(key) {
+        Some(Value::Number(n)) => match n.as_f64() { Some(f) if f.is_finite() => f, _ => return Ex::Py },
+        _ => return Ex::Py,
+    };
+    let Some((aid, _)) = acc_of(data, num).await else { return Ex::Py };
+    if raw.is_empty() {
+        return Ex::Status(400, "대상 티켓이 없습니다.".into());
+    }
+    let mut tickets: Vec<i64> = vec![];
+    for t in raw {
+        if !tickets.contains(&t) {
+            tickets.push(t);
+        }
+    }
+    // ── 여기부터 워커에 보냄 ──
+    let path = if field == "sl" { "/positions/set-sl" } else { "/positions/set-tp" };
+    let mut ok: Vec<i64> = vec![];
+    let mut failed: Vec<(i64, String)> = vec![];
+    let put = |failed: &mut Vec<(i64, String)>, t: i64, r: String| match failed.iter_mut().find(|x| x.0 == t) { Some(x) => x.1 = r, None => failed.push((t, r)) };
+    let mut unsure: Vec<i64> = vec![];
+    for part in tickets.chunks(10) {
+        let secs = 10.0 + 3.0 * part.len() as f64;
+        let url = format!("http://127.0.0.1:{}{}", crate::WORKER_PORT_BASE + aid, path);
+        let r = http.post(url).json(&json!({"tickets": part, key: price})).timeout(std::time::Duration::from_secs_f64(secs)).send().await;
+        let reason: Option<String> = match r {
+            Err(e) if e.is_timeout() => { unsure.extend_from_slice(part); None }
+            Err(e) if e.is_connect() => Some(format!("워커(account_id={aid})에 연결할 수 없습니다.")),
+            Err(e) => Some(e.to_string().chars().take(200).collect()),
+            Ok(resp) => {
+                let st = resp.status().as_u16();
+                match resp.text().await {
+                    Err(e) if e.is_timeout() => { unsure.extend_from_slice(part); None }
+                    Err(e) => Some(e.to_string().chars().take(200).collect()),
+                    Ok(text) if st != 200 => Some(if text.is_empty() { "HTTPException".into() } else { text.chars().take(200).collect() }),
+                    Ok(text) => match serde_json::from_str::<Value>(&text) {
+                        Err(_) => Some("워커 답을 읽지 못했어요".into()),
+                        Ok(v) => {
+                            let mut bad = None;
+                            if let Some(s) = v.get("success").filter(|x| crate::pyfmt::truthy(Some(x))) {
+                                match s.as_array() {
+                                    Some(a) => for t in a { match py_int(t) { Some(i) => ok.push(i), None => bad = Some("워커 답이 이상해요".to_string()) } },
+                                    None => bad = Some("워커 답이 이상해요".into()),
+                                }
+                            }
+                            if let Some(f) = v.get("failed").filter(|x| crate::pyfmt::truthy(Some(x))) {
+                                for x in f.as_array().cloned().unwrap_or_default() {
+                                    match x.get("ticket").and_then(py_int) {
+                                        Some(t) => {
+                                            let r = match x.get("reason") { Some(v) if crate::pyfmt::truthy(Some(v)) => py_str(v), _ => String::new() };
+                                            put(&mut failed, t, r);
+                                        }
+                                        None => bad = Some("워커 답이 이상해요".into()),
+                                    }
+                                }
+                            }
+                            bad
+                        }
+                    },
+                }
+            }
+        };
+        if let Some(r) = reason {
+            for t in part {
+                put(&mut failed, *t, r.clone());
+            }
+        }
+    }
+    if !unsure.is_empty() {
+        let mut left: Vec<i64> = unsure.clone();
+        for wait in [2u64, 3, 5, 10] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            let url = format!("http://127.0.0.1:{}/positions-all", crate::WORKER_PORT_BASE + aid);
+            let Ok(r) = http.get(url).timeout(std::time::Duration::from_secs(10)).send().await else { continue };
+            if r.status().as_u16() != 200 {
+                continue;
+            }
+            let Ok(rows) = r.json::<Value>().await else { continue };
+            let Some(rows) = rows.as_array() else { continue };
+            let now: HashMap<i64, &Value> = rows.iter().filter_map(|p| Some((py_int(p.get("ticket")?)?, p))).collect();
+            for t in left.clone() {
+                match now.get(&t) {
+                    None => { put(&mut failed, t, "포지션을 찾을 수 없음 (청산됨?)".into()); left.retain(|x| *x != t); }
+                    Some(p) if same(p.get(field), price) => { ok.push(t); left.retain(|x| *x != t); }
+                    _ => {}
+                }
+            }
+            if left.is_empty() {
+                break;
+            }
+        }
+        for t in left {
+            put(&mut failed, t, "시간 초과 - 적용됐는지 확인 안 됨".into());
+        }
+    }
+    let fl: Vec<Value> = failed.iter().filter(|(t, _)| !ok.contains(t)).map(|(t, r)| json!({"ticket": t, "reason": r})).collect();
+    Ex::Ok(json!({"success": ok, "failed": fl}))
 }

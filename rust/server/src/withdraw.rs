@@ -26,22 +26,22 @@ fn boff(t: i64) -> i64 {
 }
 
 /// 거래일 (뉴욕 18:00 에 바뀜) - 날짜 번호
-fn trading_day(now: f64) -> i64 {
+pub(crate) fn trading_day(now: f64) -> i64 {
     let n = now.floor() as i64;
     (n + boff(n) - 3600).div_euclid(86400)
 }
 
 /// 그 날짜 뉴욕 18:00 (유닉스 초)
-fn ny18(day: i64) -> i64 {
+pub(crate) fn ny18(day: i64) -> i64 {
     let guess = day * 86400 + 22 * 3600;
     day * 86400 + 18 * 3600 - (boff(guess) - 7 * 3600)
 }
 
-fn day_start(now: f64) -> i64 {
+pub(crate) fn day_start(now: f64) -> i64 {
     ny18(trading_day(now) - 1)
 }
 
-fn next_day_start(now: f64) -> i64 {
+pub(crate) fn next_day_start(now: f64) -> i64 {
     ny18(trading_day(now))
 }
 

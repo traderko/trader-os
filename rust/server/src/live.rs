@@ -100,7 +100,7 @@ impl Fx {
     pub fn suffix(&self, v: f64, sign: bool) -> String {
         if !self.krw || self.rate.is_none() || !self.ok(v) { String::new() } else { format!(" (≈{})", self.won(v, sign)) }
     }
-    fn sltp_suffix(&self, v: f64) -> String {
+    pub(crate) fn sltp_suffix(&self, v: f64) -> String {
         if !(self.krw && self.sltp_raw) || self.rate.is_none() || !self.ok(v) { String::new() } else { format!(" (≈{})", self.won(v, true)) }
     }
     pub fn bal_suffix_pub(&self, v: f64) -> String {
@@ -657,6 +657,7 @@ pub async fn build(data: &std::path::Path, http: &reqwest::Client, py: &str) -> 
                 crate::syms::remember(&st, x["symbol"].as_str().unwrap_or(""));
             }
             crate::equity::observe(*id, info);
+            crate::tn::observe(*id, p);         // SL/TP 를 언제 고쳤는지 (services/sltp.observe 와 같게 - 체결 알림의 '같은 SL/TP 걸기')
         }
     }
     let ids: Vec<i64> = accs.iter().map(|a| a.0).collect();

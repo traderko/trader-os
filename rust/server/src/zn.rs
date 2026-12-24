@@ -1108,3 +1108,92 @@ pub fn r_json(r: &R, group: &str, days: i64, at: f64) -> Value {
 pub fn cache_at(group: &str, days: i64) -> Option<f64> {
     CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&(group.to_string(), days)).map(|x| x.0))
 }
+
+// ── 진입 위치 (진입 알림에 붙임 · zones.entry_note / entry_note_text) ──
+
+fn zp(v: f64, g: &str) -> String {
+    if g == "gold" || g == "oil" { crate::live::fc(v, 2, false) } else { crate::live::fc(v, 0, false) }
+}
+
+fn kk(d: f64, ktr: Option<f64>) -> String {
+    match ktr { Some(k) if k != 0.0 => format!(" (KTR {:.1}배)", d.abs() / k), _ => String::new() }
+}
+
+pub(crate) fn entry_note_text(buy: bool, price: f64, r: &R, g: &str, mpu: f64, bal: f64, auto_k: Option<f64>, ktr: Option<f64>) -> Option<String> {
+    let atr = r.atr.filter(|a| *a != 0.0)?;
+    let zs = entry_zones(r);
+    if zs.is_empty() {
+        return None;
+    }
+    let inside: Vec<&(String, f64, f64)> = zs.iter().filter(|z| z.1 <= price && price <= z.2).collect();
+    let (name, lo, hi, head);
+    if !inside.is_empty() {
+        let z = if buy {
+            inside.iter().fold(None::<&&(String, f64, f64)>, |a, x| match a { Some(a) if !(x.1 > a.1) => Some(a), _ => Some(x) }).unwrap()
+        } else {
+            inside.iter().fold(None::<&&(String, f64, f64)>, |a, x| match a { Some(a) if !(x.2 < a.2) => Some(a), _ => Some(x) }).unwrap()
+        };
+        (name, lo, hi) = (z.0.clone(), z.1, z.2);
+        let mut f = (price - lo) / (hi - lo);
+        if !buy {
+            f = 1.0 - f;
+        }
+        let where_ = if f <= 1.0 / 3.0 { "끝자락 (좋은 자리)" } else if f <= 2.0 / 3.0 { "중간" } else if buy { "위쪽 (매수엔 불리)" } else { "아래쪽 (매도엔 불리)" };
+        head = format!("📏 {name} {}~{} 안 · {where_} · 폭 ATR × {:.1}{}", zp(lo, g), zp(hi, g), (hi - lo) / atr, kk(hi - lo, ktr));
+    } else {
+        let side: Vec<&(String, f64, f64)> = if buy { zs.iter().filter(|z| z.2 < price).collect() } else { zs.iter().filter(|z| z.1 > price).collect() };
+        if side.is_empty() {
+            return Some(format!("📏 매물대 밖 · {}로 가까운 매물대 없음 (손절 기준이 없는 자리)", if buy { "아래" } else { "위" }));
+        }
+        let z = if buy {
+            side.iter().fold(None::<&&(String, f64, f64)>, |a, x| match a { Some(a) if !(x.2 > a.2) => Some(a), _ => Some(x) }).unwrap()
+        } else {
+            side.iter().fold(None::<&&(String, f64, f64)>, |a, x| match a { Some(a) if !(x.1 < a.1) => Some(a), _ => Some(x) }).unwrap()
+        };
+        (name, lo, hi) = (z.0.clone(), z.1, z.2);
+        let gap = (if buy { price - hi } else { lo - price }) / atr;
+        head = format!("📏 매물대 밖 · {} {name} {}~{} 까지 ATR × {:.1}{}", if buy { "아래" } else { "위" }, zp(lo, g), zp(hi, g), gap, kk(gap * atr, ktr));
+    }
+    let stop = if buy { lo - 0.1 * atr } else { hi + 0.1 * atr };
+    let k = (price - stop).abs() / atr;
+    let mut line = format!("\n매물대 너머 손절 {} = ATR × {:.1}{}", zp(stop, g), k, kk(k * atr, ktr));
+    if mpu > 0.0 {
+        let loss = (price - stop).abs() * mpu;
+        line += &format!(" · -${}", crate::live::fc(loss, 2, false));
+        if bal > 0.0 {
+            line += &format!(" (잔고 {:.1}%)", loss / bal * 100.0);
+        }
+    }
+    let mut tips: Vec<String> = vec![];
+    if k > 1.0 {
+        tips.push("손절이 멀어요 - 랏을 줄이거나 끝자락까지 기다리세요".into());
+    }
+    if let Some(ak) = auto_k.filter(|a| *a != 0.0 && k > *a) {
+        tips.push(format!("자동 손절(ATR × {}{})은 {} 털릴 수 있어요", crate::pyfmt::g(ak), kk(ak * atr, ktr),
+                          if !inside.is_empty() { "매물대 안쪽에 걸려, 매물대가 깨지기 전에" } else { "매물대에 닿기 전에 걸려, 매물대를 시험하기 전에" }));
+    }
+    Some(head + &line + &tips.iter().map(|t| format!("\n• {t}")).collect::<String>())
+}
+
+/// zones.entry_note - contract_size = 같은 종목 포지션의 계약 크기 (없으면 묶음 point) · bal = 마지막 잔고
+pub(crate) async fn entry_note(data: &Path, http: &reqwest::Client, aid: i64, symbol: &str, side: &str, price: f64, volume: f64,
+                               contract_size: Option<f64>, bal: f64, now: f64) -> Option<String> {
+    let st = load(data);
+    if !st.get("entry_note").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+        return None;
+    }
+    let s = crate::settings::get(data).ok()?;
+    let g = crate::syms::group_of(&s, symbol)?;
+    if !["nasdaq", "gold", "oil", "btc"].contains(&g.as_str()) {
+        return None;
+    }
+    let r = compute(http, aid, &g, now, days_of(&st), false).await.ok()?;
+    let cs = match contract_size.filter(|x| *x != 0.0) { Some(x) => x, None => crate::syms::point_of(&s, &g) };
+    let mpu = cs * volume;
+    // 자동 손절 ATR 배수 (services/auto_sl.cfg - 켜져 있을 때만)
+    let raw = s.get("auto_sl").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(Value::Null);
+    let auto_k = if raw.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(false) {
+        Some(match raw.get("atr_k") { None => 1.5, Some(v) => match crate::pyfmt::float(v) { Some(Ok(x)) => x.clamp(0.3, 10.0), _ => 1.5 } })
+    } else { None };
+    entry_note_text(side.to_uppercase() == "BUY", price, &r, &g, mpu, bal, auto_k, crate::dbl::ktr_now(data, &g, "1h", now))
+}

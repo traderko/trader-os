@@ -307,7 +307,7 @@ fn block_in(now: i64, ws: i64, we: i64, mode: &str, every: i64) -> (i64, i64) {
 }
 
 /// 정기 재확인 블록 (시작, 길이 분) - current_checkin_block
-fn checkin_block(cfg: &Value, now: i64) -> (i64, i64) {
+pub(crate) fn checkin_block(cfg: &Value, now: i64) -> (i64, i64) {
     let today = floor_to(now + KST, DAY) - KST; // KST 자정
     let mut windows: Vec<(i64, i64, &Value)> = Vec::new();
     if let Some(rules) = cfg.get("checkin_rules").and_then(|r| r.as_array()) {

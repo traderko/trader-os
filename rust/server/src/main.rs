@@ -65,6 +65,9 @@ mod jn;
 mod lc;
 mod an;
 mod gp;
+mod lk;
+mod en;
+mod tn;
 mod simu;
 mod lsnap;
 mod ck;
@@ -593,7 +596,10 @@ fn jobs() -> Vec<&'static str> {
 
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
 /// 🧱 주문 주소 (주문을 넣는 것) - Rust 가 받으면 끝까지 Rust · 실패해도 Python 이 다시 하지 않음
-const ONCE: [&str; 1] = ["POST /accounts/{account_number}/grid/execute"];
+const ONCE: [&str; 8] = ["POST /lock/confirm", "POST /lock/manual-lock",
+                          "POST /accounts/{account_number}/positions/set-sl", "POST /accounts/{account_number}/positions/set-tp",
+                          "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
+                          "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
 const ROUTES: [&str; 55] = [
     "GET /accounts/{account_number}/grid/detail",
@@ -1616,6 +1622,40 @@ async fn grid_execute(State(s): State<Shared>, axum::extract::Path(n): axum::ext
     }
 }
 
+/// 🧱 주문 닫기 · 시장가 (ONCE 주소 - src/gp.rs) - 워커에 보내기 전에만 409
+async fn order_post(s: Shared, n: String, body: axum::body::Bytes, which: &str) -> Response {
+    let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if !body.is_object() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let num = n.to_string();
+    let r = match which {
+        "grid_close" => gp::grid_close(&s.data, &s.http, &num, &body).await,
+        "set_sl" => gp::set_sltp(&s.data, &s.http, &num, "sl", &body).await,
+        "set_tp" => gp::set_sltp(&s.data, &s.http, &num, "tp", &body).await,
+        "live_close" => gp::live_close(&s.data, &s.http, &num, &body).await,
+        _ => gp::live_market(&s.data, &s.http, &num, &body).await,
+    };
+    match r {
+        gp::Ex::Ok(v) => Json(v).into_response(),
+        gp::Ex::Status(c, m) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"detail": m}))).into_response(),
+        gp::Ex::Py => err(StatusCode::CONFLICT, "Python 이 (아직 주문 안 함)"),
+    }
+}
+
+/// 🔓 POST /rs/lock/confirm · /rs/lock/manual-lock (ONCE 주소 - src/lk.rs) - 쓰기 전에만 409
+async fn lock_write(s: Shared, body: axum::body::Bytes, which: &str) -> Response {
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let py = py_base();
+    let r = if which == "confirm" { lk::confirm(&s.data, &s.http, &py, &body).await } else { lk::manual(&s.data, &s.http, &py, &body).await };
+    match r {
+        lk::Out::Ok(v) => Json(v).into_response(),
+        lk::Out::Status(c, m) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(json!({"detail": m}))).into_response(),
+        lk::Out::Py => err(StatusCode::CONFLICT, "Python 이 (아직 안 씀)"),
+    }
+}
+
 /// 🧱 GET /rs/accounts/{번호}/grid/detail?magic= - 구간매매 묶음 상세 (src/gp.rs detail) · 애매하면 409
 async fn grid_detail(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
     let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
@@ -2169,6 +2209,13 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/{account_number}/grid/plan", axum::routing::post(grid_plan))
         .route("/rs/accounts/{account_number}/grid/detail", get(grid_detail))
         .route("/rs/accounts/{account_number}/grid/execute", axum::routing::post(grid_execute))
+        .route("/rs/accounts/{account_number}/grid/close", axum::routing::post(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, b: axum::body::Bytes| async move { order_post(s, n, b, "grid_close").await }))
+        .route("/rs/accounts/{account_number}/positions/set-sl", axum::routing::post(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, b: axum::body::Bytes| async move { order_post(s, n, b, "set_sl").await }))
+        .route("/rs/accounts/{account_number}/positions/set-tp", axum::routing::post(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, b: axum::body::Bytes| async move { order_post(s, n, b, "set_tp").await }))
+        .route("/rs/lock/confirm", axum::routing::post(|State(s): State<Shared>, b: axum::body::Bytes| async move { lock_write(s, b, "confirm").await }))
+        .route("/rs/lock/manual-lock", axum::routing::post(|State(s): State<Shared>, b: axum::body::Bytes| async move { lock_write(s, b, "manual").await }))
+        .route("/rs/live/{account_number}/close", axum::routing::post(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, b: axum::body::Bytes| async move { order_post(s, n, b, "live_close").await }))
+        .route("/rs/live/{account_number}/market", axum::routing::post(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, b: axum::body::Bytes| async move { order_post(s, n, b, "market").await }))
         .route("/rs/analysis/{account_number}/excursions", axum::routing::post(analysis_ex))
         .route("/rs/live/{account_number}/scenario", get(live_scenario))
         .route("/rs/accounts/{account_number}/simulate", get(simulate))
@@ -2183,6 +2230,51 @@ fn app(state: Shared) -> Router {
         .route("/rs/journal/note/{key}", get(journal_note))
         .route("/rs/live/{account_number}/check", get(live_check))
         .route("/rs/market/sessions", get(market_sessions))
+        .route("/rs/debug/trade-after", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            // 🧾 시험용: EA 체결 보고 모양 + trade_id → tshadow::tell_python (청산 정보 · Python 에게 부탁)
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let tid = v["trade_id"].as_i64().unwrap_or(0);
+            let Some(d) = tshadow::parse(v["ea"].to_string().as_bytes()) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "모양") };
+            tshadow::tell_python(&s.data, &s.http, &py_base(), &d, tid).await;
+            Json(json!({"ok": true})).into_response()
+        }))
+        .route("/rs/debug/entry-note", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let (aid, sym, side, px, now) = (v["aid"].as_i64().unwrap_or(1), v["symbol"].as_str().unwrap_or(""), v["side"].as_str().unwrap_or(""), v["price"].as_f64().unwrap_or(0.0), v["now"].as_f64().unwrap_or(0.0));
+            let r = match v["kind"].as_str() {
+                Some("week_low") => en::week_low(&s.data, &s.http, aid, sym, side, px, now).await,
+                Some("countertrend") => en::countertrend(&s.data, &s.http, aid, sym, side, px, now).await,
+                Some("zones") => zn::entry_note(&s.data, &s.http, aid, sym, side, px, v["vol"].as_f64().unwrap_or(0.0), v["cs"].as_f64(), v["bal"].as_f64().unwrap_or(0.0), now).await,
+                Some("edge_check") => et::warn_note(&s.data, &s.http, aid, sym, side, now).await,
+                Some("avoid_zone") => en::avoid_zone(&s.data, &s.http, aid, sym, side, px, now).await,
+                Some("size_rule") => en::size_rule(&s.data, aid, sym, side, v["vol"].as_f64().unwrap_or(0.0), v["positions"].as_array().map(|a| a.as_slice()).unwrap_or(&[])),
+                _ => None,
+            };
+            Json(json!(r)).into_response()
+        }))
+        .route("/rs/debug/trade-msg", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let Some(d) = tshadow::parse(v["ea"].to_string().as_bytes()) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "모양") };
+            let kst = crate::lock::from_wall_pub(d.time * 1_000_000);
+            let r = tn::trade_message(&s.data, &s.http, v["aid"].as_i64().unwrap_or(1), v["num"].as_str().unwrap_or("1"), v["trade_id"].as_i64().unwrap_or(0), &d, kst).await;
+            Json(json!(r.map(|(a, b, c)| json!([a, b, c])))).into_response()
+        }))
+        .route("/rs/debug/trade-group", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let mut items: Vec<tn::Item> = vec![];
+            for it in v["items"].as_array().cloned().unwrap_or_default() {
+                let Some(d) = tshadow::parse(it["ea"].to_string().as_bytes()) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "모양") };
+                let kst = crate::lock::from_wall_pub(d.time * 1_000_000);
+                items.push((it["trade_id"].as_i64().unwrap_or(0), d, kst));
+            }
+            let aid = v["aid"].as_i64().unwrap_or(1);
+            if v["what"] == "sim" {
+                let ms: Vec<f64> = v["mults"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                return Json(json!(tn::mult_lines(&s.data, &s.http, aid, &items, &ms).await)).into_response();
+            }
+            let r = tn::group_message(&s.data, &s.http, aid, v["num"].as_str().unwrap_or("1"), &items).await;
+            Json(json!(r.map(|(a, b, c)| json!([a, b, c])))).into_response()
+        }))
         .route("/rs/debug/sessions", axum::routing::post(|Json(v): Json<Value>| async move {
             let ts: Vec<f64> = v["t"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
             Json(json!(ts.iter().map(|t| json!({"asia": sess::session_open("asia", *t), "euro": sess::session_open("euro", *t), "us": sess::session_open("us", *t), "cur": sess::current_session(*t)})).collect::<Vec<_>>()))

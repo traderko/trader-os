@@ -179,9 +179,12 @@ def _kst_of(data: TradeCreate) -> datetime:
     return utc_time.astimezone(ZoneInfo(Mt5Client.KOREA_TIMEZONE_STR))
 
 
-async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: datetime, fcm: FCMService) -> dict:
+async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: datetime, fcm: FCMService,
+                 done: list | None = None) -> dict:
     """기록한 뒤에 하는 일 (손실 직후 재진입 · 강제청산 사유 · 알림 · 지침 · 근거 추정 · 추가 리밋 · 청산 정보)
-    Python 이 받았을 때도, 🦀 Rust 가 받아 저장했을 때도 (POST /internal/trade-after)"""
+    Python 이 받았을 때도, 🦀 Rust 가 받아 저장했을 때도 (POST /internal/trade-after)
+    done: Rust 가 이미 한 일 - "close_info" (청산 정보 · 청산 직전 잔고 - rust/server/src/tshadow.rs) · "notify" (체결 알림 - src/tn.rs)"""
+    done = done or []
     if data.entry_type == "OPEN":
         # 비슷한 가격 반복 진입(뇌동매매 경고)은 지침 'same_price' 로 옮김 (services/guidelines.py)
         #   - 예전: 체결마다 바로 보내서 0.5랏씩 나눠 들어가면 체결마다 옴 → 나눠 진입은 한 번으로 묶고, 반복 방지 시간 적용
@@ -257,11 +260,13 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
         except Exception as e:
             print(f"[addon] {e}")
         # 청산 직전 SL/TP·청산 이유를 거래 기록에 (워커가 기억해 둔 값) - 청산 알림이 이걸 기다렸다가 씀
-        import asyncio
-        ct = asyncio.create_task(_save_close_info(account.id, trade.id, data.ticket, getattr(data, "magic", 0), kst_time))
-        _close_tasks[trade.id] = ct
-        _bg.add(ct)
-        ct.add_done_callback(_bg.discard)
+        #   🦀 Rust 가 받아 저장했으면 Rust 가 먼저 해 두고 부름 (done 에 "close_info")
+        if "close_info" not in done:
+            import asyncio
+            ct = asyncio.create_task(_save_close_info(account.id, trade.id, data.ticket, getattr(data, "magic", 0), kst_time))
+            _close_tasks[trade.id] = ct
+            _bg.add(ct)
+            ct.add_done_callback(_bg.discard)
 
     payload = {
         'trade_id': trade.id
@@ -276,6 +281,8 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
                                       "net": net, "why": lock_why}, payload)
     elif data.entry_type == "CLOSE" and getattr(data, "magic", 0) == LOSS_LIMIT_MAGIC:
         pass   # 일일 손실 한도로 한꺼번에 청산한 것 - 워커가 요약 알림을 따로 보냄
+    elif "notify" in done:
+        pass   # 🦀 Rust 가 체결 알림을 보냄 (rust/server/src/tn.rs) - 근거방 · 체결 차트는 Rust 가 /internal/reason-chart 로 부름
     else:
         # 알림 문구에 워커 조회(같은 종목 포지션)가 들어가서, EA 응답을 늦추지 않게 뒤에서 보냄
         import asyncio

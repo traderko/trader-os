@@ -1117,3 +1117,59 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
 }
+
+// ── 진입 알림 '우위표 반대 진입' (services/edge_check.py entry_note) ──
+
+static WARN_CACHE: std::sync::Mutex<Option<std::collections::HashMap<(String, String), (i64, Vec<i64>)>>> = std::sync::Mutex::new(None);
+
+/// edge_check._latest - (마감 봉 시각, 7칸) · 같은 봉이면 한 번만 계산
+async fn warn_latest(http: &reqwest::Client, st: &Value, aid: i64, group: &str, tf: &str, now: f64) -> Option<(i64, Vec<i64>)> {
+    let sec = tf_sec(tf);
+    if let Some(hit) = WARN_CACHE.lock().unwrap().as_ref().and_then(|m| m.get(&(group.to_string(), tf.to_string())).cloned()) {
+        if now < (hit.0 + 2 * sec) as f64 {
+            return Some(hit);
+        }
+    }
+    let span = if tf == "1h" { 30.0 } else { 55.0 } * 86400.0;
+    let cs = clean(&crate::zn::candles(http, aid, group, tf, now - span, now).await.ok()?, sec, now);
+    if cs.len() < 130 {
+        return None;
+    }
+    let h1 = if tf == "1h" { cs.clone() } else { clean(&crate::zn::candles(http, aid, group, "1h", now - 5.0 * 86400.0, now).await.ok()?, 3600, now) };
+    let c = cfg(st);
+    let win = &cs[cs.len().saturating_sub(200)..];
+    let rows = evaluate_pb(win, &h1, &c, &[], None);
+    let val = (cs.last()?.t, rows.iter().map(|r| r.v).collect::<Vec<_>>());
+    WARN_CACHE.lock().unwrap().get_or_insert_with(Default::default).insert((group.to_string(), tf.to_string()), val.clone());
+    Some(val)
+}
+
+pub async fn warn_note(data: &Path, http: &reqwest::Client, aid: i64, symbol: &str, side: &str, now: f64) -> Option<String> {
+    let st = crate::settings::get(data).ok()?;
+    let raw = st.get("edge_warn").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(Value::Null);
+    if !raw.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(false) {
+        return None;
+    }
+    let mn = match raw.get("min") { None => 4, Some(v) => match crate::pyfmt::int(v) { Some(Ok(i)) => i.clamp(1, 7), _ => 4 } };
+    let groups: Vec<String> = match raw.get("groups") {
+        Some(Value::Array(a)) => a.iter().map(|g| match g { Value::String(s) => s.clone(), v => v.to_string() }).collect(),
+        _ => vec!["nasdaq".into()],
+    };
+    let g = crate::syms::group_of(&st, symbol)?;
+    if !groups.contains(&g) {
+        return None;
+    }
+    let tf = cfg(&st).tf;
+    let (_, v) = tokio::time::timeout(std::time::Duration::from_secs(8), warn_latest(http, &st, aid, &g, &tf, now)).await.ok()??;
+    let sc: i64 = v.iter().sum();
+    let me = if side.to_uppercase() == "BUY" { 1 } else { -1 };
+    if sc * me > -mn {
+        return None;
+    }
+    const NAMES: [&str; 7] = ["더블비", "캔들", "이평", "지지저항", "추세", "이격도", "깨"];
+    let against: Vec<&str> = v.iter().enumerate().filter(|(_, x)| **x * me < 0).filter_map(|(i, _)| NAMES.get(i).copied()).collect();
+    let tf_kr = if tf == "2h" { "2시간" } else { "1시간" };
+    Some(format!("⚠️ 우위표 반대 진입 - {tf_kr}봉 더캔이지추격깨 합계 {sc:+} ({} 우위)인데 {}\n반대 칸: {}\n\
+                  이 종목은 표가 강하게 반대일 때 들어간 거래가 더 나빴어요 (/우위표 검증 '내 거래'). 근거가 확실할 때만, 작게.",
+                 if sc < 0 { "매도" } else { "매수" }, if me > 0 { "매수" } else { "매도" }, against.join(" · ")))
+}

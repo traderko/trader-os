@@ -21,19 +21,19 @@ const COLS: &str = "ticket, symbol, position, volume, price_open, open_time, pri
 
 #[derive(Clone)]
 pub struct Data {
-    ticket: i64,
-    position: String,
-    symbol: String,
-    volume: f64,
-    price: f64,
-    profit: f64,
-    entry: String,
-    time: i64,
-    commission: f64,
-    account_number: i64,
-    broker_server: String,
-    magic: i64,
-    deal: i64,
+    pub(crate) ticket: i64,
+    pub(crate) position: String,
+    pub(crate) symbol: String,
+    pub(crate) volume: f64,
+    pub(crate) price: f64,
+    pub(crate) profit: f64,
+    pub(crate) entry: String,
+    pub(crate) time: i64,
+    pub(crate) commission: f64,
+    pub(crate) account_number: i64,
+    pub(crate) broker_server: String,
+    pub(crate) magic: i64,
+    pub(crate) deal: i64,
 }
 
 fn int(v: &Value) -> Option<i64> {
@@ -363,12 +363,116 @@ fn queue_path(data_dir: &Path) -> PathBuf {
     data_dir.join("rust_trade_events.jsonl")
 }
 
-/// Python 에게 '기록한 뒤 할 일' 부탁 - 못 하면 파일에 모아 뒀다가 (after_loop)
-pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &Data, trade_id: i64) {
-    let dj = serde_json::json!({"ticket": d.ticket, "position": d.position, "symbol": d.symbol, "volume": d.volume, "price": d.price, "profit": d.profit,
+/// 체결 보고 → Python TradeCreate 모양
+pub fn data_json(d: &Data) -> Value {
+    serde_json::json!({"ticket": d.ticket, "position": d.position, "symbol": d.symbol, "volume": d.volume, "price": d.price, "profit": d.profit,
         "entry_type": d.entry, "time": d.time, "commission": d.commission, "account_number": d.account_number, "broker_server": d.broker_server,
-        "magic": d.magic, "deal": d.deal});
-    let ev = serde_json::json!({"data": dj, "trade_id": trade_id});
+        "magic": d.magic, "deal": d.deal})
+}
+
+// ── 청산 정보 (api/trade.py _save_close_info 와 같게) - 청산 체결이면 Python 에게 부탁하기 전에 Rust 가 ──
+const LOCK_CLOSE_MAGIC: i64 = 990099;
+const LOSS_LIMIT_MAGIC: i64 = 990098;
+const NOSL_MAGIC: i64 = 990097;
+const NOAVG_MAGIC: i64 = 990096;
+
+fn aid_of(data_dir: &Path, num: i64) -> Option<i64> {
+    let c = rusqlite::Connection::open_with_flags(data_dir.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    c.query_row("SELECT id FROM accounts WHERE account_number = ?", [num.to_string()], |r| r.get(0)).ok()
+}
+
+fn num_of(v: Option<&Value>) -> Option<f64> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64(),
+        _ => None,
+    }
+}
+
+/// 워커에게 마지막 SL/TP · 청산 이유를 물어 거래 기록에 (6초) - 알림이 이걸 쓰므로 Python 에게 부탁하기 전에
+async fn close_info(data_dir: &Path, http: &reqwest::Client, aid: i64, trade_id: i64, d: &Data) {
+    let url = format!("http://127.0.0.1:{}/close-info", crate::WORKER_PORT_BASE + aid);
+    let info: Value = match tokio::time::timeout(std::time::Duration::from_secs(6), async {
+        let r = http.get(url).query(&[("position", d.ticket.to_string())]).send().await.ok()?;
+        if r.status().as_u16() != 200 { return None }
+        r.json::<Value>().await.ok()
+    }).await {
+        Ok(Some(v)) if v.is_object() => v,
+        _ => {
+            eprintln!("[rs trade] #{} 청산 정보 못 받음", d.ticket);
+            Value::Object(Default::default())
+        }
+    };
+    let truthy = |k: &str| crate::pyfmt::truthy(info.get(k));
+    let mut reason: Option<String> = match info.get("reason") { Some(Value::String(s)) if !s.is_empty() => Some(s.clone()), _ => None };
+    reason = match d.magic {
+        LOCK_CLOSE_MAGIC => Some("lock".into()),
+        LOSS_LIMIT_MAGIC => Some("loss_limit".into()),
+        NOSL_MAGIC => Some("nosl".into()),
+        NOAVG_MAGIC => Some("noavg".into()),
+        _ => reason,
+    };
+    let sl = if truthy("sl") { num_of(info.get("sl")) } else { None };
+    let tp = if truthy("tp") { num_of(info.get("tp")) } else { None };
+    let dd = data_dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+        let c = rusqlite::Connection::open(dd.join("traderos.db"))?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        if let Some(v) = sl { c.execute("UPDATE trades SET sl = ? WHERE id = ?", rusqlite::params![v, trade_id])?; }
+        if let Some(v) = tp { c.execute("UPDATE trades SET tp = ? WHERE id = ?", rusqlite::params![v, trade_id])?; }
+        if let Some(r) = reason { c.execute("UPDATE trades SET close_reason = ? WHERE id = ?", rusqlite::params![r, trade_id])?; }
+        Ok(())
+    }).await;
+}
+
+/// 청산 1초 전 잔고 → trades.balance_before (오래 걸릴 수 있어 뒤에서 · 알림은 안 기다림)
+async fn balance_before(data_dir: PathBuf, http: reqwest::Client, aid: i64, trade_id: i64, d: Data) {
+    let utc = crate::lock::from_wall_pub(d.time * 1_000_000);
+    let before = crate::lock::kst_iso(utc - 1_000_000);
+    let url = format!("http://127.0.0.1:{}/balance-at", crate::WORKER_PORT_BASE + aid);
+    let r = http.get(url).query(&[("before_time", before)]).timeout(std::time::Duration::from_secs(120)).send().await;
+    let bal = match r {
+        Ok(r) if r.status().as_u16() == 200 => r.json::<Value>().await.ok().and_then(|v| num_of(v.get("balance"))).filter(|b| *b > 0.0),
+        _ => None,
+    };
+    let Some(b) = bal else {
+        eprintln!("[rs trade] #{} 청산 직전 잔고 못 받음", d.ticket);
+        return;
+    };
+    let v = crate::settings::py_round(b, 2);
+    let _ = tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+        let c = rusqlite::Connection::open(data_dir.join("traderos.db"))?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        c.execute("UPDATE trades SET balance_before = ? WHERE id = ?", rusqlite::params![v, trade_id])?;
+        Ok(())
+    }).await;
+}
+
+/// Python 에게 '기록한 뒤 할 일' 부탁 - 못 하면 파일에 모아 뒀다가 (after_loop)
+///   청산이면 먼저 Rust 가 청산 정보를 저장하고 done=["close_info"] 로 알림 (Python 은 그 일을 건너뜀)
+pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &Data, trade_id: i64) {
+    let dj = data_json(d);
+    let mut ev = serde_json::json!({"data": dj, "trade_id": trade_id});
+    if d.entry == "CLOSE" && !data_dir.join("rust_close_info.off").exists() {
+        let dd = data_dir.to_path_buf();
+        let num = d.account_number;
+        if let Some(aid) = tokio::task::spawn_blocking(move || aid_of(&dd, num)).await.ok().flatten() {
+            close_info(data_dir, http, aid, trade_id, d).await;
+            tokio::spawn(balance_before(data_dir.to_path_buf(), http.clone(), aid, trade_id, d.clone()));
+            ev["done"] = serde_json::json!(["close_info"]);
+        }
+    }
+    // 🔔 체결 알림도 Rust 가 (src/tn.rs) - 잠금 강제청산(모아서 보냄) · 손실 한도 청산(워커가 요약)은 그대로 Python
+    if !data_dir.join("rust_notify.off").exists() && d.magic != LOCK_CLOSE_MAGIC && !(d.entry == "CLOSE" && d.magic == LOSS_LIMIT_MAGIC) {
+        let dd = data_dir.to_path_buf();
+        let num = d.account_number;
+        if let Some(aid) = tokio::task::spawn_blocking(move || aid_of(&dd, num)).await.ok().flatten() {
+            let kst = crate::lock::from_wall_pub(d.time * 1_000_000);
+            tokio::spawn(crate::tn::notify_trade(data_dir.to_path_buf(), http.clone(), py.to_string(), aid, d.account_number.to_string(), (trade_id, d.clone(), kst)));
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("notify"));
+            ev["done"] = Value::Array(done);
+        }
+    }
     let pending = std::fs::metadata(queue_path(data_dir)).map(|m| m.len() > 0).unwrap_or(false);
     if !pending && post_after(http, py, &ev).await {
         return;

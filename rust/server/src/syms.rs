@@ -57,3 +57,16 @@ pub fn display_name(st: &Value, key: &str) -> String {
     }
     groups(st).into_iter().find(|(k, _)| k == key).map(|(k, n)| n.first().cloned().unwrap_or(k)).unwrap_or_else(|| key.to_string())
 }
+
+/// 묶음의 point (1랏이 가격 1만큼 움직일 때 손익 - 예비값) - 없으면 0
+pub fn point_of(st: &Value, key: &str) -> f64 {
+    let custom = match st.get("symbols") {
+        Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|g| g.is_object() && crate::pyfmt::truthy(g.get("key")) && crate::pyfmt::truthy(g.get("names"))) => Some(a.clone()),
+        _ => None,
+    };
+    match custom {
+        Some(a) => a.iter().find(|g| g.get("key").and_then(|k| k.as_str()) == Some(key))
+            .and_then(|g| g.get("point")).filter(|v| crate::pyfmt::truthy(Some(v))).and_then(|v| v.as_f64()).unwrap_or(0.0),
+        None => match key { "gold" | "oil" => 100.0, "nasdaq" | "btc" => 1.0, _ => 0.0 },
+    }
+}

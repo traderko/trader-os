@@ -38,7 +38,7 @@ fn encode(ids: &[i64]) -> String {
 }
 
 /// telegram_tags.ids_token
-fn ids_token(ids: &[i64]) -> Option<String> {
+pub(crate) fn ids_token(ids: &[i64]) -> Option<String> {
     let mut v: Vec<i64> = ids.iter().copied().filter(|i| *i != 0).collect();
     v.sort();
     v.dedup();

@@ -269,6 +269,26 @@ async def fcm_only(body: dict, request: Request):
     return {"ok": True}
 
 
+# 📝 Rust 가 체결 알림을 보낸 뒤 - 근거방 · 체결 차트 (api/trade.py _post_reason_chart 그대로 - rust/server/src/tn.rs notify_trade)
+@router.post("/internal/reason-chart")
+async def reason_chart(body: dict, request: Request):
+    _local(request)
+    from api import trade as T
+    from schemas.trade import TradeCreate
+    items = []
+    for it in body.get("items") or []:
+        d = TradeCreate(**(it.get("data") or {}))
+        items.append((int(it.get("trade_id") or 0), d, T._kst_of(d)))
+    if not items:
+        raise HTTPException(422, "items 가 없어요")
+    _, lead, kst = items[0]
+    t = asyncio.create_task(T._post_reason_chart(int(body.get("account_id") or 0), lead, items, kst, str(body.get("title") or ""),
+                                                 str(body.get("body") or ""), body.get("buttons"), [str(x) for x in body.get("notes") or []]))
+    T._bg.add(t)
+    t.add_done_callback(T._bg.discard)
+    return {"ok": True}
+
+
 # 🧾 Rust 가 EA 체결 보고를 받아 거래 기록을 저장한 뒤 (rust/server/src/tshadow.rs - data/rust_trades.on 일 때만)
 #   기록한 뒤에 하는 일(알림 · 지침 · 근거 추정 · 추가 리밋 · 청산 정보)은 Python 이 그대로 (api/trade.py _after)
 @router.post("/internal/trade-after")
@@ -288,4 +308,5 @@ async def trade_after(body: dict, request: Request):
         trade = await db.get(Trade, int(body.get("trade_id") or 0))
         if account is None or trade is None:
             raise HTTPException(404, "계좌 · 거래를 못 찾음")
-        return await T._after(db, account, trade, data, T._kst_of(data), get_fcm_service())
+        done = [x for x in (body.get("done") or []) if isinstance(x, str)]     # Rust 가 이미 한 일 (청산 정보 등)
+        return await T._after(db, account, trade, data, T._kst_of(data), get_fcm_service(), done)
