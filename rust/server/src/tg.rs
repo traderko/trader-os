@@ -211,7 +211,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
                         if let Some(msgs) = crate::tgx::handle_media(&data, &http, &text, &arg, None).await {
                             let mut sent = vec![];
-                            for (t, png) in msgs {
+                            for (t, png, kind) in msgs {
                                 match png {
                                     None => {
                                         if let Some(m) = send(&tg, &base, &token, &cid, &t, None).await {
@@ -219,8 +219,13 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                                         }
                                     }
                                     Some(p) => {
-                                        if let Ok(part) = reqwest::multipart::Part::bytes(p).file_name("journal.png").mime_str("image/png") {
-                                            let form = reqwest::multipart::Form::new().text("chat_id", cid.clone()).text("caption", t).part("photo", part);
+                                        let name = if kind == "chart" { "chart.png" } else { "journal.png" };
+                                        if let Ok(part) = reqwest::multipart::Part::bytes(p).file_name(name).mime_str("image/png") {
+                                            let mut form = reqwest::multipart::Form::new().text("chat_id", cid.clone()).text("caption", t);
+                                            if kind == "chart" {
+                                                form = form.text("disable_notification", "true").text("reply_markup", "{\"inline_keyboard\": []}");
+                                            }
+                                            let form = form.part("photo", part);
                                             let _ = tg.post(format!("{base}/bot{token}/sendPhoto")).multipart(form).timeout(Duration::from_secs(60)).send().await;
                                         }
                                     }

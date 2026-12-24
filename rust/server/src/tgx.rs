@@ -137,7 +137,12 @@ fn accounts_view(data: &Path) -> Option<(String, Value)> {
 }
 
 /// 사진이 들어가는 명령 (글, 사진) - /일지
-pub async fn handle_media(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Vec<(String, Option<Vec<u8>>)>> {
+/// 사진 종류: "journal" = journal.png · "chart" = chart.png 조용히 · 빈 버튼 (trade_chart._tg_photo)
+pub async fn handle_media(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Vec<(String, Option<Vec<u8>>, &'static str)>> {
+    if text.starts_with("/복리") || text.starts_with("/compound") {
+        let (t, png) = crate::cmp::run(arg)?;
+        return Some(vec![(t, None, ""), ("💹 계좌 성장 (회색 = 납입원금)".into(), Some(png), "chart")]);
+    }
     if (text.starts_with("/일지") || text.starts_with("/journal")) && !text.starts_with("/일지방") && !text.starts_with("/journalroom") {
         return crate::jn::cmd_media(data, http, arg, at.unwrap_or_else(now_s)).await;
     }

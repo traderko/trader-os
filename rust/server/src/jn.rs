@@ -1545,7 +1545,7 @@ fn parse_day(a: &str, now: f64) -> Option<i64> {
 }
 
 /// 텔레그램 /일지 [오늘 · 어제 · 12-10] - (글, 사진) 들 · 다 그린 뒤 보냄 · 하나라도 못 그리면 None → Python (matplotlib)
-pub async fn cmd_media(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<Vec<(String, Option<Vec<u8>>)>> {
+pub async fn cmd_media(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<Vec<(String, Option<Vec<u8>>, &'static str)>> {
     let a = arg.trim_matches(crate::tgset::py_space);
     let first = a.split(crate::tgset::py_space).find(|x| !x.is_empty()).unwrap_or("");
     if ["나쁜순", "나쁜", "최악", "순위", "worst"].contains(&first) || a.starts_with("자동") {
@@ -1560,7 +1560,7 @@ pub async fn cmd_media(data: &Path, http: &reqwest::Client, arg: &str, now: f64)
     let mut tr = trades(data, &stg, f, f + 86400.0)?;
     let (_, m, dd) = crate::lock::civil_from_days(d);
     if tr.is_empty() {
-        return Some(vec![(format!("📒 {m:02}/{dd:02} (한국 07:00 기준 하루) 에 청산한 거래가 없어요."), None)]);
+        return Some(vec![(format!("📒 {m:02}/{dd:02} (한국 07:00 기준 하루) 에 청산한 거래가 없어요."), None, "")]);
     }
     tr.sort_by(|x, y| x.0.cmp(&y.0));
     let mut jobs = vec![];
@@ -1569,10 +1569,10 @@ pub async fn cmd_media(data: &Path, http: &reqwest::Client, arg: &str, now: f64)
             jobs.push((*aid, g.clone(), s));
         }
     }
-    let mut out = vec![(format!("📒 {m:02}/{dd:02} 매매일지 · 묶음 {}개 그리는 중…", jobs.len()), None)];
+    let mut out = vec![(format!("📒 {m:02}/{dd:02} 매매일지 · 묶음 {}개 그리는 중…", jobs.len()), None, "")];
     for (aid, g, s) in &jobs {
         let (png, msg, _) = build_session(data, http, &stg, *aid, g, s, now).await.ok()?;
-        out.push((msg.chars().take(1000).collect(), Some(png?)));
+        out.push((msg.chars().take(1000).collect(), Some(png?), "journal"));
     }
     Some(out)
 }
