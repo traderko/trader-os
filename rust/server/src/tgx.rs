@@ -1,5 +1,5 @@
 //! 💬 텔레그램 보기 명령 중 시세를 물어 계산하는 것 (여러 메시지) - 계산을 다 끝낸 뒤 보냄 (하나라도 실패하면 None → Python 이 원래대로)
-//!   /매물대 [종목] [N일] · /날씨 · /시나리오 [종목] · /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
+//!   /계좌 · /매물대 [종목] [N일] · /날씨 · /시나리오 [종목] · /예측 (보기) · /우위표 [종목] [1h|2h] (services/edge_table.py cmd 의 보기)  - 설정 바꾸기 · 검증 · 경고는 Python
 
 use serde_json::Value;
 use std::path::Path;
@@ -80,8 +80,71 @@ async fn edge(data: &Path, http: &reqwest::Client, arg: &str, at: Option<f64>) -
     Some(out)
 }
 
+// ── /계좌 (services/telegram_accounts.py _view) ──
+fn accounts_view(data: &Path) -> Option<(String, Value)> {
+    let st = crate::settings::get(data).ok()?;
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let _ = c.busy_timeout(std::time::Duration::from_secs(10));
+    let mut q = c.prepare("SELECT a.id, a.account_number, a.label, a.is_default, a.lock_enabled, b.name FROM accounts a LEFT JOIN brokers b ON b.id = a.broker_id \
+                           WHERE a.archived = 0 ORDER BY a.is_default DESC, a.id").ok()?;
+    let rows: Vec<(i64, Option<String>, Option<String>, bool, bool, Option<String>)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get::<_, i64>(4)? != 0, r.get(5)?)))
+        .ok()?.collect::<rusqlite::Result<_>>().ok()?;
+    let eq = rusqlite::Connection::open_with_flags(data.join("equity.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+    let fx = crate::live::Fx { rate: crate::fx::rate().map(|x| x.0), krw: false, bal: crate::pyfmt::truthy(st["display"].get("krw_balance")), sltp_raw: false };
+    let esc = crate::et::esc;
+    let mut lines = vec!["🏦 <b>계좌</b>  (★ = 기본 계좌)".to_string()];
+    let mut kb: Vec<Value> = vec![];
+    for (id, num, label, dflt, lock, br) in &rows {
+        let num = num.clone().unwrap_or_else(|| "None".into());
+        let lab = label.clone().filter(|x| !x.is_empty());
+        let name = match &lab { Some(l) => format!("{l} · {num}"), None => num.clone() };
+        let m: Option<(Option<f64>, Option<f64>, f64)> = match &eq {
+            Some(e) => match e.query_row("SELECT balance, equity, ts FROM equity WHERE account_id = ? ORDER BY ts DESC LIMIT 1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+                Ok(v) => Some(v),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(_) => return None,
+            },
+            None => None,
+        };
+        let money = match m {
+            None => "잔고 기록 없음".to_string(),
+            Some((b, e, ts)) => {
+                let b = b?;
+                let mut s = format!("잔고 ${}{}", crate::live::fc(b, 2, false), fx.bal_suffix_pub(b));
+                if (e.unwrap_or(0.0) - b).abs() >= 0.01 {
+                    let e = e?;
+                    s += &format!(" · 평가 ${}{}", crate::live::fc(e, 2, false), fx.bal_suffix_pub(e));
+                }
+                if !lock {
+                    let k = ts.floor() as i64 + 9 * 3600;
+                    let (_, mo, d) = crate::lock::civil_from_days(k.div_euclid(86400));
+                    s += &format!(" ({mo:02}/{d:02} 기준)");
+                }
+                s
+            }
+        };
+        lines.push(format!("{} <b>{}</b>{}{}\n   {money}", if *dflt { "★" } else { "·" }, esc(&name),
+                           br.as_ref().filter(|x| !x.is_empty()).map(|b| format!(" · {}", esc(b))).unwrap_or_default(), if *lock { "" } else { "  (MT5 실행 꺼짐)" }));
+        let short = lab.clone().unwrap_or_else(|| { let c: Vec<char> = num.chars().collect(); c[c.len().saturating_sub(4)..].iter().collect() });
+        let mut row = vec![serde_json::json!({"text": format!("{}{short}", if *lock { "⏹ MT5 끄기 · " } else { "▶ MT5 켜기 · " }), "callback_data": format!("ac:m5:{id}:{}", if *lock { 0 } else { 1 })})];
+        if !dflt {
+            row.insert(0, serde_json::json!({"text": format!("★ 기본으로 · {short}"), "callback_data": format!("ac:ask:{id}")}));
+        }
+        kb.push(Value::Array(row));
+    }
+    lines.push("\n<i>기본 계좌 = 계좌 번호 없이 오는 요청 · 텔레그램 구간매매 기본값 · 웹을 처음 열 때 계좌. 잠금·포지션에는 영향 없음</i>\n<i>이름 붙이기: /계좌 이름 번호끝4자리 메인  (지우기: /계좌 이름 번호끝4자리)</i>".into());
+    Some((lines.join("\n"), serde_json::json!({"inline_keyboard": kb})))
+}
+
 /// (소문자 명령 글, 인자) → 보낼 메시지들
 pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Msgs> {
+    if text.starts_with("/계좌") || text.starts_with("/accounts") {
+        if split(arg).first().map(|x| x == "이름" || x == "name").unwrap_or(false) {
+            return None;                               // 이름 붙이기는 Python
+        }
+        let (t, kb) = accounts_view(data)?;
+        return Some(vec![(t, Some(kb))]);
+    }
     if (text.starts_with("/매물대") || text.starts_with("/zones")) && !text.starts_with("/매물대방") {
         let now = at.unwrap_or_else(now_s);
         let v = crate::zn::cmd_view(data, http, arg, now, now).await?;

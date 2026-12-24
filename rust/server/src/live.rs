@@ -103,6 +103,9 @@ impl Fx {
     fn sltp_suffix(&self, v: f64) -> String {
         if !(self.krw && self.sltp_raw) || self.rate.is_none() || !self.ok(v) { String::new() } else { format!(" (≈{})", self.won(v, true)) }
     }
+    pub fn bal_suffix_pub(&self, v: f64) -> String {
+        self.bal_suffix(v)
+    }
     fn bal_suffix(&self, v: f64) -> String {
         if !self.bal || self.rate.is_none() { String::new() } else { format!(" (≈{})", self.won(v, false)) }
     }
