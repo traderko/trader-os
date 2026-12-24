@@ -444,6 +444,45 @@ fn first_lock_account(data: &Path) -> Option<i64> {
     c.query_row("SELECT id FROM accounts WHERE lock_enabled = 1 ORDER BY id LIMIT 1", [], |r| r.get::<_, i64>(0)).ok()
 }
 
+const MODES: [(&str, &str); 4] = [("board", "상태판만 (알림 없음)"), ("signal", "신호 알림"), ("brief", "장 시작 1시간 뒤 브리핑"), ("both", "신호 + 브리핑")];
+const HELP: &str = "<i>/장성격 나스닥 횡보 [메모] - 내 판단 넣기 (상승 · 하락 · 횡보 · 확대 · 응축 · 지우기)\n/장성격 켜기 · 끄기 - 알림\n/장성격 방식 상태판 | 신호 | 브리핑 | 둘다\n/장성격 민감도 빠르게 | 균형 | 정확하게 | 직접\n/장성격 직접 효율 0.5 순이동 1.8 되돌림 0.8 박스 2 확인 2\n/장성격 시간봉 5m 10m 1h (알림 볼 시간봉)\n/장성격 기록 - 내 판단 기록</i>";
+
+/// 텔레그램 /장성격 (인자 없이) - 상태판 (regime.cmd 의 보기) · 시세 못 받으면 None → Python
+pub async fn cmd_view(data: &Path, http: &reqwest::Client, now: f64) -> Option<String> {
+    let st = crate::settings::get(data).ok()?;
+    let c = cfg(&st)?;
+    let mode = MODES.iter().find(|x| x.0 == c.mode).map(|x| x.1).unwrap_or("");
+    let mut l = vec![format!("🧭 <b>장 성격</b> · 알림 {} · {mode} · 민감도 {}", if c.enabled { "켜짐" } else { "꺼짐" }, sens_kr(&c.sens))];
+    let groups = if c.groups.is_empty() { vec!["nasdaq".to_string(), "gold".to_string()] } else { c.groups.clone() };
+    match first_lock_account(data) {
+        None => l.push("⚠️ 잠금을 켠 계좌가 없어 시세를 못 받아요".into()),
+        Some(aid) => {
+            let p = sens_of(&c.sens, c.custom);
+            let stats = match load_json(&data.join("regime_stats.json")) { v @ Value::Object(_) => v, _ => json!({}) };
+            let man = match load_json(&data.join("regime_manual.json")) { Value::Object(m) => m.get("current").cloned().unwrap_or(json!({})), _ => json!({}) };
+            for g in &groups {
+                let r = tokio::time::timeout(std::time::Duration::from_secs(25), measure(http, aid, g, p, now)).await.ok()??;
+                l.push(format!("\n<b>{}</b> {}", esc(&glabel(&st, g)), esc(r.session)));
+                for tf in TFS {
+                    let x = r.tfs.iter().find(|y| y.0 == tf).map(|y| &y.1)?;
+                    let stat = stat_line(&stats, g, tf, &c.sens, x.state)?;
+                    l.push(format!("· {}: <b>{}</b>{}", tf_kr(tf), esc(&x.name), if stat.is_empty() { String::new() } else { format!("\n   {}", esc(&stat)) }));
+                }
+                let m = &man[g.as_str()];
+                if crate::pyfmt::truthy(Some(m)) {
+                    let t = m.get("t")?.as_f64()?.floor() as i64 + 9 * 3600;
+                    let (_, mo, d) = crate::lock::civil_from_days(t.div_euclid(86400));
+                    let r_ = t.rem_euclid(86400);
+                    let note = match m.get("note") { Some(Value::String(n)) if !n.is_empty() => format!(" - {}", esc(n)), Some(v) if crate::pyfmt::truthy(Some(v)) => return None, _ => String::new() };
+                    l.push(format!("✍️ 내 판단: {} ({mo:02}/{d:02} {:02}:{:02}){note}", esc(&manual_name(&crate::settings::py_str(&m["state"]))), r_ / 3600, r_ % 3600 / 60));
+                }
+            }
+        }
+    }
+    l.push(format!("\n{HELP}"));
+    Some(l.join("\n"))
+}
+
 pub fn reset() {
     *LAST.lock().unwrap() = None;
     *BRIEF_DONE.lock().unwrap() = None;

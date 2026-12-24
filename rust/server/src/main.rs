@@ -1912,6 +1912,7 @@ fn app(state: Shared) -> Router {
             if v["reset"].as_bool().unwrap_or(false) {
                 et::reset();
                 zn::reset();
+                ow::reset_ktr_cache();
             }
             match tgx::handle(&s.data, &s.http, v["text"].as_str().unwrap_or(""), v["arg"].as_str().unwrap_or(""), v["now"].as_f64()).await {
                 Some(m) => Json(json!(m.into_iter().map(|(t, k)| json!([t, k])).collect::<Vec<_>>())).into_response(),
