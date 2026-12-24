@@ -184,7 +184,7 @@ pub(crate) fn env_or_dotenv(root: &Path, key: &str) -> String {
 }
 
 /// Fernet 풀기 (services/crypto.py: .env FERNET_KEY → data/secret.key)
-fn fernet_decrypt(data: &Path, token: &str) -> Option<String> {
+pub(crate) fn fernet_decrypt(data: &Path, token: &str) -> Option<String> {
     let root = data.parent().unwrap_or(data);
     let mut k = env_or_dotenv(root, "FERNET_KEY");
     if k.is_empty() {

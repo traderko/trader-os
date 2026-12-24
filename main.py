@@ -199,6 +199,26 @@ def _launch_terminal_with_ea(account_id: int, cfg: dict):
     return _spawn_terminal(account_id, cfg)
 
 
+
+# 🖥 data/rust_mt5.on 이면 터미널 켜기 · 끄기 · config.ini 를 Rust 가 (services/rust_mt5.py · rust/server/src/mt5run.rs)
+async def _gen_configs() -> None:
+    from services import rust_mt5
+    if await asyncio.to_thread(rust_mt5.generate):
+        return
+    await GenerateTerminalConfig.main()
+
+
+def _launch_terminal(account_id: int, cfg: dict):
+    from services import rust_mt5
+    t = rust_mt5.launch(account_id, cfg["terminal_path"])
+    return t if t is not None else _launch_terminal_with_ea(account_id, cfg)
+
+
+def _restart_terminal(account_id: int, cfg: dict):
+    from services import rust_mt5
+    t = rust_mt5.restart(account_id, cfg["terminal_path"])
+    return t if t is not None else _restart_terminal_blocking(account_id, cfg)
+
 WORKER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "trade_lock_worker.py")
 
 # 워커 출력은 메인 서버가 파이프로 받아 logs\worker_<id>_stdout.log 에 씀 - 크기 제한·정리는 util/log_files.py
@@ -274,7 +294,7 @@ async def start_account_runtime(account_id: int) -> None:
         if proc is not None and proc.poll() is None:
             return  # 이미 실행 중
 
-        await GenerateTerminalConfig.main()   # lock_enabled 계좌들의 config.ini / .set 다시 생성
+        await _gen_configs()   # lock_enabled 계좌들의 config.ini / .set 다시 생성
         cfg = (await _load_accounts()).get(account_id)
         if cfg is None:
             raise RuntimeError(f"account_id={account_id}: 잠금이 꺼져 있거나 없는 계좌입니다.")
@@ -285,7 +305,7 @@ async def start_account_runtime(account_id: int) -> None:
         term = _terminal_procs.get(account_id)
         if term is None or term.poll() is not None:
             # 처음 추가한 계좌는 MT5 설치본 복사가 오래 걸릴 수 있어서 스레드에서
-            _terminal_procs[account_id] = await asyncio.to_thread(_launch_terminal_with_ea, account_id, cfg)
+            _terminal_procs[account_id] = await asyncio.to_thread(_launch_terminal, account_id, cfg)
             await asyncio.sleep(5)   # 터미널 로그인 대기 (기동 때와 같은 값)
 
         if account_id in _SKIP_WORKER_IDS:
@@ -326,7 +346,7 @@ async def restart_terminal_runtime(account_id: int) -> None:
     """관리 화면 [MT5 재시작] - 워커 멈춤 → MT5 껐다 켜기(EA 다시 설치) → 워커 다시 실행.
     MT5가 멈췄거나, 실수로 껐거나, EA가 차트에서 빠졌을 때 서버를 재시작하지 않고 복구."""
     async with _runtime_lock:
-        await GenerateTerminalConfig.main()   # config.ini 를 최신 설정으로 (시작 차트 종목 등)
+        await _gen_configs()   # config.ini 를 최신 설정으로 (시작 차트 종목 등)
         cfg = (await _load_accounts()).get(account_id)
         if cfg is None:
             raise RuntimeError("MT5 실행이 꺼진 계좌입니다. 계좌 탭에서 MT5 실행을 먼저 켜세요.")
@@ -343,7 +363,7 @@ async def restart_terminal_runtime(account_id: int) -> None:
                 proc.kill()
 
         _terminal_procs.pop(account_id, None)
-        _terminal_procs[account_id] = await asyncio.to_thread(_restart_terminal_blocking, account_id, cfg)
+        _terminal_procs[account_id] = await asyncio.to_thread(_restart_terminal, account_id, cfg)
         await asyncio.sleep(5)   # 터미널 로그인 대기 (기동 때와 같은 값)
 
         _account_configs[account_id] = cfg
@@ -397,7 +417,7 @@ async def lifespan(app: FastAPI):
         next_run_time = datetime.now(Mt5Client.KOREA_TIMEZONE),
     )
 
-    await GenerateTerminalConfig.main()
+    await _gen_configs()
 
 
     # 1) DB에서 터미널 정보가 세팅된 계좌 목록 조회
@@ -410,7 +430,7 @@ async def lifespan(app: FastAPI):
  
     # 2) 터미널 실행
     for account_id, cfg in _account_configs.items():
-        _terminal_procs[account_id] = await asyncio.to_thread(_launch_terminal_with_ea, account_id, cfg)
+        _terminal_procs[account_id] = await asyncio.to_thread(_launch_terminal, account_id, cfg)
  
     # 3) 터미널 로그인 시간 대기 후 워커 스폰 (SKIP_WORKER_SPAWN 대상은 제외)
     await asyncio.sleep(5)

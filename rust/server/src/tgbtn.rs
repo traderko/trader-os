@@ -13,7 +13,14 @@ pub struct Btn {
     pub help: bool,          // 📖 도움말: 링크 미리보기 끔 · 못 고치면 새로 보냄 (telegram_help.button)
 }
 
-async fn save(http: &reqwest::Client, py: &str, body: Value) -> Option<()> {
+async fn save(data: &std::path::Path, http: &reqwest::Client, py: &str, body: Value) -> Option<()> {
+    let d = data.to_path_buf();
+    let b2 = body.clone();
+    match tokio::task::spawn_blocking(move || crate::saves::local(&d, &b2)).await {
+        Ok(crate::saves::Saved::Ok(_)) => return Some(()),
+        Ok(crate::saves::Saved::Bad(_)) => return None,
+        _ => {}
+    }
     let r = http.post(format!("{py}/internal/save")).json(&body).timeout(std::time::Duration::from_secs(15)).send().await.ok()?;
     r.status().is_success().then_some(())
 }
@@ -37,7 +44,7 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
             "1" => ("krw", true, "원화 표시를 켰습니다"),
             _ => ("krw", false, "원화 표시를 껐습니다"),
         };
-        save(http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
+        save(data, http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
         return Some(Btn { answer: msg.into(), edit: None, help: false });
     }
     if d.starts_with("ph:") {
@@ -80,7 +87,7 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
             let st = settings(data)?;
             let cur = crate::alerts::level_now(&st, &k)?;
             let nxt = crate::alerts::next_level(&cur);
-            save(http, py, json!({"mod": "alerts", "patch": {"levels": {k: nxt}}})).await?;
+            save(data, http, py, json!({"mod": "alerts", "patch": {"levels": {k: nxt}}})).await?;
             let v = crate::alerts::view_page(&settings(data)?, page)?;
             return Some(Btn { answer: crate::alerts::level_label(nxt).into(), edit: Some(v), help: false });
         }
@@ -100,13 +107,13 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
         if p.len() >= 2 && p[0] == "tf" && crate::bob::TFS.iter().any(|t| t.0 == p[1]) {
             let c = crate::bob::view_cfg(data);
             let on = !c.tfs.iter().any(|x| x.0 == p[1] && x.1);
-            save(http, py, json!({"mod": "breakout", "patch": {"tfs": {p[1]: on}}})).await?;
+            save(data, http, py, json!({"mod": "breakout", "patch": {"tfs": {p[1]: on}}})).await?;
             ans = format!("{} {}", crate::bob::tf_kr(p[1]), if on { "켬" } else { "끔" });
         } else if p.len() >= 2 && p[0] == "all" {
-            save(http, py, json!({"mod": "breakout", "patch": {"alert_all": p[1] == "1"}})).await?;
+            save(data, http, py, json!({"mod": "breakout", "patch": {"alert_all": p[1] == "1"}})).await?;
             ans = (if p[1] == "1" { "모든 BOB 알림" } else { "반대 포지션일 때만 알림" }).into();
         } else if p.len() >= 2 && p[0] == "on" {
-            save(http, py, json!({"mod": "breakout", "patch": {"enabled": p[1] == "1"}})).await?;
+            save(data, http, py, json!({"mod": "breakout", "patch": {"enabled": p[1] == "1"}})).await?;
             ans = (if p[1] == "1" { "켬" } else { "끔" }).into();
         }
         let t = crate::bob::status_text(data, http).await?;
@@ -123,7 +130,7 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
         if parts[0] == "c" && parts.len() == 3 {
             let (i, page) = (pint(parts[1])?, pint(parts[2])?);
             let (k, val, label) = crate::alerts::rooms_cycle(&settings(data)?, i)?;
-            save(http, py, json!({"mod": "room_route", "patch": {k: val}})).await?;
+            save(data, http, py, json!({"mod": "room_route", "patch": {k: val}})).await?;
             let v = crate::alerts::rooms_view_page(&settings(data)?, page)?;
             return Some(Btn { answer: label, edit: Some(v), help: false });
         }

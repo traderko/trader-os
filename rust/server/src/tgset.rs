@@ -63,6 +63,13 @@ fn strip_units(w: Vec<String>, units: &[char]) -> Vec<String> {
 }
 
 async fn save(c: &Ctx<'_>, body: Value) -> Option<Value> {
+    let d = c.data.to_path_buf();
+    let b2 = body.clone();
+    match tokio::task::spawn_blocking(move || crate::saves::local(&d, &b2)).await {
+        Ok(crate::saves::Saved::Ok(v)) => return Some(v),
+        Ok(crate::saves::Saved::Bad(_)) => return None,         // Python 이어도 저장 실패 (500)
+        _ => {}
+    }
     let r = c.http.post(format!("{}/internal/save", c.py)).json(&body).timeout(std::time::Duration::from_secs(15)).send().await.ok()?;
     if !r.status().is_success() {
         return None;

@@ -90,6 +90,9 @@ mod tgx;
 mod rp;
 mod tgguide;
 mod cmp;
+mod mt5;
+mod mt5run;
+mod saves;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -1689,6 +1692,22 @@ async fn zones_compute(State(s): State<Shared>, axum::extract::Query(q): Q) -> R
     }
 }
 
+/// 🖥 POST /rs/mt5/launch · /rs/mt5/restart {account_id, terminal_path} - 터미널 pid · 실패면 500 {detail} · 꺼져 있으면 409
+async fn mt5_job(s: Shared, v: Value, restart: bool) -> Response {
+    if !mt5run::enabled(&s.data) {
+        return err(StatusCode::CONFLICT, "rust_mt5 꺼짐");
+    }
+    let (Some(aid), Some(tp)) = (v["account_id"].as_i64(), v["terminal_path"].as_str().map(std::path::PathBuf::from)) else {
+        return err(StatusCode::BAD_REQUEST, "account_id · terminal_path 가 필요합니다");
+    };
+    let d = s.data.clone();
+    match tokio::task::spawn_blocking(move || if restart { mt5run::restart(&d, aid, &tp) } else { mt5run::launch(&d, aid, &tp) }).await {
+        Ok(Ok(pid)) => Json(json!({"pid": pid})).into_response(),
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        Err(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "MT5 작업이 멈췄습니다"),
+    }
+}
+
 /// 🧱 GET /rs/accounts/{번호}/grid/ma120 - 120이평 구간 기본값 (grid.ma120_cfg)
 async fn grid_ma120(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
     if n.parse::<i64>().is_err() {
@@ -2357,6 +2376,45 @@ fn app(state: Shared) -> Router {
                 }
             };
             Json(json!({"answer": ans, "pending": tgp::get(cid)})).into_response()
+        }))
+        .route("/rs/mt5/config", axum::routing::post(|State(s): State<Shared>| async move {
+            // 🖥 config.ini · 프리셋 만들기 (src/mt5.rs) - data/rust_mt5.on 이 없으면 409 → Python 이 직접
+            if !mt5run::enabled(&s.data) { return err(StatusCode::CONFLICT, "rust_mt5 꺼짐"); }
+            let d = s.data.clone();
+            match tokio::task::spawn_blocking(move || mt5::generate_configs(&d)).await {
+                Ok(Ok(v)) => Json(json!({"ok": true, "accounts": v})).into_response(),
+                Ok(Err(e)) => err(StatusCode::CONFLICT, &e),
+                Err(_) => err(StatusCode::CONFLICT, "실패"),
+            }
+        }))
+        .route("/rs/mt5/launch", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move { mt5_job(s, v, false).await }))
+        .route("/rs/mt5/restart", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move { mt5_job(s, v, true).await }))
+        .route("/rs/mt5/alive", get(|axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+            let pid: u32 = q.get("pid").and_then(|x| x.parse().ok()).unwrap_or(0);
+            let a = pid != 0 && tokio::task::spawn_blocking(move || mt5run::alive(pid)).await.unwrap_or(false);
+            Json(json!({"alive": a})).into_response()
+        }))
+        .route("/rs/debug/savereal", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(match saves::local(&s.data, &v) { saves::Saved::Ok(v) => v, saves::Saved::Bad(m) => json!({"bad": m}), saves::Saved::Py => json!({"py": true}) }).into_response()
+        }))
+        .route("/rs/debug/save", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(saves::dry(&s.data, &v)).into_response()
+        }))
+        .route("/rs/debug/mt5", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let p = |k: &str| std::path::PathBuf::from(v[k].as_str().unwrap_or(""));
+            let root = mt5::terminal_root();
+            let r = match v["act"].as_str().unwrap_or("") {
+                "gen" => match mt5::generate_configs(&s.data) { Ok(x) => json!(x), Err(e) => json!({"err": e}) },
+                "prepare" => { mt5::prepare(&s.data, 1, &p("data_dir"), &p("terminal_dir"), v["running"].as_bool().unwrap_or(false), &root); json!(true) }
+                "find" => json!(mt5::find_data_dir(&p("terminal_dir"), &root).map(|x| x.to_string_lossy().to_string())),
+                "ready" => json!([mt5::webrequest_ready(&p("data_dir")), mt5::has_webrequest_donor(&p("data_dir"), &root)]),
+                "session_text" => json!(mt5::session_chart_text(v["symbol"].as_str().unwrap_or(""), &[], v["ms"].as_i64().unwrap_or(0))),
+                _ => json!(null),
+            };
+            Json(json!({"r": r})).into_response()
         }))
         .route("/rs/debug/wallet", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }

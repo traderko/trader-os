@@ -62,7 +62,9 @@ pub const CATEGORIES: [(&str, &str, &str, &str); 55] = [
     ("ma_touch", "3분 · 5분 120이평 터치 (다가옴 · 터치)", "normal", "시장"),
     ("weather", "아침 날씨 · 컨디션 체크", "normal", "생활"),
 ];
+pub(crate) const DEFAULT_OFF_PUB: [&str; 10] = DEFAULT_OFF;
 const DEFAULT_OFF: [&str; 10] = ["oneway", "zone", "ktr_brief", "scenario", "regime", "forecast", "edge_table", "retrace", "double_pattern", "weather"];
+pub(crate) const ON_V2_PUB: [&str; 1] = ON_V2;
 const ON_V2: [&str; 1] = ["ma_touch"];
 const LEVELS: [&str; 5] = ["urgent", "high", "normal", "quiet", "off"];
 const PER: usize = 10;
@@ -81,6 +83,10 @@ pub fn fingerprint() -> String {
         }
     }
     format!("{h:016x}")
+}
+
+pub(crate) fn default_level_pub(k: &str) -> &'static str {
+    default_level(k)
 }
 
 fn default_level(k: &str) -> &'static str {
