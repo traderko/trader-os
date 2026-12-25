@@ -436,8 +436,47 @@ async fn update_now(data: &Path, http: &reqwest::Client, py: &str) {
 }
 
 /// updater.loop 의 확인 부분 (Python 은 rust_update.on 이면 이 부분을 쉼)
+/// _report_after_restart - 업데이트로 다시 켜졌으면 결과를 텔레그램으로 (Python 없이 켰을 때만 - 있으면 Python 이 함)
+async fn report_after_restart(data: &Path, http: &reqwest::Client, py: &str) {
+    let mut st = read_state(data);
+    let Some(job) = st.remove("applying") else { return };
+    write_state(data, &st);
+    let s = |k: &str| job.get(k).map(crate::settings::py_str).unwrap_or_default();
+    let (from, to) = (s("from"), s("to"));
+    let now_v = release_info(data).map(|x| x.0);
+    let (title, body) = match &now_v {
+        Some(nv) if ver(nv) >= ver(&to) => ("✅ TraderOS 업데이트 완료".to_string(), format!("{from} → {nv}\n서버가 다시 켜졌습니다.")),
+        _ => {
+            let key = if to.is_empty() { "?".to_string() } else { to.clone() };
+            let mut fl = match st.get("auto_fail") { Some(Value::Object(m)) => m.clone(), _ => serde_json::Map::new() };
+            let n = fl.get(&key).and_then(|v| v.as_i64()).unwrap_or(0) + 1;
+            fl.insert(key, json!(n));
+            st.insert("auto_fail".into(), Value::Object(fl));
+            write_state(data, &st);
+            ("⚠️ TraderOS 업데이트 확인 필요".to_string(),
+             format!("{from} → {to} 업데이트 후 버전이 {} 입니다.\nstart.bat 창의 [update] 메시지를 확인하거나, 관리 화면 '업데이트' 탭에서 다시 시도하세요.", now_v.clone().unwrap_or_else(|| "None".into())))
+        }
+    };
+    // 텔레그램을 Rust 가 받기 시작할 때까지 잠깐 (최대 약 2분)
+    let nc = crate::notify::Ctx { data, http, py };
+    for _ in 0..12 {
+        if crate::notify::tg_plain(&nc, &title, &body).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    eprintln!("[update] 알림 못 보냄: {title}");
+}
+
 pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
     let _ = START.set(std::time::Instant::now());
+    if crate::nopy() && release_info(&data).is_some() {
+        let (d, h, p) = (data.clone(), http.clone(), py.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            report_after_restart(&d, &h, &p).await;
+        });
+    }
     tokio::time::sleep(Duration::from_secs(30)).await;
     let (mut last, mut now_last) = (0.0f64, 0.0f64);
     loop {
