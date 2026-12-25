@@ -499,7 +499,13 @@ pub async fn button(c: &Ctx<'_>, cid: &str, data: &str, mid: &Value) -> Option<S
             edit(c, cid, mid, "구간매매를 취소했습니다.", None).await;
             return Some("취소했습니다".into());
         }
-        let Some((body, num, at)) = p else { return None };       // Python 이 만든 미리보기 (단계별 설정 등)
+        let Some((body, num, at)) = p else {
+            if crate::nopy() {
+                edit(c, cid, mid, "미리보기가 없어졌어요 (서버가 다시 켜졌거나 이미 처리함). /grid 로 다시 해 주세요.", None).await;
+                return Some("미리보기가 없습니다".into());
+            }
+            return None;                                           // Python 이 만든 미리보기 (단계별 설정 등)
+        };
         if now_s() - at > PENDING_TTL {
             edit(c, cid, mid, "미리보기가 오래돼 주문하지 않았습니다. /grid 로 다시 해 주세요.", None).await;
             return Some("시간이 지났습니다".into());
@@ -1121,7 +1127,12 @@ pub async fn wiz_button(c: &Ctx<'_>, cid: &str, data: &str, mid: &Value) -> Opti
     let wid = parts.get(1).copied().unwrap_or("");
     let field = parts.get(2).copied().unwrap_or("");
     let value = parts.get(3).copied().unwrap_or("");
-    let w = WIZ.lock().unwrap().as_ref().and_then(|m| m.get(wid).cloned())?;
+    let Some(w) = WIZ.lock().unwrap().as_ref().and_then(|m| m.get(wid).cloned()) else {
+        if crate::nopy() {
+            return Some("설정이 끝났거나 서버가 다시 켜졌어요. 실시간 현황의 [🧱 구간매매] 를 다시 눌러 주세요".into());
+        }
+        return None;
+    };
     if now_s() - num(w.get("at")).unwrap_or(0.0) > WIZ_TTL {
         WIZ.lock().unwrap().as_mut().map(|m| m.remove(wid));
         if !mid.is_null() {
@@ -1138,7 +1149,12 @@ pub async fn wiz_button(c: &Ctx<'_>, cid: &str, data: &str, mid: &Value) -> Opti
             w.insert("mid".into(), m0);
         }
     });
-    let w = WIZ.lock().unwrap().as_ref().and_then(|m| m.get(wid).cloned())?;
+    let Some(w) = WIZ.lock().unwrap().as_ref().and_then(|m| m.get(wid).cloned()) else {
+        if crate::nopy() {
+            return Some("설정이 끝났거나 서버가 다시 켜졌어요. 실시간 현황의 [🧱 구간매매] 를 다시 눌러 주세요".into());
+        }
+        return None;
+    };
     let wmid = w.get("mid").cloned().unwrap_or(Value::Null);
     match field {
         "noop" => return Some(String::new()),

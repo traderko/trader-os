@@ -52,7 +52,7 @@ fn digits(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())
 }
 
-fn decode(tok: &str) -> Vec<i64> {
+pub(crate) fn decode(tok: &str) -> Vec<i64> {
     let mut out = vec![];
     for seg in tok.split('.') {
         if let Some((a, b)) = seg.split_once('-') {

@@ -41,6 +41,7 @@ mod backup;
 mod live;
 mod tgbtn;
 mod tgmt5;
+mod tgmore;
 mod help;
 mod margin;
 mod equity;

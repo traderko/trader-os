@@ -81,7 +81,7 @@ async fn edge(data: &Path, http: &reqwest::Client, arg: &str, at: Option<f64>) -
 }
 
 // ── /계좌 (services/telegram_accounts.py _view) ──
-fn accounts_view(data: &Path) -> Option<(String, Value)> {
+pub(crate) fn accounts_view(data: &Path) -> Option<(String, Value)> {
     let st = crate::settings::get(data).ok()?;
     let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let _ = c.busy_timeout(std::time::Duration::from_secs(10));

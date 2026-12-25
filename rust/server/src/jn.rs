@@ -2314,3 +2314,43 @@ pub async fn chart_json(data: &Path, http: &reqwest::Client, key: &str, tf: &str
                    "lines": rv.lines, "good": rv.good, "bad": rv.bad, "account": acc_names(data, aid).0, "bal": bal,
                    "unit": if money { "$" } else { "R" }, "offline": false})))
 }
+
+/// 📒 /일지 나쁜순 번호 버튼 jr:<key> → 그 묶음 그림 (journal.send_key) - 다시 그려서 이 대화로
+pub async fn send_key(data: &Path, http: &reqwest::Client, tg: &reqwest::Client, base: &str, token: &str, cid: &str, key: &str) {
+    let say = |t: String| async move { crate::tg::send(tg, base, token, cid, &t, None).await; };
+    if !key_ok(key) {
+        say("⚠️ 그림을 찾지 못했어요 (오래된 버튼)".into()).await;
+        return;
+    }
+    let p: Vec<&str> = key.split('_').collect();
+    let (y, m, d): (i64, i64, i64) = (p[0][..4].parse().unwrap_or(0), p[0][4..6].parse().unwrap_or(0), p[0][6..8].parse().unwrap_or(0));
+    let day = crate::lock::days_from_civil(y, m, d);
+    let aid: i64 = p[1].parse().unwrap_or(0);
+    let g = p[2].to_string();
+    let Ok(st) = crate::settings::get(data) else { return };
+    let (f, t) = day_range(day);
+    let found = trades_for(data, &st, f, t, Some(aid)).and_then(|tr| {
+        tr.into_iter().filter(|((a, gg), _)| *a == aid && *gg == g).flat_map(|(_, ts)| sessions(&ts)).find(|s| sess_key(day, aid, &g, s) == key)
+    });
+    let Some(sess) = found else {
+        say("⚠️ 그 묶음을 찾지 못했어요 (거래가 바뀌었을 수 있어요). /일지 나쁜순 으로 다시 해 주세요.".into()).await;
+        return;
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    match build_session(data, http, &st, aid, &g, &sess, now).await {
+        Ok((Some(png), msg, _)) => {
+            let cap: String = msg.chars().take(1000).collect();
+            let Ok(part) = reqwest::multipart::Part::bytes(png).file_name("journal.png").mime_str("image/png") else { return };
+            let form = reqwest::multipart::Form::new().text("chat_id", cid.to_string()).text("caption", cap).part("photo", part);
+            let ok = match tg.post(format!("{base}/bot{token}/sendPhoto")).multipart(form).timeout(std::time::Duration::from_secs(60)).send().await {
+                Ok(r) => r.json::<Value>().await.ok().map(|v| crate::pyfmt::truthy(v.get("ok"))).unwrap_or(false),
+                Err(_) => false,
+            };
+            if !ok {
+                say("⚠️ 그림을 보내지 못했어요".into()).await;
+            }
+        }
+        Ok((None, msg, _)) => say(msg).await,
+        Err(e) => say(format!("⚠️ 그림을 그리지 못했어요: {}", e.chars().take(200).collect::<String>())).await,
+    }
+}

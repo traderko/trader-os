@@ -374,9 +374,22 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str, alert_ok: bool) -> Option
     let text = raw.to_lowercase();
     let w = py_split(raw);
     // Python 명령 고르는 순서에서 이 셋보다 앞서 잡히는 것이 없는지: /묶기 · /batch 만 /노트 앞 (겹치지 않음)
+    if w.len() >= 2 && w[0].starts_with('/') && ["도움말", "help"].contains(&w[1].to_lowercase().as_str()) {
+        // '/증거금 도움말' - 그 기능 가이드 (telegram_help.for_command) · 못 찾으면 그 명령이 원래대로
+        let c0 = w[0].to_lowercase();
+        let c0 = c0.split('@').next().unwrap_or("").to_string();
+        if c0 != "/도움말" && c0 != "/help" {
+            if let Some(n) = crate::help::page_for_command(c0.trim_start_matches('/')) {
+                let (t, kb) = crate::help::view(&n);
+                return Some((cid, t, Some(kb)));
+            }
+        }
+    }
     if text.starts_with("/도움말") || text.starts_with("/help") {
         if w.len() != 1 {
-            return None;                               // 찾기 · 문서 보기는 Python
+            let arg = match raw.find(py_space) { Some(i) => raw[i..].trim_start_matches(py_space).to_string(), None => String::new() };
+            let (t, kb) = crate::help::cmd(&arg);
+            return Some((cid, t, Some(kb)));
         }
         let (t, kb) = help_index();
         return Some((cid, t, Some(kb)));

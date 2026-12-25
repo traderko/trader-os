@@ -426,6 +426,17 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid)
+                        && ["ua:", "la:", "nsl:", "ac:", "al:t", "fc:", "jr:", "ow:tf:", "ow:on:", "ad:"].iter().any(|x| d.starts_with(x)) {
+                        // ✅ 긴급 확인 · 손실회피 · 손절없음 · /계좌 · 예측 · 일지 · 원웨이 · 추가 리밋 취소 (src/tgmore.rs)
+                        let tc = crate::tgtag::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
+                        let msg = cb.get("message").cloned().unwrap_or(Value::Null);
+                        if let Some(ans) = crate::tgmore::button(&tc, &cid, d, &msg).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
                     if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("gd:") {
                         // 📌 /지침 ★ · 규칙 · 간격 · 개수 · 추가 · 수정 · 삭제 (src/tgguidew.rs)
                         let tc = crate::tgtag::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
@@ -468,7 +479,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     }
                 } else if let Some((cid, raw, date)) = crate::tgp::message_of(&u, &main_chat) {
                     let low = raw.to_lowercase();
-                    if low.starts_with("/unlock") {
+                    let hw: Vec<&str> = low.split_whitespace().collect();
+                    let help_page = if hw.len() >= 2 && hw[0].starts_with('/') && ["도움말", "help"].contains(&hw[1]) && !["/도움말", "/help"].contains(&hw[0].split('@').next().unwrap_or("")) {
+                        crate::help::page_for_command(hw[0].split('@').next().unwrap_or("").trim_start_matches('/'))
+                    } else { None };
+                    if let Some(n) = help_page {
+                        // '/증거금 도움말' - 그 기능 가이드 (명령마다 먼저)
+                        let (t, kb) = crate::help::view(&n);
+                        crate::tg::send(&tg, &base, &token, &cid, &t, Some(kb)).await;
+                        did = true;
+                    } else if low.starts_with("/unlock") {
                         did = crate::tgp::start_unlock(&pt, &cid, None).await;
                     } else if low.starts_with("/ktr") && {
                         let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
@@ -651,6 +671,12 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 Ok(r) => r.status().is_success(),
                 Err(_) => false,
             };
+            if !ok && self_mode && body.get("handled").is_none() && crate::nopy() && oneshot_wanted(&u, &main_chat) && !data.join("rust_oneshot.off").exists() {
+                // 🐍 Rust 가 아직 못 하는 명령 · 버튼 - Python 을 한 번만 띄워 예전 코드로 처리 (services/tg_oneshot.py) · 뒤에서
+                let (d2, u2, tg2, b2, t2) = (data.clone(), u.clone(), tg.clone(), base.clone(), token.clone());
+                tokio::spawn(async move { oneshot_run(&d2, &u2, &tg2, &b2, &t2).await });
+                ok = true;
+            }
             if !ok && self_mode {
                 // Python 이 없음 - 멈추지 않고 넘어감. Rust 가 못 한 명령이면 그렇다고 알려 줌
                 if body.get("handled").is_none() {
@@ -721,4 +747,111 @@ pub(crate) fn command_error_text(detail: &str) -> String {
     }
     let d: String = detail.chars().take(200).collect();
     format!("⚠️ 명령을 처리하지 못했어요: <i>{}</i>", h(&d))
+}
+
+
+/// Python 한 번 실행으로 넘길 것 - 아는 명령(PY_CMDS) · 버튼
+fn oneshot_wanted(u: &Value, _main_chat: &str) -> bool {
+    if u.get("callback_query").is_some() {
+        return true;
+    }
+    let t = u.get("message").and_then(|m| m.get("text")).and_then(|x| x.as_str()).unwrap_or("");
+    if py_pending(u).is_some() {
+        return true;                                  // Python 이 물어 둔 것의 답 (문구 · 숫자 입력)
+    }
+    t.starts_with('/') && PY_CMDS.iter().any(|c| t.to_lowercase().starts_with(c)) && !t.to_lowercase().starts_with("/cancel")
+}
+
+/// 이 대화에 Python 이 넣은 '입력 기다리는 중' (Rust 것이 아닌) → (방, 내용)
+fn py_pending(u: &Value) -> Option<(String, Value)> {
+    let m = u.get("message")?;
+    m.get("text")?;
+    let cid = m.get("chat").and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() })?;
+    let p = crate::tgp::get(&cid)?;
+    if crate::pyfmt::truthy(p.get("rs")) {
+        return None;
+    }
+    Some((cid, p))
+}
+
+fn what_of(u: &Value) -> String {
+    if let Some(d) = u.get("callback_query").and_then(|c| c.get("data")).and_then(|x| x.as_str()) {
+        return format!("버튼 {d}");
+    }
+    let t = u.get("message").and_then(|m| m.get("text")).and_then(|x| x.as_str()).unwrap_or("");
+    t.split_whitespace().take(3).collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
+/// python -m services.tg_oneshot (update 를 stdin 으로) - 실패하면 '처리할 수 없어요'
+async fn oneshot_run(data: &std::path::Path, u: &Value, tg: &reqwest::Client, base: &str, token: &str) {
+    static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);   // 한꺼번에 2개까지 (나머지는 차례로)
+    let _permit = GATE.acquire().await;
+    let what = what_of(u);
+    let Some(py) = crate::acct::python() else {
+        oneshot_fail(u, tg, base, token, &what, "Python 위치를 모름").await;
+        return;
+    };
+    let mut input = json!({"update": u});
+    if let Some((cid, p)) = py_pending(u) {
+        input["pending"] = json!({cid: p});
+    }
+    let body = serde_json::to_vec(&input).unwrap_or_default();
+    let t0 = std::time::Instant::now();
+    let _ = data;
+    let r = tokio::task::spawn_blocking(move || -> Result<(bool, String), String> {
+        use std::io::Write;
+        let mut cmd = std::process::Command::new(&py);
+        cmd.args(["-m", "services.tg_oneshot"]).env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1")
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);       // CREATE_NO_WINDOW
+        }
+        let mut ch = cmd.spawn().map_err(|e| e.to_string())?;
+        if let Some(mut si) = ch.stdin.take() {
+            let _ = si.write_all(&body);
+        }
+        let start = std::time::Instant::now();
+        loop {
+            match ch.try_wait() {
+                Ok(Some(st)) => {
+                    let mut err = String::new();
+                    if let Some(mut e) = ch.stderr.take() {
+                        use std::io::Read;
+                        let _ = e.read_to_string(&mut err);
+                    }
+                    return Ok((st.success(), err));
+                }
+                Ok(None) if start.elapsed().as_secs() > 150 => {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                    return Err("150초 안에 끝나지 않음".into());
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    }).await;
+    let secs = t0.elapsed().as_secs_f64();
+    match r {
+        Ok(Ok((true, _))) => println!("[rs tg] 🐍 Python 한 번 실행으로 처리: {what} ({secs:.1}초)"),
+        Ok(Ok((false, err))) => {
+            let last: String = err.lines().filter(|l| !l.trim().is_empty() && !l.to_lowercase().contains("token")).last().unwrap_or("").chars().take(200).collect();
+            oneshot_fail(u, tg, base, token, &what, &format!("오류로 끝남 {last}")).await;
+        }
+        Ok(Err(e)) => oneshot_fail(u, tg, base, token, &what, &e).await,
+        Err(_) => oneshot_fail(u, tg, base, token, &what, "실행 실패").await,
+    }
+}
+
+async fn oneshot_fail(u: &Value, tg: &reqwest::Client, base: &str, token: &str, what: &str, why: &str) {
+    println!("[rs tg] 🐍 Python 한 번 실행 실패: {what} - {why}");
+    if let Some(cb) = u.get("callback_query") {
+        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": "⚠️ 이 버튼은 지금 처리할 수 없어요. 잠시 뒤 다시 눌러 주세요"})).send().await;
+    } else if let Some(msg) = u.get("message") {
+        let cid = msg.get("chat").and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
+        let _ = send(tg, base, token, &cid, "⚠️ 지금은 이 명령을 처리할 수 없어요. 잠시 뒤 다시 해 주세요.", None).await;
+    }
 }

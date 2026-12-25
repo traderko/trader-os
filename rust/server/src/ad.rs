@@ -81,7 +81,7 @@ fn common_sl(ps: &[&Value]) -> f64 {
     best.map(|i| order[i]).unwrap_or(0.0)
 }
 
-async fn wpost(http: &reqwest::Client, aid: i64, path: &str, body: &Value) -> Result<Value, String> {
+pub(crate) async fn wpost(http: &reqwest::Client, aid: i64, path: &str, body: &Value) -> Result<Value, String> {
     let url = format!("http://127.0.0.1:{}{path}", crate::WORKER_PORT_BASE + aid);
     let r = http.post(&url).json(body).timeout(std::time::Duration::from_secs(30)).send().await.map_err(|e| e.to_string())?;
     let ok = r.status().is_success();

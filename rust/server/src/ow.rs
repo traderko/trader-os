@@ -1103,6 +1103,23 @@ pub async fn cmd_view(data: &Path, http: &reqwest::Client, arg: &str, now: f64) 
     Some(vec![(t, Some(kb))])
 }
 
+/// ow:tf:<시간봉> · ow:on:<0|1> 버튼 (oneway.button 의 바꾸는 쪽) → 답 · 그다음 화면은 button(.., "ow:r")
+pub fn toggle(data: &Path, d: &str) -> Option<String> {
+    let parts: Vec<&str> = d.split(':').collect();
+    if parts.len() >= 3 && parts[1] == "tf" && TFS.contains(&parts[2]) {
+        let c = cfg(&settings(data));
+        let on = !tcfg(&c, parts[2]).on;
+        crate::settings::update(data, &json!({"oneway": {"tfs": {parts[2]: {"on": on}}}}), false, None).ok()?;
+        return Some(format!("{} {}", tf_kr(parts[2]), if on { "켬" } else { "끔" }));
+    }
+    if parts.len() >= 3 && parts[1] == "on" {
+        let on = parts[2] == "1";
+        crate::settings::update(data, &json!({"oneway": {"enabled": on}}), false, None).ok()?;
+        return Some(if on { "알림 켬" } else { "알림 끔" }.into());
+    }
+    None
+}
+
 /// ow:d:날짜:종목 · ow:r 버튼 (바꾸는 ow:tf · ow:on 은 None → Python)
 pub async fn button(data: &Path, http: &reqwest::Client, d: &str, now: f64) -> Option<(String, Value)> {
     let parts: Vec<&str> = d.split(':').collect();
