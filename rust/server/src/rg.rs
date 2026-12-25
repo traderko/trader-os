@@ -155,11 +155,16 @@ fn median(v: &[f64]) -> f64 {
 }
 
 fn metrics(cs: &[C], i: usize, tf: &str, k: f64, bx: Option<(f64, f64)>, s_open: Option<f64>) -> Option<M> {
+    let cl: Vec<f64> = cs.iter().map(|x| x.c).collect();
+    metrics_cl(cs, &cl, i, tf, k, bx, s_open)
+}
+
+/// metrics - 종가 목록을 미리 만들어 둔 것 (과거 통계에서 봉마다 다시 만들지 않게)
+fn metrics_cl(cs: &[C], cl: &[f64], i: usize, tf: &str, k: f64, bx: Option<(f64, f64)>, s_open: Option<f64>) -> Option<M> {
     let n = look(tf);
     if i < n || !(k > 0.0) {
         return None;
     }
-    let cl: Vec<f64> = cs.iter().map(|x| x.c).collect();
     let net = cl[i] - cl[i - n];
     let p0 = psum((i - n + 1..=i).map(|j| (cl[j] - cl[j - 1]).abs()));
     let path = if p0 != 0.0 { p0 } else { 1e-12 };
@@ -217,11 +222,12 @@ struct Row {
 }
 
 fn run_states(cs: &[C], tf: &str, k: f64, bx: Option<(f64, f64)>, so: Option<f64>, p: Sens, start: usize) -> Vec<Row> {
+    let cl: Vec<f64> = cs.iter().map(|x| x.c).collect();
     let mut out = vec![];
     let (mut state, mut cand, mut cnt): (&'static str, Option<&'static str>, i64) = ("mixed", None, 0);
     let mut since: Option<i64> = None;
     for i in start..cs.len() {
-        let m = metrics(cs, i, tf, k, bx, so);
+        let m = metrics_cl(cs, &cl, i, tf, k, bx, so);
         let raw = classify(m.as_ref(), p);
         if raw == state {
             cand = None;
@@ -751,6 +757,15 @@ pub async fn stats_loop(data: PathBuf) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         if dirty || now - at > 24.0 * 3600.0 {
             dirty = false;
+            if !data.join("rust_regime_stats.off").exists() {
+                // 🦀 Rust 가 직접 (stats_compute) - 끄면 예전처럼 python -m services.regime
+                let t0 = std::time::Instant::now();
+                let d = data.clone();
+                let ok = tokio::task::spawn_blocking(move || stats_write(&d)).await.unwrap_or(false);
+                println!("[regime] 과거 통계 다시 구함 (Rust · {} · {}초)", if ok { "끝" } else { "실패" }, t0.elapsed().as_secs());
+                tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                continue;
+            }
             match crate::acct::python() {
                 Some(py) => {
                     let t0 = std::time::Instant::now();
@@ -775,4 +790,197 @@ pub async fn stats_loop(data: PathBuf) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(600)).await;
     }
+}
+
+// ══ 과거 통계 (services/regime.py stats_compute · stats_write) - data/analysis.db 1분봉으로 ══════════════════
+
+fn r1(x: f64) -> f64 {
+    format!("{x:.1}").parse().unwrap_or(x)
+}
+
+fn r2(x: f64) -> f64 {
+    format!("{x:.2}").parse().unwrap_or(x)
+}
+
+fn agg(raw: &[(i64, f64, f64, f64)], mins: i64) -> Vec<C> {
+    let sec = mins * 60;
+    let mut out: std::collections::BTreeMap<i64, C> = std::collections::BTreeMap::new();
+    for &(t, h, l, c) in raw {
+        let k = t.div_euclid(sec) * sec;
+        match out.get_mut(&k) {
+            None => { out.insert(k, C { t: k, h, l, c, o: None }); }
+            Some(b) => {
+                if h > b.h { b.h = h; }
+                if l < b.l { b.l = l; }
+                b.c = c;
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// stats_compute - 성격이 바뀐 순간마다 그 뒤 어떻게 됐는지 · 장 시작 1시간 뒤 모습별
+pub fn stats_compute(data: &Path) -> Option<Value> {
+    let st = crate::settings::get(data).ok()?;
+    let con = rusqlite::Connection::open(data.join("analysis.db")).ok()?;
+    con.busy_timeout(std::time::Duration::from_secs(30)).ok()?;
+    let syms: Vec<String> = {
+        let mut q = con.prepare("SELECT symbol, COUNT(*) n FROM bars GROUP BY symbol HAVING n > 20000").ok()?;
+        let v = q.query_map([], |r| r.get::<_, String>(0)).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
+        v
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let (mut sig, mut brief) = (Map::new(), Map::new());
+    let default_custom = sens_of("bal", Sens { er: 0.5, net: 1.8, pb: 0.8, hold: 2, confirm: 2 });
+    for sym in syms {
+        let Some(g) = crate::syms::group_of(&st, &sym) else { continue };
+        let raw: Vec<(i64, f64, f64, f64)> = {
+            let mut q = con.prepare("SELECT t, h, l, c FROM bars WHERE symbol=? ORDER BY t").ok()?;
+            let v = q.query_map([&sym], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?, r.get::<_, f64>(3)?))).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
+            v
+        };
+        for (tf, mins) in [("5m", 5i64), ("10m", 10), ("1h", 60)] {
+            let cs = agg(&raw, mins);
+            let cl: Vec<f64> = cs.iter().map(|x| x.c).collect();
+            let idx: HashMap<i64, usize> = cs.iter().enumerate().map(|(i, c)| (c.t, i)).collect();
+            let sec = mins * 60;
+            let mut ks: Vec<(i64, f64)> = {
+                let mut q = con.prepare("SELECT open_ts, ktr FROM ktr WHERE symbol=? AND tf=? AND ktr>0").ok()?;
+                let v = q.query_map(rusqlite::params![format!("group:{g}"), tf], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?))).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
+                v
+            };
+            ks.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
+            let lk = look(tf);
+            // 장마다 (i0, i1, K) - 맞는 장만
+            let mut sess: Vec<(usize, usize, f64)> = vec![];
+            for (j, &(ot, k)) in ks.iter().enumerate() {
+                let end = (if j + 1 < ks.len() { ks[j + 1].0 } else { ot + 8 * 3600 }).min(ot + 12 * 3600);
+                let ob = ot.div_euclid(sec) * sec;
+                let Some(&i0) = idx.get(&ob) else { continue };
+                if i0 < 120 {
+                    continue;
+                }
+                let mut i1 = i0;
+                while i1 + 1 < cs.len() && cs[i1 + 1].t < end {
+                    i1 += 1;
+                }
+                sess.push((i0, i1, k));
+            }
+            for sens in ["fast", "bal", "acc", "custom"] {
+                let p = sens_of(sens, default_custom);
+                let mut acc: Vec<(&'static str, i64, i64, i64, Vec<f64>)> = vec![];
+                for &(i0, i1, k) in &sess {
+                    let bx = Some((cs[i0].l, cs[i0].h));
+                    let so = Some(cs[i0 - 1].c);
+                    let sub = &cs[..=i1];
+                    // run(cs[:i1+1], …, start=i0)
+                    let (mut state, mut cand, mut cnt): (&'static str, Option<&'static str>, i64) = ("mixed", None, 0);
+                    let mut prev = "mixed";
+                    for i in i0..sub.len() {
+                        let m = metrics_cl(sub, &cl[..=i1], i, tf, k, bx, so);
+                        let rawst = classify(m.as_ref(), p);
+                        if rawst == state {
+                            cand = None;
+                            cnt = 0;
+                        } else if Some(rawst) == cand {
+                            cnt += 1;
+                        } else {
+                            cand = Some(rawst);
+                            cnt = 1;
+                        }
+                        if let Some(cd) = cand {
+                            if cnt >= p.confirm {
+                                state = cd;
+                                cand = None;
+                                cnt = 0;
+                            }
+                        }
+                        let stt = state;
+                        if stt != prev && m.is_some() {
+                            let e = cs[i].c;
+                            let pos = match acc.iter().position(|a| a.0 == stt) { Some(x) => x, None => { acc.push((stt, 0, 0, 0, vec![])); acc.len() - 1 } };
+                            let a = &mut acc[pos];
+                            a.1 += 1;
+                            let fut = &cs[(i + 1).min(i1 + 1)..i1 + 1];
+                            if !fut.is_empty() {
+                                let hi = fut.iter().map(|b| b.h).fold(f64::NEG_INFINITY, f64::max);
+                                let lo = fut.iter().map(|b| b.l).fold(f64::INFINITY, f64::min);
+                                a.4.push((hi - lo) / k);
+                            }
+                            if stt == "up" || stt == "down" {
+                                let sg = if stt == "up" { 1.0 } else { -1.0 };
+                                let w = &cs[(i + 1).min(cs.len())..(i + 1 + 3 * lk).min(cs.len())];
+                                for b in w {
+                                    let fav = if sg > 0.0 { b.h - e } else { e - b.l };
+                                    let adv = if sg > 0.0 { e - b.l } else { b.h - e };
+                                    if adv >= k {
+                                        a.3 += 1;
+                                        break;
+                                    }
+                                    if fav >= k {
+                                        a.2 += 1;
+                                        break;
+                                    }
+                                }
+                            } else if stt == "range" {
+                                let fw = &cs[(i + 1).min(cs.len())..(i + 1 + lk).min(cs.len())];
+                                if !fw.is_empty() {
+                                    if fw.iter().all(|b| (b.h - e).abs() < 1.5 * k && (e - b.l).abs() < 1.5 * k) {
+                                        a.2 += 1;
+                                    } else {
+                                        a.3 += 1;
+                                    }
+                                }
+                            }
+                        }
+                        prev = stt;
+                    }
+                }
+                for (stt, n, ok, bad, mut rg) in acc {
+                    rg.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let med = if rg.is_empty() { Value::Null } else { json!(r1(rg[rg.len() / 2])) };
+                    sig.insert(format!("{g}|{tf}|{sens}|{stt}"), json!({"n": n, "ok": ok, "bad": bad, "rng_med": med}));
+                }
+            }
+            if tf != "5m" {
+                continue;
+            }
+            // 장 시작 1시간 뒤 모습별
+            let mut buckets: Vec<(&'static str, i64, Vec<f64>, f64, i64)> = vec![];
+            for &(i0, i1, k) in &sess {
+                let i = i0 + 12;
+                if (i1 as i64) - (i as i64) < 6 {
+                    continue;
+                }
+                let Some(m) = metrics_cl(&cs, &cl, i, "5m", k, Some((cs[i0].l, cs[i0].h)), Some(cs[i0 - 1].c)) else { continue };
+                let fut = &cs[i + 1..i1 + 1];
+                let hi = fut.iter().map(|b| b.h).fold(f64::NEG_INFINITY, f64::max);
+                let lo = fut.iter().map(|b| b.l).fold(f64::INFINITY, f64::min);
+                let rng = (hi - lo) / k;
+                let sg = if m.from_open >= 0.0 { 1.0 } else { -1.0 };
+                let cont = (cs[i1].c - cs[i].c) * sg / k;
+                for key in brief_keys(&m) {
+                    let pos = match buckets.iter().position(|b| b.0 == key) { Some(x) => x, None => { buckets.push((key, 0, vec![], 0.0, 0)); buckets.len() - 1 } };
+                    let b = &mut buckets[pos];
+                    b.1 += 1;
+                    b.2.push(rng);
+                    b.3 += cont;
+                    b.4 += (rng >= 4.0) as i64;
+                }
+            }
+            for (key, n, mut rg, cont, big) in buckets {
+                rg.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                brief.insert(format!("{g}|{key}"), json!({"n": n, "rng_med": r1(rg[rg.len() / 2]), "cont": r2(cont / n as f64),
+                                                          "big": crate::fx::py_round(big as f64 / n as f64 * 100.0)}));
+            }
+        }
+    }
+    Some(json!({"at": now, "sig": sig, "brief": brief}))
+}
+
+/// stats_write - data/regime_stats.json
+pub fn stats_write(data: &Path) -> bool {
+    let Some(v) = stats_compute(data) else { return false };
+    let tmp = data.join("regime_stats.json.tmp");
+    std::fs::write(&tmp, crate::py_dumps(&v)).is_ok() && std::fs::rename(&tmp, data.join("regime_stats.json")).is_ok()
 }

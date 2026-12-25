@@ -3428,6 +3428,12 @@ fn app(state: Shared) -> Router {
             equity::flows_local(&s.data, &s.http, &py, v["d"].as_array().cloned().unwrap_or_default().as_slice(), v["w"].as_array().cloned().unwrap_or_default().as_slice()).await;
             Json(json!({"ok": true})).into_response()
         }))
+        .route("/rs/debug/rgstats", axum::routing::post(|State(s): State<Shared>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let d = s.data.clone();
+            let v = tokio::task::spawn_blocking(move || rg::stats_compute(&d)).await.ok().flatten();
+            Json(json!({"out": v})).into_response()
+        }))
         .route("/rs/debug/size", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
             Json(json!({"text": en::cmd_size(&s.data, v["arg"].as_str().unwrap_or(""))})).into_response()

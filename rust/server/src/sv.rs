@@ -407,8 +407,60 @@ fn want_nopy(sv: &Sv, data: &Path) -> bool {
     true
 }
 
+/// DB 준비에 쓰는 코드 (db/ · alembic/ · 기본 문구) 의 지문 - 지난번 성공 때와 같으면 다시 돌릴 필요 없음
+fn boot_hash(root: &Path) -> Option<String> {
+    use sha2::Digest;
+    fn walk(p: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(p) else { return };
+        for e in rd.flatten() {
+            let q = e.path();
+            if q.is_dir() {
+                if e.file_name() != "__pycache__" {
+                    walk(&q, out);
+                }
+            } else if q.extension().map(|x| x == "py" || x == "ini" || x == "mako").unwrap_or(false) {
+                out.push(q);
+            }
+        }
+    }
+    let mut files = vec![];
+    walk(&root.join("db"), &mut files);
+    walk(&root.join("alembic"), &mut files);
+    files.push(root.join("services").join("phrase_defaults.py"));
+    files.push(root.join("alembic.ini"));
+    files.sort();
+    let mut h = sha2::Sha256::new();
+    for f in files {
+        let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+        h.update(rel.as_bytes());
+        h.update([0u8]);
+        h.update(std::fs::read(&f).unwrap_or_default());
+        h.update([0u8]);
+    }
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// main.py lifespan 앞부분 (DB 구조 · 기본 문구) 을 한 번만 돌림 - db/boot.py · 3분 넘으면 실패
-fn boot_db(sv: &Sv) -> bool {
+///   지난번 성공 뒤 DB 준비 코드가 그대로이고 DB 파일이 있으면 Python 을 띄우지 않고 건너뜀 (data/boot_db.hash)
+fn boot_db(sv: &Sv, data: &Path) -> bool {
+    let hash = boot_hash(&sv.root);
+    let hp = data.join("boot_db.hash");
+    if let Some(hs) = &hash {
+        if data.join("traderos.db").exists() && std::fs::read_to_string(&hp).map(|x| x.trim() == hs).unwrap_or(false) {
+            sv.say("DB 준비 건너뜀 (지난번과 바뀐 것 없음 - Python 안 띄움)");
+            return true;
+        }
+    }
+    let ok = boot_db_run(sv);
+    if ok {
+        if let Some(hs) = hash {
+            let _ = std::fs::write(&hp, hs);
+        }
+    }
+    ok
+}
+
+fn boot_db_run(sv: &Sv) -> bool {
     let log = match std::fs::OpenOptions::new().create(true).append(true).open(sv.logs.join("boot_db.log")) {
         Ok(f) => f,
         Err(e) => {
@@ -505,7 +557,7 @@ pub async fn main() -> i32 {
 
 fn run(sv: Arc<Sv>, data: PathBuf, python: String) -> i32 {
     let flag = data.join("update").join("apply.flag");
-    let nopy = want_nopy(&sv, &data) && boot_db(&sv);
+    let nopy = want_nopy(&sv, &data) && boot_db(&sv, &data);
     if nopy {
         sv.say("🦀 Python 서버 없이 켬 (data/rust_nopy.on) - 웹 · 관리 화면 · 텔레그램 · 계좌 워커 모두 Rust");
     }

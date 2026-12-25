@@ -1114,6 +1114,7 @@ pub async fn cmd(data: &Path, http: &reqwest::Client, py: &str, tg: &reqwest::Cl
                     crate::tg::send(tg, base, token, cid, &t, None).await;
                     match view_text(data, http).await {
                         Some(v) => { crate::tg::send(tg, base, token, cid, &format!("{v}\n\n<i>/잔고 추가 네트워크 주소 이름 · /잔고 삭제 번호 · /잔고 목록 · /잔고 은행 토스 1234000 · /잔고 알림 끄기</i>"), None).await; }
+                        None if crate::nopy() => { crate::tg::send(tg, base, token, cid, "잔고 조회 실패: 지금은 잔고 화면을 만들지 못했어요. 잠시 뒤 /잔고 로 다시 봐 주세요.", None).await; }
                         None => { let _ = http.post(format!("{py}/internal/wallet-view")).json(&json!({"cid": cid})).timeout(Duration::from_secs(120)).send().await; }
                     }
                     true
@@ -1121,7 +1122,13 @@ pub async fn cmd(data: &Path, http: &reqwest::Client, py: &str, tg: &reqwest::Cl
             };
         }
     }
-    let Some(t) = view_text(data, http).await else { return false };
+    let Some(t) = view_text(data, http).await else {
+        if crate::nopy() {
+            crate::tg::send(tg, base, token, cid, "잔고 조회 실패: 지금은 잔고 화면을 만들지 못했어요. 잠시 뒤 /잔고 로 다시 봐 주세요.", None).await;
+            return true;
+        }
+        return false;
+    };
     crate::tg::send(tg, base, token, cid, &format!("{t}\n\n<i>/잔고 추가 네트워크 주소 이름 · /잔고 삭제 번호 · /잔고 목록 · /잔고 은행 토스 1234000 · /잔고 알림 끄기</i>"), None).await;
     true
 }
