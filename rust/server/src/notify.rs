@@ -317,6 +317,11 @@ pub async fn tg_plain(c: &Ctx<'_>, title: &str, body: &str) -> bool {
     push_inner(c, title, body, &json!({}), None, None, false).await
 }
 
+/// TelegramService().send(title, body, buttons) - 종류 없이 · 버튼 (업데이트 알림)
+pub async fn tg_buttons(c: &Ctx<'_>, title: &str, body: &str, buttons: &Value) -> bool {
+    push_inner(c, title, body, &json!({}), Some(buttons), None, false).await
+}
+
 pub async fn tg_send(c: &Ctx<'_>, title: &str, body: &str, kind: &str) -> bool {
     push_inner(c, title, body, &json!({"type": kind}), None, None, false).await
 }

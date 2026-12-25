@@ -376,6 +376,18 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     HANDLED.fetch_add(1, Ordering::SeqCst);
                 }
             }
+            // 🆔 /start · /id - 어느 대화방이든 chat id 알려 주기 (telegram_live 맨 끝 분기와 같게)
+            if body.get("handled").is_none() && !data.join("rust_tg_id.off").exists() {
+                if let Some((cid, t)) = start_id(&u) {
+                    let sent = send(&tg, &base, &token, &cid, &t, None).await;
+                    if sent.is_some() {
+                        println!("[telegram-live] /start 받음 - chat id {cid}");
+                    }
+                    body["handled"] = json!(true);
+                    body["sent"] = json!(sent.map(|m| vec![json!([cid, m])]).unwrap_or_default());
+                    HANDLED.fetch_add(1, Ordering::SeqCst);
+                }
+            }
             let ok = match http.post(format!("{py}/internal/tg-update")).json(&body).timeout(Duration::from_secs(180)).send().await {
                 Ok(r) => r.status().is_success(),
                 Err(_) => false,
@@ -389,4 +401,26 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
             LAST_OK.store(now(), Ordering::SeqCst);
         }
     }
+}
+
+/// /start · /id 이면 (방, 글) - '/id 도움말' 은 Python (도움말) · 고정 안내 줄 제외
+fn start_id(u: &Value) -> Option<(String, String)> {
+    let msg = u.get("message")?;
+    if msg.get("pinned_message").is_some() {
+        return None;
+    }
+    let cid = match msg.get("chat")?.get("id")? {
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let raw = crate::tgcmd::py_strip_pub(msg.get("text")?.as_str()?);
+    let low = raw.to_lowercase();
+    if !(low.starts_with("/start") || low.starts_with("/id")) {
+        return None;
+    }
+    let w: Vec<&str> = raw.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect();
+    if w.len() >= 2 {
+        return None;                                       // 도움말 등 - Python
+    }
+    Some((cid.clone(), format!("이 대화의 chat id: {cid}\n관리 화면 텔레그램 탭의 chat id 칸에 넣으세요.")))
 }

@@ -1,3 +1,4 @@
+import os
 """🔒 이 PC 안에서만 쓰는 주소 - 🦀 Rust 서버가 Python 서버에게 부탁할 때 (5단계부터)
 
   POST /internal/notify {"kind", "text"}  텔레그램 알림 보내기 - 중요도(/중요도) · 알림방(/알림방) 규칙은 Python 이 그대로
@@ -107,7 +108,7 @@ async def admin_runtime_state(request: Request):
     return {"running": running, "starting": sorted(AR.RUNTIME["starting"]), "start_errors": {str(k): v for k, v in AR.RUNTIME["start_errors"].items()},
             "started_at": AR.RUNTIME["started_at"], "ea": {i: ea_status.state(int(i), AR.RUNTIME["started_at"]) for i in ids},
             "web_app": AR.RUNTIME.get("web_app"), "telegram_enabled": TelegramService().enabled, "version": AR._version(),
-            "update_status": dict(updater.status), "recent_chats": list(reversed(recent_chats)), "tg_status": dict(tg_status),
+            "update_status": updater._status(), "recent_chats": list(reversed(recent_chats)), "tg_status": dict(tg_status),
             "listening": admin_app._current.get("host"), "admin_port": admin_app.ADMIN_PORT,
             "can_start": AR.RUNTIME.get("start_account") is not None, "can_restart": AR.RUNTIME.get("restart_terminal") is not None,
             "terminal_dir_for": AR.RUNTIME.get("terminal_dir_for") is not None}
@@ -142,6 +143,18 @@ async def admin_rebind(request: Request):
 
 
 # 💰 /잔고 화면만 (Rust 가 /잔고 추가 · 삭제 · 은행을 저장한 뒤, 화면은 Rust 가 못 만들 때 - rust/server/src/wallets.rs)
+@router.post("/internal/update-shutdown")
+async def update_shutdown(request: Request):
+    """🦀 Rust 가 새 버전을 받아 풀고 apply.flag 를 쓴 뒤 - 서버를 정상 종료 (지킴이 · start.bat 이 바꿔 끼우고 다시 켬)"""
+    _local(request)
+    from services import updater
+    if not os.path.exists(updater.FLAG_FILE):
+        raise HTTPException(409, "apply.flag 가 없습니다")
+    import threading
+    threading.Thread(target=updater._shutdown_server, daemon=True).start()
+    return {"ok": True}
+
+
 @router.post("/internal/ea-mark")
 async def ea_mark(body: dict, request: Request):
     """🦀 Rust 가 EA 잠금 확인(/lock/status)에 직접 답한 뒤 - EA 연결 표시 · 예전 EA 알림 (services/ea_status.mark 그대로)"""

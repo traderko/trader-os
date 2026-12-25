@@ -44,6 +44,24 @@ AUTO_MAX_FAIL = 2             # 같은 버전 자동 업데이트가 이만큼 �
 GITHUB_API = os.getenv("TRADEROS_UPDATE_API", "https://api.github.com")   # 시험할 때만 바꿈
 
 status: dict = {"checking": False, "downloading": False, "error": None, "progress": None}
+RUST_FLAG = os.path.join(BASE_DIR, "data", "rust_update.on")      # 🦀 있으면 확인 · 받기 · 적용은 Rust (rust/server/src/rupdate.rs)
+RUST_STATUS = os.path.join(UPDATE_DIR, "rust_status.json")
+
+
+def rust_on() -> bool:
+    return os.path.exists(RUST_FLAG)
+
+
+def _status() -> dict:
+    """지금 상태 - Rust 가 맡으면 Rust 가 쓴 data/update/rust_status.json"""
+    if rust_on():
+        try:
+            with open(RUST_STATUS, encoding="utf-8") as f:
+                rs = json.load(f)
+            return {k: rs.get(k, status[k]) for k in status}
+        except (OSError, ValueError):
+            pass
+    return dict(status)
 _lock = threading.Lock()
 
 
@@ -191,7 +209,7 @@ def summary() -> dict:
         "checked_at": st.get("checked_at"),
         "pending_restart": os.path.exists(FLAG_FILE),
         "auto": bool(st.get("auto", False)),
-        **status,
+        **_status(),
     }
 
 
@@ -429,6 +447,9 @@ async def loop() -> None:
     await asyncio.sleep(20)    # 서버가 다 켜진 뒤에
     last = now_last = 0.0
     while True:
+        if rust_on():                       # 🦀 Rust 가 확인 · update.now · 받기를 맡음
+            await asyncio.sleep(30)
+            continue
         try:
             if os.path.exists(NOW_FILE) and time.time() - now_last >= 60:
                 now_last = time.time()
@@ -541,6 +562,18 @@ def _shutdown_server() -> None:
 
 def apply_in_background(source: str = "관리 화면") -> dict:
     """[업데이트] 버튼 (관리 화면·텔레그램) - 뒤에서 받아서 풀고 서버를 끔"""
+    if rust_on():                           # 🦀 Rust 가 받고 풀고 Python 에게 꺼져 달라고 함
+        try:
+            from services import rust_server
+            r = httpx.post(rust_server.BASE + "/rs/update/apply", json={"source": source}, timeout=5)
+            if r.status_code == 200:
+                return summary()
+            if r.status_code == 400:
+                raise RuntimeError((r.json() or {}).get("detail") or "업데이트를 시작하지 못했습니다.")
+        except RuntimeError:
+            raise
+        except Exception as e:
+            print(f"[update] Rust 에게 못 맡김 - Python 이 직접: {e}")
     s = summary()
     if not s["enabled"]:
         raise RuntimeError("이 설치본은 자동 업데이트를 쓰지 않습니다 (git 으로 받은 폴더 등).")

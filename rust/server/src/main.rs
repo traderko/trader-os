@@ -99,6 +99,7 @@ mod access;
 mod srvinfo;
 mod ea;
 mod webfiles;
+mod rupdate;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -2208,6 +2209,13 @@ fn app(state: Shared) -> Router {
             let started = q.get("started").and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
             Json(json!({"on": ea::on(&s.data), "state": ea::state(&s.data, id, started), "version_info": ea::version_info(&s.data, id)}))
         }))
+        .route("/rs/update/apply", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            let src = v.get("source").and_then(|x| x.as_str()).unwrap_or("관리 화면").to_string();
+            match rupdate::start_apply(&s.data, &s.http, &py_base(), &src) {
+                Ok(()) => Json(json!({"ok": true})).into_response(),
+                Err(e) => err(StatusCode::BAD_REQUEST, &e),
+            }
+        }))
         .route("/rs/lock/off", axum::routing::post(|| async { lockx::turn_off("Python 이 Rust 판단과 다르다고 함"); "ok" }))
         .route("/rs/settings/update", axum::routing::post(settings_update))
         .route("/rs/chart/{kind}", axum::routing::post(chart_route))
@@ -2469,6 +2477,10 @@ fn app(state: Shared) -> Router {
                 _ => json!(null),
             };
             Json(json!({"r": r})).into_response()
+        }))
+        .route("/rs/debug/offer", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(rupdate::offer_debug(&s.data, v["current"].as_str().unwrap_or(""), &v["latest"])).into_response()
         }))
         .route("/rs/debug/access", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
@@ -2922,6 +2934,8 @@ async fn main() {
         tokio::spawn(fx::run(http.clone()));
         // 💾 매일 자동 백업 (src/backup.rs) - Rust 가 봇을 받고 있을 때만 맡음
         tokio::spawn(backup::run_loop(data.clone()));
+        // ⬆️ 업데이트 확인 · 받기 · 적용 (src/rupdate.rs) - data/rust_update.on 일 때만 일함
+        tokio::spawn(rupdate::run(data.clone(), http.clone(), py.clone()));
         // 📈 평가금 1분 기록 (src/equity.rs) - data/rust_equity.off 가 있으면 안 함
         tokio::spawn(equity::run(data.clone(), http.clone(), py.clone()));
         // 📈 돌파캔들(BOB) (src/bob.rs) - data/rust_bob.off 가 있으면 안 함
