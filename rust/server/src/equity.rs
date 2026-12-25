@@ -313,9 +313,74 @@ async fn check_flows(data: &Path, http: &reqwest::Client, py: &str, aid: i64) ->
         }
     }
     if !nd.is_empty() || !nw.is_empty() {
-        http.post(format!("{py}/internal/equity-events")).json(&json!({"deposits": nd, "withdrawals": nw})).send().await.ok()?;
+        let sent = !crate::nopy() && matches!(http.post(format!("{py}/internal/equity-events")).json(&json!({"deposits": nd, "withdrawals": nw})).send().await, Ok(r) if r.status().is_success());
+        if !sent {
+            flows_local(data, http, py, &nd, &nw).await;      // 🦀 Python 이 없으면 Rust 가 (withdraw_notice.deposits_once)
+        }
     }
     Some(())
+}
+
+fn kst_mdhm(ts: i64) -> String {
+    let x = ts + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(x.div_euclid(86400));
+    let r = x.rem_euclid(86400);
+    format!("{m:02}/{d:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
+}
+
+fn acc_num(data: &Path, aid: i64) -> Option<String> {
+    let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    c.query_row("SELECT account_number FROM accounts WHERE id = ?", [aid], |r| r.get::<_, String>(0)).ok()
+}
+
+/// services/withdraw_notice.py deposits_once - 새 출금 → 기부 몫 (services/donate.py add · message) · 새 입금 → 입금 확인 알림
+pub(crate) async fn flows_local(data: &Path, http: &reqwest::Client, py: &str, nd: &[Value], nw: &[Value]) {
+    let nc = crate::notify::Ctx { data, http, py };
+    let st = crate::settings::get(data).unwrap_or(Value::Null);
+    let rate = crate::fx::rate().map(|x| x.0);
+    let won = |v: f64| match rate { Some(r) if r != 0.0 => format!(" (≈₩{})", crate::live::fc(crate::fx::py_round(v * r) as f64, 0, false)), _ => String::new() };
+    let r2 = |x: f64| (x * 100.0).round() / 100.0;
+    for w in nw {
+        let (aid, amount, ts) = (w[0].as_i64().unwrap_or(0), w[1].as_f64().unwrap_or(0.0), w[2].as_i64().unwrap_or(0));
+        let pn = st.get("pnl").cloned().unwrap_or(Value::Null);
+        let enabled = crate::pyfmt::truthy(pn.get("donate_enabled"));
+        let pct = match pn.get("donate_pct").filter(|v| crate::pyfmt::truthy(Some(v))).and_then(|v| crate::pyfmt::float(v)) { Some(Ok(x)) if x != 0.0 => x, _ => 10.0 };
+        if !enabled || amount <= 0.0 {
+            continue;
+        }
+        let account = acc_num(data, aid).unwrap_or_else(|| aid.to_string());
+        let it = json!({"ts": ts, "account": account, "wd": r2(amount), "pct": pct, "due": r2(amount * pct / 100.0), "done": false});
+        let p = data.join("donate.json");
+        let mut d: Value = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|v: &Value| v.is_object()).unwrap_or(json!({"items": []}));
+        if !d["items"].is_array() {
+            d["items"] = json!([]);
+        }
+        let mut items = d["items"].as_array().cloned().unwrap_or_default();
+        items.push(it.clone());
+        let n = items.len();
+        d["items"] = Value::Array(items.into_iter().skip(n.saturating_sub(2000)).collect());
+        let tmp = data.join("donate.json.tmp");
+        if std::fs::write(&tmp, serde_json::to_string_pretty(&d).unwrap_or_default()).is_err() || std::fs::rename(&tmp, &p).is_err() {
+            continue;
+        }
+        let pend: f64 = d["items"].as_array().map(|a| a.iter().filter(|x| !crate::pyfmt::truthy(x.get("done"))).filter_map(|x| x["due"].as_f64()).sum()).unwrap_or(0.0);
+        let due = it["due"].as_f64().unwrap_or(0.0);
+        let mut t = format!("🤲 오늘 기부 몫 · 출금 ${} ({} · {})의 {}%\n<b>${}</b>{}", crate::live::fc(it["wd"].as_f64().unwrap_or(0.0), 2, false),
+                            it["account"].as_str().unwrap_or(""), kst_mdhm(ts), crate::pyfmt::g(pct), crate::live::fc(due, 2, false), won(due));
+        if pend > due + 0.005 {
+            t += &format!("\n아직 안 한 기부 몫 합계 ${}{}", crate::live::fc(pend, 2, false), won(pend));
+        }
+        t += "\n<i>기부했으면 /기부 했음</i>";
+        crate::notify::html(&nc, Some("donate"), &t, &json!({})).await;
+    }
+    let fx = crate::live::Fx { rate, krw: crate::pyfmt::truthy(st["display"].get("krw")), bal: false, sltp_raw: false };
+    for w in nd {
+        let (aid, amount, ts) = (w[0].as_i64().unwrap_or(0), w[1].as_f64().unwrap_or(0.0), w[2].as_i64().unwrap_or(0));
+        let name = acc_num(data, aid).map(|s| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")).unwrap_or_else(|| aid.to_string());
+        let t = format!("📥 입금 확인 · <b>{name}</b>\n<b>+{}</b>{}  ({})\n🧾 <i>입금한 돈은 이제 내 돈이 아닙니다. 계좌의 증거금은 내 돈이 아니에요.\n내 돈은 출금해서 통장에 들어온 돈뿐입니다.</i>",
+                        crate::live::fc(amount, 2, false), fx.suffix(amount, true), kst_mdhm(ts));
+        crate::notify::html(&nc, Some("deposit"), &t, &json!({})).await;
+    }
 }
 
 fn account_ids(data: &Path) -> Vec<i64> {

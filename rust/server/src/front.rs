@@ -55,14 +55,8 @@ fn now_us() -> i64 {
 
 /// Python 이 없을 때 EA 잠금 확인에 Rust 가 대신 답함 - 못 하면 None (그럼 예전처럼 502)
 async fn lock_fallback(f: &Front, num: &str) -> Option<Value> {
-    let (cfg, hl) = {
-        let g = LOCK_CFG.lock().ok()?;
-        let (c, h, at) = g.as_ref()?;
-        if at.elapsed().as_secs() > CFG_FRESH_SEC {
-            return None;
-        }
-        (c.clone(), h.clone())
-    };
+    // Python 이 보낸 설정 (10분 안) · 없으면 data/rust_lockcfg.on 일 때 settings.json 에서 (src/lockx.rs fresh_cfg)
+    let (cfg, hl) = crate::lockx::fresh_cfg()?;
     let last = LAST.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(num).cloned()));
     let path = f.data.join("traderos.db");
     let n = num.to_string();

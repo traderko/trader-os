@@ -3415,6 +3415,13 @@ fn app(state: Shared) -> Router {
             let mid = v.get("mid").cloned().filter(|x| !x.is_null());
             Json(json!({"ok": ktrbrief::cmd(&s.data, &s.http, &s.http, &base, "T", "777", v["arg"].as_str().unwrap_or(""), mid).await})).into_response()
         }))
+        .route("/rs/debug/flows", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);
+            let py = py_base();
+            equity::flows_local(&s.data, &s.http, &py, v["d"].as_array().cloned().unwrap_or_default().as_slice(), v["w"].as_array().cloned().unwrap_or_default().as_slice()).await;
+            Json(json!({"ok": true})).into_response()
+        }))
         .route("/rs/debug/size", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
             Json(json!({"text": en::cmd_size(&s.data, v["arg"].as_str().unwrap_or(""))})).into_response()

@@ -262,7 +262,7 @@ pub async fn lock_status(data: &Path, http: &reqwest::Client, py: &str, num: &st
         let mut g = LAST_PY.lock().ok()?;
         let m = g.get_or_insert_with(HashMap::new);
         let due = m.get(num).map(|t| t.elapsed().as_secs() >= 30).unwrap_or(true);
-        if due {
+        if due && !crate::nopy() {                         // 🦀 Python 없이 켰으면 맞춰 볼 Python 이 없음 - 늘 Rust
             m.insert(num.to_string(), std::time::Instant::now());
             return None;                                   // 30초에 한 번은 Python (맞춰 보기 · 설정 받기)
         }
