@@ -51,7 +51,7 @@ fn py_round0(x: f64) -> i64 {
     if (x - x.trunc()).abs() == 0.5 { (2.0 * (x / 2.0).round()) as i64 } else { r as i64 }
 }
 
-fn fresh_cfg() -> Option<(Value, Vec<String>)> {
+pub(crate) fn fresh_cfg() -> Option<(Value, Vec<String>)> {
     let g = crate::front::LOCK_CFG.lock().ok()?;
     let (c, h, at) = g.as_ref()?;
     if at.elapsed().as_secs() > 600 {

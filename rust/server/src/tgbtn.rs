@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 pub struct Btn {
     pub answer: String,
     pub edit: Option<(String, Value)>,
-    pub send: Option<(String, Value)>,   // 새 메시지로 보낼 것 (lv:menu)
+    pub send: Option<(String, Option<Value>)>,   // 새 메시지로 보낼 것 (lv:menu)
     pub help: bool,          // 📖 도움말: 링크 미리보기 끔 · 못 고치면 새로 보냄 (telegram_help.button)
 }
 
@@ -128,10 +128,18 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
     if d.starts_with("upd:") {
         // ⬆️ 업데이트 버튼 (src/rupdate.rs) - data/rust_update.on 일 때만
         let b = crate::rupdate::tg_button(data, http, py, d)?;
-        return Some(Btn { answer: b.answer, edit: b.edit.map(|t| (h(&t), json!({"inline_keyboard": []}))), help: false, send: b.send });
+        return Some(Btn { answer: b.answer, edit: b.edit.map(|t| (h(&t), json!({"inline_keyboard": []}))), help: false, send: b.send.map(|(t, k)| (t, Some(k))) });
+    }
+    if d.starts_with("lk:") && crate::selflock::on(data) {
+        // 🔒 스스로 잠그기 버튼 (src/selflock.rs) - 꺼진 채 (data/rust_selflock.on)
+        return Some(match crate::selflock::button(data, http, py, d).await? {
+            crate::selflock::Btn::Send(t, kb) => Btn { answer: String::new(), edit: None, help: false, send: Some((t, kb)) },
+            crate::selflock::Btn::Edit(t, kb, ans) => Btn { answer: ans, edit: Some((t, kb.unwrap_or(json!({"inline_keyboard": []})))), help: true, send: None },
+            crate::selflock::Btn::Nothing => Btn { answer: String::new(), edit: None, help: false, send: None },
+        });
     }
     if d == "lv:menu" && crate::tgset::lv_rust(data) {
-        return Some(Btn { answer: String::new(), edit: None, help: false, send: Some(crate::tgset::live_menu(&settings(data)?)) });
+        return Some(Btn { answer: String::new(), edit: None, help: false, send: Some({ let (t, k) = crate::tgset::live_menu(&settings(data)?); (t, Some(k)) }) });
     }
     if d.starts_with("lv:") && d != "lv:menu" && crate::tgset::lv_rust(data) {
         // ⚙️ 실시간 현황에 보일 것 켜고 끄기 · 위치 (telegram_live.show_button) - 현황은 Rust 가 고치는 중

@@ -76,6 +76,7 @@ mod tn;
 mod simu;
 mod bars;
 mod blog;
+mod selflock;
 mod lsnap;
 mod ck;
 mod sq;
@@ -2515,6 +2516,28 @@ fn app(state: Shared) -> Router {
             let py = py_base();
             let ctx = tgset::Ctx { data: &s.data, http: &s.http, py: &py, tg: &tg, base: v["base"].as_str().unwrap_or(""), token: "T", chat: "555" };
             Json(json!(tgset::handle(&ctx, v["text"].as_str().unwrap_or(""), v["arg"].as_str().unwrap_or(""), true).await)).into_response()
+        }))
+        .route("/rs/debug/lk", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            if let Some(c) = v.get("cfg") { front::remember_cfg(c, &[]); }
+            let py = py_base();
+            if let Some(d) = v["button"].as_str() {
+                return Json(match selflock::button(&s.data, &s.http, &py, d).await {
+                    None => Value::Null,
+                    Some(selflock::Btn::Send(t, k)) => json!(["send", t, k]),
+                    Some(selflock::Btn::Edit(t, k, a)) => json!(["edit", t, k, a]),
+                    Some(selflock::Btn::Nothing) => json!(["nothing"]),
+                }).into_response();
+            }
+            Json(json!(selflock::cmd(&s.data, v["arg"].as_str().unwrap_or("")))).into_response()
+        }))
+        .route("/rs/debug/updbtn", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let py = py_base();
+            Json(match rupdate::tg_button(&s.data, &s.http, &py, v["data"].as_str().unwrap_or("")) {
+                None => Value::Null,
+                Some(b) => json!({"answer": b.answer, "send": b.send, "edit": b.edit}),
+            }).into_response()
         }))
         .route("/rs/debug/cond", get(|State(s): State<Shared>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }

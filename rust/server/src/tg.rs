@@ -177,7 +177,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             }
                         }
                         if let Some((t, kb)) = b.send {
-                            send(&tg, &base, &token, &cid, &t, Some(kb)).await;
+                            send(&tg, &base, &token, &cid, &t, kb).await;
                         }
                         if d == "simoff" {
                             // 체결 알림에서 [🙈 배수 시뮬레이션 끄기] 줄만 빼기

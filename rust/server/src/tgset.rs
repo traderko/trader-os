@@ -147,6 +147,10 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         // ⬆️ 새 버전 확인 · 상태 (src/rupdate.rs) - data/rust_update.on 일 때만
         return crate::rupdate::tg_view(c.data, c.http, c.py).await;
     }
+    if (text.starts_with("/잠금") || text.starts_with("/lock")) && crate::selflock::on(c.data) {
+        // 🔒 스스로 잠그기 (src/selflock.rs) - 꺼진 채 (data/rust_selflock.on)
+        return crate::selflock::cmd(c.data, arg);
+    }
     if (text.starts_with("/표시") || text.starts_with("/show")) && lv_rust(c.data) {
         // ⚙️ 실시간 현황에 보일 것 (telegram_live._show_menu · show_button) - 현황은 Rust 가 고치는 중 (src/lvl.rs)
         let a = arg.trim_matches(py_space);
