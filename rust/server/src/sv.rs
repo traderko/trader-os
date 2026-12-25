@@ -407,7 +407,7 @@ fn want_nopy(sv: &Sv, data: &Path) -> bool {
     true
 }
 
-/// main.py lifespan 앞부분 (DB 구조 · 기본 문구) 을 한 번만 돌림 - tools/boot_db.py · 3분 넘으면 실패
+/// main.py lifespan 앞부분 (DB 구조 · 기본 문구) 을 한 번만 돌림 - db/boot.py · 3분 넘으면 실패
 fn boot_db(sv: &Sv) -> bool {
     let log = match std::fs::OpenOptions::new().create(true).append(true).open(sv.logs.join("boot_db.log")) {
         Ok(f) => f,
@@ -417,14 +417,14 @@ fn boot_db(sv: &Sv) -> bool {
         }
     };
     let mut c = Command::new(&sv.python);
-    c.args(["-m", "tools.boot_db"]).current_dir(&sv.root).stdin(Stdio::null());
+    c.args(["-m", "db.boot"]).current_dir(&sv.root).stdin(Stdio::null());
     if let (Ok(a), Ok(b)) = (log.try_clone(), log.try_clone()) {
         c.stdout(Stdio::from(a)).stderr(Stdio::from(b));
     }
     let mut ch = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => {
-            sv.say(&format!("DB 준비(tools/boot_db.py)를 못 켬: {e}"));
+            sv.say(&format!("DB 준비(db/boot.py)를 못 켬: {e}"));
             return false;
         }
     };
@@ -433,7 +433,7 @@ fn boot_db(sv: &Sv) -> bool {
         match ch.try_wait() {
             Ok(Some(st)) => {
                 if st.success() {
-                    sv.say("DB 준비 끝 (tools/boot_db.py)");
+                    sv.say("DB 준비 끝 (db/boot.py)");
                     return true;
                 }
                 sv.say(&format!("DB 준비 실패 (끝 코드 {:?}) - logs/boot_db.log", st.code()));
