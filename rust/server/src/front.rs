@@ -27,9 +27,13 @@ pub struct Front {
 }
 
 /// Python 이 /rs/lock/state 로 마지막에 보낸 잠금 설정 · 강조 단어 (main.rs lock_state 가 넣음)
+/// Rust 서버 포트 (main 이 넣음) · 정문에서 Rust 가 바로 답한 수
+pub static RS_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(8200);
+pub static FIRST_RUST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static LOCK_CFG: Mutex<Option<(Value, Vec<String>, Instant)>> = Mutex::new(None);
 /// 계좌 번호 → Python 이 마지막으로 답한 잠금 상태 (일일 손실 · 수동 잠금 종류를 빌려 씀)
 static LAST: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
+pub static MISSING: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeSet<String>>> = std::sync::LazyLock::new(Default::default);
 static FAILS: AtomicU64 = AtomicU64::new(0);
 pub static FALLBACKS: AtomicU64 = AtomicU64::new(0);
 const CFG_FRESH_SEC: u64 = 600;
@@ -89,7 +93,7 @@ async fn lock_fallback(f: &Front, num: &str) -> Option<Value> {
     Some(out)
 }
 
-const HOP: [&str; 8] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
+pub(crate) const HOP: [&str; 8] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 const MAX_BODY: usize = 25 * 1024 * 1024;
 
 pub fn client() -> reqwest::Client {
@@ -192,6 +196,51 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
             }
         }
     }
+    // 🛠 :8000/admin/api/… 도 관리 화면 규칙으로 판정한 뒤 Rust 에게 바로 (src/adminport.rs admin_first)
+    if crate::access::on(&f.data) {
+        if let Some(r) = crate::adminport::admin_first(&f.data, &f.http, &parts, &headers, &bytes, true, "127.0.0.1").await {
+            return r;
+        }
+    }
+    // 🦀 Rust 먼저 (main.py _RustFirst 를 정문에서) - Rust 가 받는 주소면 Rust 에게 바로 · 실패면 Python 에게 (주문 주소는 409 · 연결 안 됨일 때만)
+    //   관리 화면(/admin/…)은 관리 화면 규칙이 따로라 빼고 · 접속 검사를 통과한 것만 · data/rust_front_first.off 면 예전처럼 Python 이
+    if matches!(&acc, Some((true, _, _))) && !f.data.join("rust_front_first.off").exists() {
+        let np = parts.uri.path();
+        let np = if np == "/trading-api" { "/" } else { np.strip_prefix("/trading-api").filter(|x| x.starts_with('/')).unwrap_or(np) };
+        let m = parts.method.as_str();
+        if ["GET", "PUT", "POST", "DELETE", "PATCH"].contains(&m) && !np.starts_with("/admin") {
+            if let Some(once) = crate::route_kind(m, np) {
+                let qs = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+                let url = format!("http://127.0.0.1:{}/rs{np}{qs}", RS_PORT.load(Ordering::SeqCst));
+                let mut rq = f.http.request(parts.method.clone(), &url).timeout(std::time::Duration::from_secs(if once { 60 } else { 8 }));
+                if ["PUT", "POST", "PATCH"].contains(&m) {
+                    let ct = parts.headers.get("content-type").and_then(|v| v.to_str().ok()).filter(|v| v.to_lowercase().starts_with("multipart/")).unwrap_or("application/json").to_string();
+                    rq = rq.header("content-type", ct).body(bytes.clone());
+                }
+                match rq.send().await {
+                    Ok(r) => {
+                        let st = r.status().as_u16();
+                        if (once && st != 409) || (200..300).contains(&st) {
+                            let ct = r.headers().get("content-type").cloned().unwrap_or_else(|| HeaderValue::from_static("application/json"));
+                            let cc = r.headers().get("cache-control").cloned();
+                            let b = r.bytes().await.unwrap_or_default();
+                            let mut out = Response::builder().status(st).header("content-type", ct).header("x-served-by", "rust");
+                            if let Some(c) = cc {
+                                out = out.header("cache-control", c);
+                            }
+                            FIRST_RUST.fetch_add(1, Ordering::SeqCst);
+                            return out.body(Body::from(b)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+                        }
+                    }
+                    Err(e) if once && !e.is_connect() => {
+                        return (StatusCode::GATEWAY_TIMEOUT, [("x-served-by", "rust")],
+                                axum::Json(serde_json::json!({"detail": "주문 서버(Rust) 답이 없어요. 주문이 들어갔는지 MT5 에서 먼저 확인하세요."}))).into_response();
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+    }
     // 🧾 체결 보고 그림자 (src/tshadow.rs) - Python 이 받기 전 DB 로 할 일을 계산해 둠 (Rust 는 안 씀)
     let shadow = if parts.method == axum::http::Method::POST && parts.uri.path() == "/trades" && !f.data.join("rust_trades_shadow.off").exists() {
         match crate::tshadow::parse(&bytes) {
@@ -224,6 +273,15 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
                     r.headers_mut().insert("x-traderos-answer", HeaderValue::from_static("rust-fallback"));
                     return r;
                 }
+            }
+            if crate::nopy() {
+                // 🦀 Python 없이 켠 상태 - 아직 Rust 로 안 옮긴 주소 (처음 한 번만 기록 → 다음에 옮길 것)
+                let key = format!("{} {}", parts.method, parts.uri.path());
+                let first = MISSING.lock().map(|mut m| m.insert(key.clone())).unwrap_or(false);
+                if first {
+                    println!("[rs front] 🐍 Python 없이는 아직 안 되는 주소: {key}");
+                }
+                return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"detail": "이 기능은 아직 Rust 로 옮기지 않았어요 (지금은 Python 없이 켠 상태예요)."}))).into_response();
             }
             let n = FAILS.fetch_add(1, Ordering::SeqCst);
             if n < 5 || n % 100 == 0 {

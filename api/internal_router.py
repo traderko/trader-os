@@ -109,7 +109,7 @@ async def admin_runtime_state(request: Request):
             "started_at": AR.RUNTIME["started_at"], "ea": {i: ea_status.state(int(i), AR.RUNTIME["started_at"]) for i in ids},
             "web_app": AR.RUNTIME.get("web_app"), "telegram_enabled": TelegramService().enabled, "version": AR._version(),
             "update_status": updater._status(), "recent_chats": list(reversed(recent_chats)), "tg_status": dict(tg_status),
-            "listening": admin_app._current.get("host"), "admin_port": admin_app.ADMIN_PORT,
+            "listening": admin_app.public_host(), "admin_port": admin_app.ADMIN_PORT,
             "can_start": AR.RUNTIME.get("start_account") is not None, "can_restart": AR.RUNTIME.get("restart_terminal") is not None,
             "terminal_dir_for": AR.RUNTIME.get("terminal_dir_for") is not None}
 

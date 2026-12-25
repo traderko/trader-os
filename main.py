@@ -273,6 +273,8 @@ async def _watchdog_loop():
             next_log_cleanup = time.time() + 86400
             if not os.getenv("TRADEROS_SUPERVISOR"):   # 🦀 지킴이가 켰으면 로그 정리는 지킴이가 (rust/server/src/sv.rs)
                 await asyncio.to_thread(log_files.cleanup, LOG_DIR)
+        if _rust_acct():
+            continue                              # 🧭 워커는 지킴이가 지켜봄 (죽으면 지킴이가 다시 켬)
         for account_id, proc in list(_worker_procs.items()):
             if proc.poll() is not None:
                 if account_id not in _account_configs:
@@ -283,12 +285,45 @@ async def _watchdog_loop():
                 _worker_procs[account_id] = _spawn_worker(account_id, _account_configs[account_id])
  
  
+# ── 🧭 Rust 가 MT5 · 워커를 켬 (rust/server/src/acct.rs) - data/rust_acct.on · 지킴이 · rust_mt5.on 일 때 ──
+def _rust_acct() -> bool:
+    from services import rust_mt5, rust_procs
+    from services.settings_service import DATA_DIR
+    return os.path.exists(os.path.join(DATA_DIR, "rust_acct.on")) and rust_procs.on() and rust_mt5.on()
+
+
+async def _rust_acct_run(account_id: int, action: str) -> None:
+    """Rust 에게 부탁하고 끝날 때까지 기다림 (MT5 설치본 복사 · 로그인 대기 포함). 실패면 RuntimeError (관리 화면에 그대로)"""
+    from services import rust_procs, rust_server
+    async with httpx.AsyncClient() as c:
+        r = await c.post(f"{rust_server.BASE}/rs/acct/run", json={"account_id": account_id, "action": action}, timeout=900)
+    if r.status_code != 200:
+        try:
+            msg = r.json().get("detail") or r.text
+        except ValueError:
+            msg = r.text
+        raise RuntimeError(msg)
+    if action == "stop":
+        _account_configs.pop(account_id, None)
+        mt5_gateway_router.WORKER_PORTS.pop(account_id, None)
+        _worker_procs.pop(account_id, None)
+    else:
+        cfg = (await _load_accounts()).get(account_id)
+        if cfg is not None:
+            _account_configs[account_id] = cfg
+            mt5_gateway_router.WORKER_PORTS[account_id] = cfg["worker_port"]
+            if account_id not in _SKIP_WORKER_IDS:
+                _worker_procs[account_id] = rust_procs.WorkerProc(account_id, ((r.json().get("r") or {}).get("pid")))
+
+
 # ── 관리 화면에서 계좌를 추가하거나 잠금을 켜고 끌 때 (서버 재시작 없이) ──
 _runtime_lock = asyncio.Lock()   # 동시에 여러 계좌를 켜고 끌 때 설정 파일 생성이 겹치지 않게
 
 
 async def start_account_runtime(account_id: int) -> None:
     """설정 파일(config.ini) 생성 → MT5 터미널 실행 → 로그인 대기 → 워커 실행."""
+    if _rust_acct():
+        return await _rust_acct_run(account_id, "start")
     async with _runtime_lock:
         proc = _worker_procs.get(account_id)
         if proc is not None and proc.poll() is None:
@@ -316,6 +351,8 @@ async def start_account_runtime(account_id: int) -> None:
 
 async def stop_account_runtime(account_id: int) -> None:
     """워커만 멈춤. MT5 터미널은 직접 거래에 쓰고 있을 수 있어서 그대로 둔다."""
+    if _rust_acct():
+        return await _rust_acct_run(account_id, "stop")
     async with _runtime_lock:
         _account_configs.pop(account_id, None)          # watchdog이 다시 띄우지 않게 먼저 제거
         mt5_gateway_router.WORKER_PORTS.pop(account_id, None)
@@ -345,6 +382,8 @@ def _restart_terminal_blocking(account_id: int, cfg: dict):
 async def restart_terminal_runtime(account_id: int) -> None:
     """관리 화면 [MT5 재시작] - 워커 멈춤 → MT5 껐다 켜기(EA 다시 설치) → 워커 다시 실행.
     MT5가 멈췄거나, 실수로 껐거나, EA가 차트에서 빠졌을 때 서버를 재시작하지 않고 복구."""
+    if _rust_acct():
+        return await _rust_acct_run(account_id, "restart_terminal")
     async with _runtime_lock:
         await _gen_configs()   # config.ini 를 최신 설정으로 (시작 차트 종목 등)
         cfg = (await _load_accounts()).get(account_id)
@@ -417,7 +456,9 @@ async def lifespan(app: FastAPI):
         next_run_time = datetime.now(Mt5Client.KOREA_TIMEZONE),
     )
 
-    await _gen_configs()
+    rust_acct = _rust_acct()
+    if not rust_acct:
+        await _gen_configs()
 
 
     # 1) DB에서 터미널 정보가 세팅된 계좌 목록 조회
@@ -428,17 +469,25 @@ async def lifespan(app: FastAPI):
         {aid: cfg["worker_port"] for aid, cfg in _account_configs.items()}
     )
  
-    # 2) 터미널 실행
-    for account_id, cfg in _account_configs.items():
-        _terminal_procs[account_id] = await asyncio.to_thread(_launch_terminal, account_id, cfg)
- 
-    # 3) 터미널 로그인 시간 대기 후 워커 스폰 (SKIP_WORKER_SPAWN 대상은 제외)
-    await asyncio.sleep(5)
-    for account_id, cfg in _account_configs.items():
-        if account_id in _SKIP_WORKER_IDS:
-            print(f"[lifespan] account={account_id} 워커 자동 스폰 스킵 (수동 실행 대상)")
-            continue
-        _worker_procs[account_id] = _spawn_worker(account_id, cfg)
+    if rust_acct:
+        # 🧭 MT5 · 워커는 Rust 서버가 켜고(rust/server/src/acct.rs boot) 지킴이가 지켜봄 - 여기서는 상태만 봄
+        from services import rust_procs
+        print("[lifespan] 🧭 MT5 · 워커는 Rust 가 켬 (data/rust_acct.on)")
+        for account_id in _account_configs:
+            if account_id not in _SKIP_WORKER_IDS:
+                _worker_procs[account_id] = rust_procs.WorkerProc(account_id, None)
+    else:
+        # 2) 터미널 실행
+        for account_id, cfg in _account_configs.items():
+            _terminal_procs[account_id] = await asyncio.to_thread(_launch_terminal, account_id, cfg)
+
+        # 3) 터미널 로그인 시간 대기 후 워커 스폰 (SKIP_WORKER_SPAWN 대상은 제외)
+        await asyncio.sleep(5)
+        for account_id, cfg in _account_configs.items():
+            if account_id in _SKIP_WORKER_IDS:
+                print(f"[lifespan] account={account_id} 워커 자동 스폰 스킵 (수동 실행 대상)")
+                continue
+            _worker_procs[account_id] = _spawn_worker(account_id, cfg)
  
     watchdog_task = asyncio.create_task(_watchdog_loop())
     lag_task = asyncio.create_task(_loop_lag_watch())     # 서버가 멈추는 순간 기록 (텔레그램 /묶기)
@@ -572,6 +621,8 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
  
+    if _rust_acct():
+        return                                    # 🧭 워커는 Rust · 지킴이 몫 - Python 이 꺼져도 그대로 (잠금이 끊기지 않게)
     for account_id, proc in _worker_procs.items():
         print(f"[lifespan] account={account_id} 워커 종료 요청 (pid={proc.pid})")
         proc.terminate()
@@ -649,7 +700,8 @@ class _RustFirst:
             qs = scope.get("query_string", b"").decode("latin-1")
             r = await shared_client().request(scope["method"], f"{rust_server.BASE}/rs{path}" + (f"?{qs}" if qs else ""),
                                               content=body if scope["method"] in ("PUT", "POST") else None,
-                                              headers={"Content-Type": "application/json"} if scope["method"] in ("PUT", "POST") else None,
+                                              headers={"Content-Type": next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == b"content-type" and v.lower().startswith(b"multipart/")), "application/json")}
+                                              if scope["method"] in ("PUT", "POST") else None,     # 사진 올리기(multipart)는 원래 모양 그대로
                                               timeout=60 if once else 8)
             if once:
                 if r.status_code == 409:

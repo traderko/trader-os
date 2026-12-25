@@ -548,3 +548,48 @@ pub fn tg_button(data: &Path, http: &reqwest::Client, py: &str, d: &str) -> Opti
     }
     Some(UBtn { answer: "업데이트를 시작합니다".into(), send: None, edit: Some(format!("⬆️ {cur} → {lv} 업데이트를 시작했습니다.")) })
 }
+
+static DL_CACHE: std::sync::Mutex<Option<(f64, Value)>> = std::sync::Mutex::new(None);
+
+/// GET /api/update/downloads (updater.downloads) - 릴리스별 다운로드 수 · 10분 기억 · Err = 502 글
+pub async fn downloads(data: &Path, http: &reqwest::Client, force: bool) -> Result<Value, String> {
+    if !force {
+        if let Some((at, v)) = DL_CACHE.lock().unwrap().clone() {
+            if now() - at < 600.0 {
+                return Ok(v);
+            }
+        }
+    }
+    let info = release_info(data);
+    let repo = info.as_ref().map(|i| i.1.clone()).unwrap_or_else(|| "traderko/trader-os".into());
+    let mut rels: Vec<Value> = vec![];
+    for page in 1..=3 {
+        let r = hdr(http.get(format!("{}/repos/{repo}/releases?per_page=100&page={page}", api())), data, "application/vnd.github+json")
+            .timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+        if !r.status().is_success() {
+            return Err(format!("Client error '{}' for url", r.status()));
+        }
+        let rows: Value = r.json().await.map_err(|e| e.to_string())?;
+        let rows = rows.as_array().cloned().ok_or("모양")?;
+        for rel in &rows {
+            if crate::pyfmt::truthy(rel.get("draft")) {
+                continue;
+            }
+            let assets: Vec<Value> = rel.get("assets").and_then(|a| a.as_array()).cloned().unwrap_or_default().iter()
+                .map(|a| json!({"name": a.get("name").cloned().unwrap_or(Value::Null), "downloads": a.get("download_count").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!(0))})).collect();
+            let dl: i64 = assets.iter().map(|a| a["downloads"].as_i64().unwrap_or(0)).sum();
+            let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+            rels.push(json!({"version": tag.trim_start_matches(['v', 'V']), "name": rel.get("name").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(rel.get("tag_name").cloned().unwrap_or(Value::Null)),
+                             "published_at": rel.get("published_at").cloned().unwrap_or(Value::Null), "url": rel.get("html_url").cloned().unwrap_or(Value::Null),
+                             "prerelease": crate::pyfmt::truthy(rel.get("prerelease")), "downloads": dl, "assets": assets}));
+        }
+        if rows.len() < 100 {
+            break;
+        }
+    }
+    rels.sort_by(|a, b| ver(b["version"].as_str().unwrap_or("")).cmp(&ver(a["version"].as_str().unwrap_or(""))));
+    let total: i64 = rels.iter().map(|r| r["downloads"].as_i64().unwrap_or(0)).sum();
+    let out = json!({"repo": repo, "releases": rels, "total": total, "current": info.map(|i| i.0), "at": now()});
+    *DL_CACHE.lock().unwrap() = Some((now(), out.clone()));
+    Ok(out)
+}

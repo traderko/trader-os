@@ -934,8 +934,7 @@ async fn ofire(nc: &crate::notify::Ctx<'_>, st: &Value, key: &str, aid: i64, det
     let body = t.trim().to_string() + &(if !context.trim().is_empty() { format!("\n\n{}", context.trim()) } else { String::new() });
     let title = title.unwrap_or("📌 트레이딩 지침");
     if !crate::notify::push(nc, title, &body, &json!({"type": "guideline", "rule": key}), buttons.as_ref()).await {
-        let _ = nc.http.post(format!("{}/internal/push", nc.py)).json(&json!({"title": title, "body": body, "type": "guideline", "rule": key, "buttons": buttons}))
-            .timeout(std::time::Duration::from_secs(30)).send().await;
+        let _ = crate::notify::push_json(&nc.http, &nc.py, &json!({"title": title, "body": body, "type": "guideline", "rule": key, "buttons": buttons}), 30).await;
     }
     println!("[guideline] {key} 계좌{aid} {detail}");
     Some(true)
@@ -1134,9 +1133,7 @@ pub(crate) fn can_open(data: &Path) -> bool {
 }
 
 fn highlight() -> Option<Vec<String>> {
-    let g = crate::front::LOCK_CFG.lock().ok()?;
-    let (_, h, at) = g.as_ref()?;
-    if at.elapsed().as_secs() > 600 { None } else { Some(h.clone()) }
+    crate::lockx::fresh_cfg().map(|x| x.1)
 }
 
 /// on_open - 실패해도 체결 기록에는 영향 없음 (kst = 체결 시각 us)

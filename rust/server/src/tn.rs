@@ -706,8 +706,7 @@ pub async fn notify_trade(data: std::path::PathBuf, http: reqwest::Client, py: S
     }
     let nc = crate::notify::Ctx { data: &data, http: &http, py: &py };
     if !crate::notify::push(&nc, &title, &body, &payload, buttons.as_ref()).await {
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": payload["type"], "buttons": buttons}))
-            .timeout(std::time::Duration::from_secs(30)).send().await;
+        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": payload["type"], "buttons": buttons}), 30).await;
     }
     // 📝 근거방 · 📈 체결 차트 (src/rc.rs · 끄면 Python - services/reason_room.py · trade_chart.py)
     if manual && crate::rc::enabled(&data) {
@@ -730,14 +729,7 @@ static FORCED: Mutex<Option<HashMap<i64, Forced>>> = Mutex::new(None);
 
 /// 잠금 사유 (get_lock_state 의 reason → 말) - 잠금 설정을 못 받았으면 None (Python 이 함)
 pub(crate) fn lock_why(data: &Path, aid: i64) -> Option<String> {
-    let (cfg, hl) = {
-        let g = crate::front::LOCK_CFG.lock().ok()?;
-        let (c, h, at) = g.as_ref()?;
-        if at.elapsed().as_secs() > 600 {
-            return None;
-        }
-        (c.clone(), h.clone())
-    };
+    let (cfg, hl) = crate::lockx::fresh_cfg()?;
     let c = rusqlite::Connection::open(data.join("traderos.db")).ok()?;
     c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
     crate::lk::ensure_row(&c, aid).ok()?;
@@ -818,7 +810,6 @@ async fn forced_flush(data: std::path::PathBuf, http: reqwest::Client, py: Strin
     let payload = json!({"type": "trade_lock_forced_close", "symbol": b.items[0].0, "count": n, "trade_id": b.trade_id});
     let nc = crate::notify::Ctx { data: &data, http: &http, py: &py };
     if !crate::notify::push(&nc, &title, &body, &payload, None).await {
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "trade_lock_forced_close"}))
-            .timeout(std::time::Duration::from_secs(30)).send().await;
+        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "trade_lock_forced_close"}), 30).await;
     }
 }

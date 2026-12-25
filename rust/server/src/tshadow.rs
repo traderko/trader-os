@@ -449,6 +449,10 @@ async fn balance_before(data_dir: PathBuf, http: reqwest::Client, aid: i64, trad
 
 /// Python 에게 '기록한 뒤 할 일' 부탁 - 못 하면 파일에 모아 뒀다가 (after_loop)
 ///   청산이면 먼저 Rust 가 청산 정보를 저장하고 done=["close_info"] 로 알림 (Python 은 그 일을 건너뜀)
+static CLOSE_GEN: Mutex<Option<HashMap<i64, u64>>> = Mutex::new(None);
+/// Python 에게 기록 뒤 할 일을 안 넘긴 수 (다 Rust 가 함)
+pub static AFTER_SKIPPED: AtomicU64 = AtomicU64::new(0);
+
 pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &Data, trade_id: i64) {
     let dj = data_json(d);
     let mut ev = serde_json::json!({"data": dj, "trade_id": trade_id});
@@ -490,7 +494,7 @@ pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &
                 let nc = crate::notify::Ctx { data: data_dir, http, py };
                 let (t, b) = ("감정매매 주의".to_string(), format!("{} 손실 직후 빠른 재진입 감지", d.symbol));
                 if !crate::notify::push(&nc, &t, &b, &serde_json::json!({"type": "loss_reentry"}), None).await {
-                    let _ = http.post(format!("{py}/internal/push")).json(&serde_json::json!({"title": t, "body": b, "type": "loss_reentry"})).send().await;
+                    let _ = crate::notify::push_json(&http, &py, &serde_json::json!({"title": t, "body": b, "type": "loss_reentry"}), 30).await;
                 }
             }
             let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
@@ -562,6 +566,53 @@ pub async fn tell_python(data_dir: &Path, http: &reqwest::Client, py: &str, d: &
             done.push(serde_json::json!("notify"));
             ev["done"] = Value::Array(done);
         }
+    }
+    // ➕ 청산 뒤 추가 리밋 정리 (services/addon.py on_close - 마지막 청산 뒤 3초 조용해지면 한 번) - Rust 가 리밋 정리를 맡고 있을 때
+    if d.entry == "CLOSE" && crate::ad::RUNNING.load(Ordering::SeqCst) && crate::notify::ALERT_FP_OK.load(Ordering::SeqCst) && !data_dir.join("rust_addon.off").exists() {
+        let dd = data_dir.to_path_buf();
+        let num = d.account_number;
+        if let Some(aid) = tokio::task::spawn_blocking(move || aid_of(&dd, num)).await.ok().flatten() {
+            let gen = {
+                let mut g = CLOSE_GEN.lock().unwrap();
+                let m = g.get_or_insert_with(HashMap::new);
+                let e = m.entry(aid).or_insert(0);
+                *e += 1;
+                *e
+            };
+            let (dd, h2, p2) = (data_dir.to_path_buf(), http.clone(), py.to_string());
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let last = CLOSE_GEN.lock().unwrap().as_ref().and_then(|m| m.get(&aid).copied());
+                if last == Some(gen) {
+                    crate::ad::sweep(&dd, &h2, &p2, aid).await;
+                }
+            });
+            let mut done: Vec<Value> = ev["done"].as_array().cloned().unwrap_or_default();
+            done.push(serde_json::json!("addon_close"));
+            ev["done"] = Value::Array(done);
+        }
+    }
+    // Python 이 할 일이 남았나 (api/trade.py _after) - 다 Rust 가 했으면 부르지 않음
+    let has = |k: &str| ev["done"].as_array().map(|a| a.iter().any(|x| x.as_str() == Some(k))).unwrap_or(false);
+    let all_done = if d.entry == "OPEN" {
+        ["reentry", "guide", "guess", "addon", "notify"].iter().all(|k| has(k))
+    } else if d.entry == "CLOSE" {
+        has("close_info") && has("addon_close") && (if d.magic == LOCK_CLOSE_MAGIC { has("forced") } else if d.magic == LOSS_LIMIT_MAGIC { true } else { has("notify") })
+    } else {
+        false
+    };
+    if all_done && !data_dir.join("rust_after_all.off").exists() {
+        AFTER_SKIPPED.fetch_add(1, Ordering::SeqCst);
+        return;
+    }
+    if crate::nopy() {
+        // 🦀 Python 없이 켬 - 남은 일을 맡을 곳이 없음 (모아 두지 않음 · 기록만)
+        let done: Vec<String> = ev["done"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let key = format!("AFTER {} (done {})", d.entry, done.join(","));
+        if crate::front::MISSING.lock().map(|mut m| m.insert(key.clone())).unwrap_or(false) {
+            println!("[rs trades] 🐍 Python 없이는 체결 뒤 일 일부를 못 함: {key}");
+        }
+        return;
     }
     let pending = std::fs::metadata(queue_path(data_dir)).map(|m| m.len() > 0).unwrap_or(false);
     if !pending && post_after(http, py, &ev).await {

@@ -122,6 +122,38 @@ fn account_ids(data: &Path) -> Vec<i64> {
     q.query_map([], |r| r.get::<_, i64>(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
 }
 
+static BUSY: std::sync::Mutex<Option<(std::collections::HashSet<i64>, std::collections::HashSet<i64>)>> = std::sync::Mutex::new(None);
+
+/// trade_balance.kick(force=True) - 뒤에서 채우기 시작 (채우는 중이면 끝난 뒤 한 번 더)
+pub fn kick(data: &Path, http: &reqwest::Client, aid: i64) {
+    {
+        let mut g = BUSY.lock().unwrap();
+        let (busy, again) = g.get_or_insert_with(Default::default);
+        if busy.contains(&aid) {
+            again.insert(aid);
+            return;
+        }
+        busy.insert(aid);
+    }
+    let (d, h) = (data.to_path_buf(), http.clone());
+    tokio::spawn(async move {
+        loop {
+            BUSY.lock().unwrap().as_mut().map(|x| x.1.remove(&aid));
+            if let Err(e) = fill(&d, &h, aid).await {
+                if !e.starts_with("503") {
+                    eprintln!("[rs balance] account={aid} 모으기 뒤 채우기 실패: {e}");
+                }
+            }
+            let mut g = BUSY.lock().unwrap();
+            let x = g.as_mut().unwrap();
+            if !x.1.contains(&aid) {
+                x.0.remove(&aid);
+                break;
+            }
+        }
+    });
+}
+
 pub async fn check_once(data: &Path, http: &reqwest::Client) {
     for aid in account_ids(data) {
         if let Err(e) = fill(data, http, aid).await {

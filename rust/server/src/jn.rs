@@ -74,7 +74,7 @@ fn step_of(g: &str) -> Option<f64> {
     match g { "gold" => Some(10.0), "nasdaq" => Some(100.0), "oil" => Some(1.0), _ => None }
 }
 
-fn label_of(g: &str) -> String {
+pub(crate) fn label_of(g: &str) -> String {
     match g { "gold" => "골드", "nasdaq" => "나스닥", "oil" => "오일", "btc" => "비트", o => o }.to_string()
 }
 
@@ -1631,7 +1631,7 @@ fn trading_day(now: f64) -> i64 {
     ((now.floor() as i64) + 9 * 3600 - 7 * 3600).div_euclid(86400)
 }
 
-fn day_range(d: i64) -> (f64, f64) {
+pub(crate) fn day_range(d: i64) -> (f64, f64) {
     let a = (d * 86400 - 2 * 3600) as f64;
     (a, a + 86400.0)
 }
@@ -1641,7 +1641,7 @@ fn iso_day(d: i64) -> String {
     format!("{y:04}-{m:02}-{dd:02}")
 }
 
-fn sess_key(d: i64, aid: i64, g: &str, sess: &[Tr]) -> String {
+pub(crate) fn sess_key(d: i64, aid: i64, g: &str, sess: &[Tr]) -> String {
     let mut tk: Vec<i64> = sess.iter().map(|t| t.ticket).collect();
     tk.sort();
     format!("{}_{aid}_{g}_{}_{}_{}", iso_day(d).replace('-', ""), tk[0], tk[tk.len() - 1], tk.len())

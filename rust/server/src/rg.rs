@@ -626,3 +626,153 @@ pub async fn board(data: &Path, http: &reqwest::Client, now: f64) -> Option<Valu
     res["groups"] = Value::Object(gm);
     Some(res)
 }
+
+// ── 🧭 웹 설정 · 내 판단 (live_router regime_cfg · regime_manual) ──
+
+/// regime.cfg() 모양 그대로
+pub fn cfg_json(st: &Value) -> Option<Value> {
+    if let Some(Value::Object(r)) = st.get("regime") {
+        if ["sens", "mode"].iter().any(|k| matches!(r.get(*k), Some(Value::Array(_)) | Some(Value::Object(_)))) {
+            return None;                                   // Python 은 TypeError (unhashable)
+        }
+    }
+    let c = cfg(st)?;
+    let cu = c.custom;
+    Some(json!({"enabled": c.enabled, "mode": c.mode, "groups": c.groups, "tfs": c.tfs, "sens": c.sens,
+                "custom": {"er": cu.er, "net": cu.net, "pb": cu.pb, "hold": cu.hold, "confirm": cu.confirm}}))
+}
+
+const CFG_KEYS: [&str; 6] = ["enabled", "mode", "groups", "tfs", "sens", "custom"];
+
+/// PUT /live/regime/cfg - None = Python 에게 (아무것도 안 바꿈)
+pub fn save_cfg(data: &Path, body: &Value) -> Option<Value> {
+    let b = match body { Value::Object(m) => m.clone(), v if !crate::pyfmt::truthy(Some(v)) => Map::new(), _ => return None };
+    let st = crate::settings::get(data).ok()?;
+    let mut cur = cfg_json(&st)?;
+    let mut dirty = false;
+    for (k, v) in b.iter().filter(|(k, _)| CFG_KEYS.contains(&k.as_str())) {
+        if k == "custom" && v.is_object() {
+            let mut m = cur["custom"].as_object()?.clone();
+            for (a, x) in v.as_object()? {
+                m.insert(a.clone(), x.clone());
+            }
+            cur["custom"] = Value::Object(m);
+            dirty = true;
+        } else {
+            cur[k.as_str()] = v.clone();
+        }
+    }
+    crate::settings::update(data, &json!({"regime": cur}), false, None).ok()?;
+    if dirty {
+        let _ = std::fs::write(data.join("regime_stats.dirty"), "");   // 과거 통계 다시 (Python stats_loop 가 봄)
+    }
+    cfg_json(&crate::settings::get(data).ok()?)
+}
+
+pub enum Manual {
+    Ok(Value),
+    Bad,        // 400 "종목 · 판단을 확인하세요"
+    Py,
+}
+
+const MANUAL_STATES: [&str; 6] = ["up", "down", "range", "vol", "quiet", "none"];
+
+/// PUT /live/regime/manual {group, state, note}
+pub async fn manual_put(data: &Path, http: &reqwest::Client, body: &Value, now: f64) -> Manual {
+    let Value::Object(b) = body else { return Manual::Py };
+    let s = |k: &str| -> Option<String> { match b.get(k) { Some(v) if crate::pyfmt::truthy(Some(v)) => match v { Value::String(x) => Some(x.clone()), Value::Number(_) | Value::Bool(_) => Some(crate::settings::py_str(v)), _ => None }, _ => Some(String::new()) } };
+    let (Some(g), Some(stt), Some(note)) = (s("group"), s("state"), s("note")) else { return Manual::Py };
+    if !MANUAL_STATES.contains(&stt.as_str()) || g.is_empty() {
+        return Manual::Bad;
+    }
+    let Ok(st) = crate::settings::get(data) else { return Manual::Py };
+    let Some(c) = cfg(&st) else { return Manual::Py };
+    if cfg_json(&st).is_none() {
+        return Manual::Py;
+    }
+    // 그 순간 자동 판단 (나중에 비교)
+    let mut auto = Map::new();
+    if let Some(aid) = first_lock_account(data) {
+        let p = sens_of(&c.sens, c.custom);
+        match tokio::time::timeout(std::time::Duration::from_secs(25), measure_x(http, aid, &g, p, now, true)).await {
+            Ok(Ok(Some(r))) => for (tf, x) in &r.tfs {
+                auto.insert(tf.clone(), match x.state { Some(s) => json!(s), None => Value::Null });
+            },
+            _ => return Manual::Py,
+        }
+    }
+    let auto_s = crate::py_dumps(&Value::Object(auto));
+    let path = data.join("regime_manual.json");
+    let _g = MAN_LOCK.lock().await;
+    let mut d = match std::fs::read(&path) {
+        Err(_) => json!({"current": {}, "log": []}),
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) { Ok(v @ Value::Object(_)) => v, Ok(_) => return Manual::Py, Err(_) => json!({"current": {}, "log": []}) },
+    };
+    let dm = d.as_object_mut().unwrap();
+    dm.entry("current").or_insert(json!({}));
+    dm.entry("log").or_insert(json!([]));
+    if !dm["current"].is_object() || !dm["log"].is_array() {
+        return Manual::Py;
+    }
+    let note: String = note.chars().take(200).collect();
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    if stt == "none" {
+        dm["current"].as_object_mut().unwrap().shift_remove(&g);
+    } else {
+        dm["current"][g.as_str()] = json!({"state": stt, "note": note, "t": t, "auto": auto_s});
+    }
+    let log = dm["log"].as_array_mut().unwrap();
+    log.push(json!({"group": g, "state": stt, "note": note, "t": t, "auto": auto_s}));
+    let n = log.len();
+    if n > 500 {
+        log.drain(..n - 500);
+    }
+    let tmp = data.join("regime_manual.json.tmp");
+    if std::fs::write(&tmp, crate::py_dumps(&d)).is_err() || std::fs::rename(&tmp, &path).is_err() {
+        return Manual::Py;
+    }
+    Manual::Ok(d["current"].get(g.as_str()).cloned().unwrap_or(json!({})))
+}
+
+static MAN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 🦀 Python 서버 없이 켰을 때 (main.rs nopy) - services/regime.py stats_loop 와 같음:
+/// 켜고 2분 뒤부터 10분마다, regime_stats.dirty 가 있거나 하루가 지났으면 `python -m services.regime` 을 따로 돌림
+pub async fn stats_loop(data: PathBuf) {
+    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+    let mut dirty = false;
+    loop {
+        let flag = data.join("regime_stats.dirty");
+        if flag.exists() {
+            dirty = true;
+            let _ = std::fs::remove_file(&flag);
+        }
+        let at = load_json(&data.join("regime_stats.json")).get("at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        if dirty || now - at > 24.0 * 3600.0 {
+            dirty = false;
+            match crate::acct::python() {
+                Some(py) => {
+                    let t0 = std::time::Instant::now();
+                    let r = tokio::task::spawn_blocking(move || {
+                        let mut c = std::process::Command::new(py);
+                        c.args(["-m", "services.regime"]).stdin(std::process::Stdio::null());
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::process::CommandExt;
+                            c.creation_flags(0x0000_4000);      // 낮은 우선순위 (BELOW_NORMAL) - 서버 응답이 느려지지 않게
+                        }
+                        c.status()
+                    }).await;
+                    match r {
+                        Ok(Ok(st)) => println!("[regime] 과거 통계 다시 구함 (끝 코드 {:?} · {}초)", st.code(), t0.elapsed().as_secs()),
+                        Ok(Err(e)) => println!("[regime] 과거 통계 실패: {e}"),
+                        Err(e) => println!("[regime] 과거 통계 실패: {e}"),
+                    }
+                }
+                None => println!("[regime] 과거 통계 - Python 위치를 몰라 건너뜀"),
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    }
+}

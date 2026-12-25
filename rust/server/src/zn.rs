@@ -1025,7 +1025,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
                 let body = format!("{w} · 지금 {}\n1시간 120이평 {} · 1시간 ATR {}{}\n{hint}\n손절은 그 자리 너머, 크기는 그 거리에 맞추세요.", pz(price, g),
                                    match r.trend { Some("up") => "↗ 상승", Some("down") => "↘ 하락", _ => "-" }, crate::live::fc(atr, 1, false), ktr_val(data, g, wall));
                 if !crate::notify::push_photo(&nc, &title, &body, &json!({"type": "zone"}), None, png.as_deref()).await {
-                    let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "zone"})).send().await;
+                    let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "zone"}), 30).await;
                 }
             }
             if tp {
@@ -1036,7 +1036,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
                     let body = format!("{w} · 지금 {}\n{}\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {} 근처)으로 옮겨 이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
                                        pz(price, g), pos.join("\n"), if side == "저항" { "아래" } else { "위" });
                     if !crate::notify::push(&nc, &title, &body, &json!({"type": "zone_tp"}), None).await {
-                        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "zone_tp"})).send().await;
+                        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "zone_tp"}), 30).await;
                     }
                 }
             }
@@ -1196,4 +1196,121 @@ pub(crate) async fn entry_note(data: &Path, http: &reqwest::Client, aid: i64, sy
         Some(match raw.get("atr_k") { None => 1.5, Some(v) => match crate::pyfmt::float(v) { Some(Ok(x)) => x.clamp(0.3, 10.0), _ => 1.5 } })
     } else { None };
     entry_note_text(side.to_uppercase() == "BUY", price, &r, &g, mpu, bal, auto_k, crate::dbl::ktr_now(data, &g, "1h", now))
+}
+
+// ── 📍 트레이딩뷰 웹훅 POST /hook/tv (api/hook_router.py tv_webhook · services/zones.py tv_hook · _tv_chart) ──
+static TV_RECENT: std::sync::Mutex<Vec<(String, f64)>> = std::sync::Mutex::new(Vec::new());
+const TV_DUP_SEC: f64 = 90.0;
+
+/// token 확인 - None = 맞음 (그 뒤는 뒤에서)
+pub fn tv_secret(data: &Path) -> String {
+    load(data).get("tv_secret").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default()
+}
+
+fn pf(v: Option<&Value>) -> Option<f64> {
+    match v { Some(x) if crate::pyfmt::truthy(Some(x)) => crate::pyfmt::float(x)?.ok(), _ => Some(0.0) }
+}
+
+async fn tv_chart(data: &Path, http: &reqwest::Client, stg: &Value, group: &str, d: &Map<String, Value>, side: &str, now: f64) -> Option<Vec<u8>> {
+    let (lo, hi, tvp) = (pf(d.get("lo"))?, pf(d.get("hi"))?, pf(d.get("price"))?);
+    if lo == 0.0 && hi == 0.0 {
+        return None;
+    }
+    let (lo, hi) = (if lo != 0.0 { lo } else { hi }, if hi != 0.0 { hi } else { lo });
+    let (lo, hi) = (lo.min(hi), lo.max(hi));
+    let aid = lock_accounts(data).first()?.0;
+    let cs = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, group, "5m", now - 10.0 * 3600.0, now)).await.ok()?.ok()?;
+    let cs: Vec<&Bar> = cs.iter().filter(|b| truthy_f(b.o) && truthy_f(b.c)).collect::<Vec<_>>().into_iter().collect();
+    if cs.len() < 10 {
+        return None;
+    }
+    let last_c = cs.last()?.c?;
+    let mut off = if tvp != 0.0 { tvp - last_c } else { 0.0 };
+    if off.abs() > last_c * 0.01 {
+        off = 0.0;
+    }
+    let moved: Vec<Bar> = cs.iter().map(|b| Bar { t: b.t, h: b.h + off, l: b.l + off, c: b.c.map(|x| x + off), o: b.o.map(|x| x + off), v: b.v }).collect();
+    let mut trs: Vec<f64> = moved[moved.len().saturating_sub(96)..].iter().map(|b| b.h - b.l).collect();
+    trs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let atr = trs[trs.len() / 2] * 3.0;
+    let txt = d.get("text").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default();
+    let mut name = txt.split(" 도착").next().unwrap_or("").to_string();
+    if name.contains(' ') {
+        name = name.splitn(2, ' ').nth(1).unwrap_or("").to_string();
+    }
+    let isnum = |w: &str| { let x = w.replace(['.', '~', ','], ""); !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()) };
+    while !name.is_empty() {
+        let last = name.split(crate::tgset::py_space).filter(|x| !x.is_empty()).last()?.to_string();
+        if !isnum(&last) {
+            break;
+        }
+        name = if name.contains(' ') { name.rsplitn(2, ' ').nth(1).unwrap_or("").to_string() } else { String::new() };
+    }
+    let hit = Lv { key: "tv".into(), lo, hi, kind: "level", info: Info::Level(name.chars().take(30).collect()) };
+    let price = if tvp != 0.0 { tvp } else { moved.last()?.c? };
+    let (st2, g2, side2) = (stg.clone(), group.to_string(), side.to_string());
+    tokio::task::spawn_blocking(move || chart(&st2, &g2, &moved, &hit, &[], &side2, price, atr)).await.ok()?
+}
+
+/// 뒤에서 - 텔레그램(📍 매물대방) · 익절 자리 알림
+pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, now: f64) {
+    let st = load(data);
+    let src = st.get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into());
+    if src != "tv" && src != "both" {
+        return;
+    }
+    let d: Map<String, Value> = match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(m)) => m,
+        _ => {
+            let mut m = Map::new();
+            m.insert("text".into(), json!(raw.trim_matches(crate::tgset::py_space).chars().take(500).collect::<String>()));
+            m
+        }
+    };
+    let txt = d.get("text").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default().trim_matches(crate::tgset::py_space).to_string();
+    if txt.is_empty() {
+        return;
+    }
+    let wall = now_s();
+    {
+        let mut r = TV_RECENT.lock().unwrap();
+        r.retain(|(_, t)| wall - t <= TV_DUP_SEC);
+        if r.iter().any(|(k, _)| k == &txt) {
+            return;
+        }
+        r.push((txt.clone(), wall));
+    }
+    let Ok(stg) = crate::settings::get(data) else { return };
+    let sym = d.get("sym").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str);
+    let group = sym.as_deref().and_then(|s| crate::syms::group_of(&stg, s));
+    let side = match d.get("side").and_then(|v| v.as_str()) { Some(s @ ("지지" | "저항")) => s, _ => "" };
+    let title = format!("📍 [트뷰] {} ", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() })
+        + &if side.is_empty() { "알림".to_string() } else { format!("{side} 도착") };
+    let nc = crate::notify::Ctx { data, http, py };
+    if crate::pyfmt::truthy(st.get("alert")) {
+        let mut png = None;
+        if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) && !side.is_empty() {
+            if let Some(g) = &group {
+                png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
+            }
+        }
+        if !crate::notify::push_photo(&nc, &title, &txt, &json!({"type": "tv_zone"}), None, png.as_deref()).await {
+            let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": txt, "type": "tv_zone"}), 30).await;
+        }
+    }
+    if let (Some(g), false) = (&group, side.is_empty()) {
+        if st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+            let pos = tokio::time::timeout(std::time::Duration::from_secs(20), profit_positions(data, http, &stg, g, side)).await.unwrap_or_default();
+            if !pos.is_empty() {
+                let (lo, hi) = match (pf(d.get("lo")), pf(d.get("hi"))) { (Some(a), Some(b)) => (a, b), _ => (0.0, 0.0) };
+                let edge = if lo != 0.0 || hi != 0.0 { pz(if side == "저항" { lo } else { hi }, g) } else { "그 자리".into() };
+                let t2 = format!("💰 [트뷰] {} 익절 자리 도착 ({side})", label(&stg, g));
+                let body = format!("{txt}\n{}\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {} 근처)으로 옮겨 이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
+                                   pos.join("\n"), if side == "저항" { "아래" } else { "위" });
+                if !crate::notify::push(&nc, &t2, &body, &json!({"type": "tv_zone_tp"}), None).await {
+                    let _ = crate::notify::push_json(&http, &py, &json!({"title": t2, "body": body, "type": "tv_zone_tp"}), 30).await;
+                }
+            }
+        }
+    }
 }

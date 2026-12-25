@@ -134,9 +134,7 @@ pub(crate) fn lock_line(s: &Value) -> String {
 }
 
 fn lock_cfg() -> Option<(Value, Vec<String>)> {
-    let g = crate::front::LOCK_CFG.lock().ok()?;
-    let (c, h, at) = g.as_ref()?;
-    if at.elapsed().as_secs() > 600 { None } else { Some((c.clone(), h.clone())) }
+    crate::lockx::fresh_cfg()
 }
 
 /// 계좌들 잠금 상태 (lock_enabled 인 것) - (id, 번호, 이름, 상태)
@@ -165,7 +163,7 @@ pub(crate) fn states(data: &Path, only: Option<i64>) -> Option<Vec<(i64, String,
     Some(out)
 }
 
-fn phrases(data: &Path, types: &[String]) -> Option<Vec<(String, Value)>> {
+pub(crate) fn phrases(data: &Path, types: &[String]) -> Option<Vec<(String, Value)>> {
     let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     if types.is_empty() {
         return Some(vec![]);
@@ -222,7 +220,7 @@ fn cycle(items: &[(String, i64)]) -> Vec<String> {
     seq
 }
 
-fn pick(rows: &[(String, Value)]) -> Option<String> {
+pub(crate) fn pick(rows: &[(String, Value)]) -> Option<String> {
     let mut items: Vec<(String, i64)> = vec![];
     for (p, w) in rows {
         match items.iter_mut().find(|x| &x.0 == p) { Some(x) => x.1 = weight_of(w), None => items.push((p.clone(), weight_of(w))) }
@@ -391,7 +389,10 @@ pub async fn on_text(t: &Tg<'_>, cid: &str, raw: &str, sent_at: i64) -> bool {
 
 /// /cancel - Rust 가 넣은 기다림이면 Rust 가
 pub async fn cancel(t: &Tg<'_>, cid: &str) -> bool {
-    let Some(p) = mine(t.data, cid) else { return false };
+    let Some(p) = mine(t.data, cid) else {
+        // 그만둘 입력이 없으면 Python 도 아무 말 안 함 - Python 이 없을 때(rust_tg_self)만 여기서 끝냄
+        return t.data.join("rust_tg_self.on").exists() && get(cid).is_none();
+    };
     pop(t.http, t.py, cid).await;
     let msg = match p.get("type").and_then(|v| v.as_str()).unwrap_or("") {
         "pos" => "SL/TP 설정을 그만뒀습니다.",

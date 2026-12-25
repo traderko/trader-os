@@ -421,3 +421,31 @@ pub async fn admin(data: &Path, method: &axum::http::Method, path: &str, h: &Hea
         _ => None,
     }
 }
+
+/// 관리 API 판정 (services/admin_remote.py check + _AdminRustFirst 의 바꾸는 요청 규칙) - Some(local?) = Rust 에게 넘겨도 됨 · None = Python 에게
+///   via_main: :8000/admin 으로 옴 (h 는 정문이 넘기는 머리말 - x-forwarded-for 에 바깥 주소) · 아니면 8100 (peer = 실제로 붙은 주소)
+pub fn admin_api_ok(data: &Path, h: &HeaderMap, method: &str, api_path: &str, via_main: bool, peer: &str) -> Option<bool> {
+    let proxy = ["x-forwarded-for", "x-real-ip", "forwarded"].iter().any(|k| h.contains_key(*k));
+    let loopback = ["127.0.0.1", "::1", "localhost"].contains(&peer);
+    if !via_main && loopback && !proxy {
+        return Some(true);
+    }
+    let (en, _, _) = admin_cfg(data)?;
+    if !en {
+        return None;
+    }
+    let ip = if via_main && loopback { h.get("x-forwarded-for").or_else(|| h.get("x-real-ip")).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()).filter(|x| !x.is_empty()).unwrap_or_else(|| peer.to_string()) } else { peer.to_string() };
+    if !(["127.0.0.1", "::1", "localhost"].contains(&ip.as_str()) || is_lan(&ip) || is_ts(&ip)) {
+        return None;
+    }
+    if ["/api/admin-remote", "/api/telegram/updates"].iter().any(|p| api_path.contains(p)) {
+        return None;
+    }
+    if admin_session_ok(data, cookie_of(h, ADMIN_COOKIE)) != Some(true) {
+        return None;
+    }
+    if !["GET", "HEAD", "OPTIONS"].contains(&method) && !same_origin(h) {
+        return None;
+    }
+    Some(false)
+}

@@ -399,3 +399,117 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
 }
+
+// ── /ktr 최근 · /ktr 브리핑 · ktr7: 버튼 (services/ktr_brief.py cmd · recent_text · recent_markup · _parse · button) ──
+
+fn kparse(st: &Value, args: &str) -> (Option<String>, Option<&'static str>, Option<&'static str>) {
+    let mut sym = crate::tgrid::parse(st, args).sym;
+    let has = |g: &str| crate::syms::groups(st).iter().any(|(k, _)| k == g);
+    let (mut sid, mut onoff) = (None, None);
+    for w in args.split(crate::tgset::py_space).filter(|x| !x.is_empty()) {
+        let w = w.to_lowercase();
+        let w = w.as_str();
+        if sym.is_none() && ["금", "골드", "gold", "xau"].contains(&w) {
+            sym = has("gold").then(|| "gold".to_string());
+        } else if sym.is_none() && ["나스닥", "나스", "nasdaq", "nas", "nq"].contains(&w) {
+            sym = has("nasdaq").then(|| "nasdaq".to_string());
+        }
+        if ["아시아", "아시아장", "asia"].contains(&w) {
+            sid = Some("asia");
+        } else if ["유로", "유로장", "유럽", "euro"].contains(&w) {
+            sid = Some("euro");
+        } else if ["미장", "미국", "뉴욕", "us"].contains(&w) {
+            sid = Some("us");
+        } else if ["켜기", "켬", "on"].contains(&w) {
+            onoff = Some("on");
+        } else if ["끄기", "끔", "off"].contains(&w) {
+            onoff = Some("off");
+        }
+    }
+    (sym, sid, onoff)
+}
+
+fn recent_text(st: &Value, rows: &[Row], group: &str, sid: &str) -> String {
+    let week = &rows[..rows.len().min(DAYS)];
+    let a7: Vec<Option<f64>> = TFS.iter().map(|tf| avg(week, tf)).collect();
+    let a20: Vec<Option<f64>> = TFS.iter().map(|tf| avg(rows, tf)).collect();
+    const W: usize = 6;
+    let head = pad("", 6, false) + &TFS.iter().map(|tf| pad(tf_kr(tf), W, true)).collect::<String>();
+    let mut lines = vec![];
+    for (o, d) in week {
+        let (_, mo, dd, _, _) = kst(*o);
+        let day = format!("{mo:02}/{dd:02}");
+        if !d.iter().any(|x| x.1.map(|v| v != 0.0).unwrap_or(false)) {
+            lines.push(pad(&day, 6, false) + "  휴장 · 봉 없음");
+            continue;
+        }
+        let r = match (get(d, "5m").filter(|x| *x != 0.0), a20[1].filter(|x| *x != 0.0)) { (Some(a), Some(b)) => Some(a / b), _ => None };
+        lines.push(pad(&day, 6, false) + &TFS.iter().map(|tf| pad(&k(get(d, tf)), W, true)).collect::<String>() + " " + mark(r));
+    }
+    lines.push(pad("7일", 6, false) + &a7.iter().map(|v| pad(&k(*v), W, true)).collect::<String>());
+    lines.push(pad("20일", 6, false) + &a20.iter().map(|v| pad(&k(*v), W, true)).collect::<String>());
+    let first = week.first().map(|(o, _)| { let (_, _, _, h, m) = kst(*o); format!(" {h:02}:{m:02}") }).unwrap_or_default();
+    format!("📅 <b>{} {} KTR · 최근 {DAYS}거래일</b> (MT5)\n<pre>{}\n{}</pre><i>날짜 = 장 시작(한국 시간){first} · 아시아장은 직전+첫 봉 · 🔥 5분 KTR 이 20일 평균의 {HOT}배 넘음 · 💤 {COLD}배 안 됨 · - = 아직 봉이 안 끝남</i>",
+            esc(&label(st, group)), short(sid), esc(&head), lines.iter().map(|x| esc(x)).collect::<Vec<_>>().join("\n"))
+}
+
+fn recent_markup(st: &Value, group: &str, sid: &str) -> Value {
+    let sess: Vec<Value> = ["asia", "euro", "us"].iter().map(|s| json!({"text": format!("{}{}", if *s == sid { "✓ " } else { "" }, short(s)), "callback_data": format!("ktr7:{group}:{s}")})).collect();
+    let grp: Vec<Value> = crate::syms::groups(st).into_iter().take(5).map(|(k, _)| json!({"text": format!("{}{}", if k == group { "✓ " } else { "" }, crate::tgrid::label_of(st, &k)), "callback_data": format!("ktr7:{k}:{sid}")})).collect();
+    json!({"inline_keyboard": [sess, grp, [{"text": "📏 오늘 표", "callback_data": format!("ktr:{group}:mt5")}, {"text": "🔄", "callback_data": format!("ktr7:{group}:{sid}")}]]})
+}
+
+/// /ktr 최근 · 브리핑 (message_id 가 있으면 그 메시지를 고침 - 버튼) · false = Python 에게
+pub async fn cmd(data: &Path, http: &reqwest::Client, tg: &reqwest::Client, base: &str, token: &str, cid: &str, args: &str, message_id: Option<Value>) -> bool {
+    if data.join("rust_ktr_cmd.off").exists() {
+        return false;
+    }
+    let Ok(st) = crate::settings::get(data) else { return false };
+    let Some(c) = cfg(&st) else { return false };
+    let (sym, sid, onoff) = kparse(&st, args);
+    if args.contains("브리핑") || args.to_lowercase().contains("brief") {
+        let mut c = c;
+        if let Some(o) = onoff {
+            let patch = json!({"ktr_brief": {"enabled": o == "on", "groups": c.groups}});
+            if crate::settings::update(data, &patch, false, None).is_err() {
+                return false;
+            }
+            let Ok(st2) = crate::settings::get(data) else { return false };
+            let Some(c2) = cfg(&st2) else { return false };
+            c = c2;
+        }
+        let st2 = crate::settings::get(data).unwrap_or(st.clone());
+        let t = format!("📏 장 시작 KTR 브리핑: <b>{}</b> · {}\n<i>/ktr 브리핑 끄기 · /ktr 브리핑 켜기</i>",
+                        if c.enabled { "켜짐" } else { "꺼짐" }, c.groups.iter().map(|g| esc(&label(&st2, g))).collect::<Vec<_>>().join(" · "));
+        crate::tg::send(tg, base, token, cid, &t, None).await;
+        return true;
+    }
+    let group = sym.unwrap_or_else(|| c.groups.first().cloned().unwrap_or_else(|| "nasdaq".into()));
+    let now = now_s();
+    let Some(sid) = sid.or_else(|| sess::current_session(now)) else { return false };
+    let mut mid = message_id.filter(|v| crate::pyfmt::truthy(Some(v)));
+    let text = match worker_account(data, http).await {
+        None => "❌ MT5 워커가 켜진 계좌가 없어 KTR 을 구하지 못했습니다.".to_string(),
+        Some(aid) => {
+            if mid.is_none() {
+                let t = format!("📅 {} {} 최근 {DAYS}거래일 KTR 계산 중… (처음엔 20일치를 MT5 에서 받느라 조금 걸려요)", esc(&label(&st, &group)), short(sid));
+                mid = crate::tg::send(tg, base, token, cid, &t, None).await.map(|m| json!(m));
+            }
+            match history(data, http, aid, &group, sid, AVG_DAYS, now).await {
+                Ok(rows) => recent_text(&st, &rows, &group, sid),
+                Err(()) => "❌ KTR 을 구하지 못했습니다: MT5 봉을 받지 못했습니다".to_string(),
+            }
+        }
+    };
+    let markup = recent_markup(&st, &group, sid);
+    match mid {
+        Some(m) => {
+            let _ = tg.post(format!("{base}/bot{token}/editMessageText"))
+                .json(&json!({"chat_id": cid, "message_id": m, "text": text, "parse_mode": "HTML", "reply_markup": markup})).timeout(std::time::Duration::from_secs(15)).send().await;
+        }
+        None => {
+            crate::tg::send(tg, base, token, cid, &text, Some(markup)).await;
+        }
+    }
+    true
+}

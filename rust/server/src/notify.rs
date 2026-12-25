@@ -241,6 +241,7 @@ async fn send_msg(c: &Ctx<'_>, token: &str, body: &Value) -> (bool, Option<i64>)
 
 async fn note(c: &Ctx<'_>, chat: &str, id: Option<i64>) {
     if let Some(id) = id {
+        crate::tg::note_message(&chat.to_string(), id);
         let _ = c.http.post(format!("{}/internal/note-message", c.py)).json(&json!({"chat_id": chat, "message_id": id})).timeout(Duration::from_secs(5)).send().await;
     }
 }
@@ -398,7 +399,14 @@ async fn push_inner(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, butto
         }
     }
     if fcm && firebase_on(c.data) {
-        let _ = c.http.post(format!("{}/internal/fcm", c.py)).json(&json!({"title": title, "body": body, "payload": payload.to_string()})).timeout(Duration::from_secs(20)).send().await;
+        // 📱 앱 푸시 - Rust 가 직접 (src/fcm.rs) · 보내기 전에 막히면 예전처럼 Python (/internal/fcm)
+        match crate::fcm::send(c.data, c.http, title, body, &payload.to_string()).await {
+            crate::fcm::Sent::Ok => {}
+            crate::fcm::Sent::After(e) => eprintln!("[fcm] 앱 푸시 실패 (텔레그램은 보냄): {e}"),
+            crate::fcm::Sent::Before(_) => {
+                let _ = c.http.post(format!("{}/internal/fcm", c.py)).json(&json!({"title": title, "body": body, "payload": payload.to_string()})).timeout(Duration::from_secs(20)).send().await;
+            }
+        }
     }
     SENT.fetch_add(1, Ordering::SeqCst);
     true
@@ -626,4 +634,35 @@ pub async fn urgent_once(data: &Path, http: &reqwest::Client, py: &str) {
             send_msg(&c, &token, &body).await;
         }
     }
+}
+
+/// 🦀 /internal/push 대신 - Rust 가 먼저 보내고 (FCMService.send 와 같은 push), 못 하면 예전처럼 Python 에게.
+/// 차트 그림(chart)이 있으면 그림은 Python 이 그리므로 Python 먼저 · Python 이 없으면 글만 Rust 가.
+/// b = {"title", "body", "type", "rule"?, "buttons"?, "chart"?} (api/internal_router.py push 와 같음)
+pub async fn push_json(http: &reqwest::Client, py: &str, b: &Value, secs: u64) -> bool {
+    let title = b["title"].as_str().unwrap_or("");
+    let body = b["body"].as_str().unwrap_or("");
+    let kind = match &b["type"] { Value::String(s) => s.clone(), Value::Null => String::new(), v => v.to_string() };
+    if title.is_empty() || kind.is_empty() || title.chars().count() + body.chars().count() > 4000 {
+        return false;      // Python 도 422 (안 보냄)
+    }
+    let to_py = || async {
+        matches!(http.post(format!("{py}/internal/push")).json(b).timeout(Duration::from_secs(secs)).send().await, Ok(r) if r.status().is_success())
+    };
+    let chart = b.get("chart").map(|c| !c.is_null()).unwrap_or(false);
+    if chart && to_py().await {
+        return true;
+    }
+    if let Some(data) = crate::lockx::DATA.get() {
+        let mut pl = json!({"type": kind});
+        if let Some(r) = b.get("rule").filter(|r| crate::pyfmt::truthy(Some(r))) {
+            pl["rule"] = json!(match r { Value::String(s) => s.clone(), v => v.to_string() });
+        }
+        let btn = b.get("buttons").filter(|x| !x.is_null());
+        let c = Ctx { data, http, py };
+        if push(&c, title, body, &pl, btn).await {
+            return true;
+        }
+    }
+    !chart && to_py().await
 }

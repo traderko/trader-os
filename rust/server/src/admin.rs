@@ -567,7 +567,7 @@ async fn push(s: &Shared, title: &str, body: &str, payload: Value) -> bool {
     if let Some(r) = payload.get("rule") {
         b["rule"] = r.clone();
     }
-    matches!(s.http.post(format!("{py}/internal/push")).json(&b).timeout(std::time::Duration::from_secs(30)).send().await, Ok(r) if r.status().is_success())
+    crate::notify::push_json(&s.http, &py, &b, 30).await
 }
 
 /// POST /api/guidelines/test - 규칙 하나(또는 무작위 지침)를 미리 보내 봄
@@ -850,7 +850,62 @@ fn sec_cfg(st: &Value, which: &str) -> Result<(Value, String, i64), ()> {
     Ok((first, ph, sd))
 }
 
+/// 관리 화면 상태를 Rust 가 직접 (data/rust_acct.on - 계좌 MT5 · 워커를 Rust 가 켤 때) - internal_router.admin_runtime_state 와 같은 모양
+async fn runtime_local(s: &Shared) -> Option<Value> {
+    let workers = crate::acct::workers(&s.http).await.unwrap_or_default();
+    let (starting, errors) = crate::acct::state();
+    let started = crate::acct::started_at();
+    let s2 = s.clone();
+    let ids: Vec<i64> = tokio::task::spawn_blocking(move || -> Option<Vec<i64>> {
+        let c = db_open(&s2)?;
+        let mut q = c.prepare("SELECT id FROM accounts").ok()?;
+        let v = q.query_map([], |r| r.get(0)).ok()?.collect::<Result<Vec<i64>, _>>().ok()?;
+        Some(v)
+    }).await.ok().flatten()?;
+    let mut all: std::collections::BTreeSet<String> = workers.keys().cloned().collect();
+    all.extend(starting.iter().map(|x| x.to_string()));
+    all.extend(errors.iter().map(|x| x.0.to_string()));
+    all.extend(ids.iter().map(|x| x.to_string()));
+    let ea: serde_json::Map<String, Value> = all.iter().filter_map(|k| k.parse::<i64>().ok().map(|i| (k.clone(), crate::ea::state(&s.data, i, started)))).collect();
+    let st = crate::settings::get(&s.data).ok()?;
+    let root = s.data.parent().unwrap_or(&s.data).to_path_buf();
+    let tok = st["telegram"].get("bot_token").and_then(|v| v.as_str()).filter(|x| !x.trim().is_empty()).map(String::from)
+        .unwrap_or_else(|| std::env::var("TELEGRAM_BOT_TOKEN").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| crate::wallets::env_or_dotenv(&root, "TELEGRAM_BOT_TOKEN")));
+    let chat = match st["telegram"].get("chat_id") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => std::env::var("TELEGRAM_CHAT_ID").ok().filter(|x| !x.is_empty()).unwrap_or_else(|| crate::wallets::env_or_dotenv(&root, "TELEGRAM_CHAT_ID")) };
+    // 버전 (admin_router._version) - 배포판이면 release.json · 아니면 개발판
+    let info = release_info(s)?;
+    let mut version = match &info { Some(i) => json!({"version": i["version"], "label": format!("v{}", i["version"].as_str().unwrap_or("")), "release": true}), None => json!({"version": null, "label": "개발판", "release": false}) };
+    let ust = match read_json(&s.data.join("update").join("state.json")) { Some(Value::Object(m)) => m, _ => serde_json::Map::new() };
+    let lv = ust.get("latest").and_then(|l| l.get("version")).and_then(|v| v.as_str()).map(String::from);
+    let available = match (&info, &lv) { (Some(i), Some(l)) => i["version"].as_str().map(|c| ver(l) > ver(c)).unwrap_or(false), _ => false };
+    version["update_available"] = json!(available);
+    version["latest"] = if available { json!(lv) } else { Value::Null };
+    let mut us = json!({"checking": false, "downloading": false, "error": null, "progress": null});
+    if s.data.join("rust_update.on").exists() {
+        if let Some(Value::Object(rs)) = read_json(&s.data.join("update").join("rust_status.json")) {
+            for k in ["checking", "downloading", "error", "progress"] {
+                if let Some(v) = rs.get(k) {
+                    us[k] = v.clone();
+                }
+            }
+        }
+    }
+    let admin_port = std::env::var("ADMIN_PORT").ok().and_then(|x| x.parse::<i64>().ok()).unwrap_or(8100);
+    let remote = crate::pyfmt::truthy(st.get("admin_remote").and_then(|a| a.get("enabled")));
+    Some(json!({
+        "running": Value::Object(workers), "starting": starting, "start_errors": errors.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<String, Value>>(),
+        "started_at": started, "ea": ea,
+        "web_app": {"port": env_port(s, "TRADEROS_PORT", 8000).ok()?, "path": "/app/"}, "telegram_enabled": !tok.trim().is_empty() && !chat.trim().is_empty(),
+        "version": version, "update_status": us, "recent_chats": crate::tg::recent(), "tg_status": crate::tg::status(),
+        "listening": if crate::adminport::on(&s.data) { if remote { "0.0.0.0" } else { "127.0.0.1" } } else { "127.0.0.1" }, "admin_port": admin_port,
+        "can_start": true, "can_restart": true, "terminal_dir_for": true,
+    }))
+}
+
 async fn runtime_state(s: &Shared) -> Option<Value> {
+    if crate::acct::on(&s.data) {
+        return runtime_local(s).await;
+    }
     let r = s.http.get(format!("{}/internal/admin-runtime-state", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await.ok()?;
     if !r.status().is_success() {
         return None;
@@ -1010,6 +1065,10 @@ fn py_split_join(t: &str) -> String {
 }
 
 /// guidelines.add_texts_to_items - 지침 목록 끝에 (이미 있으면 건너뜀 · 100개까지)
+pub(crate) fn add_texts_pub(s: &Shared, texts: &[(String, Option<i64>)]) -> Result<Value, ()> {
+    add_texts_to_items(s, texts)
+}
+
 fn add_texts_to_items(s: &Shared, texts: &[(String, Option<i64>)]) -> Result<Value, ()> {
     add_texts_data(&s.data, texts)
 }
@@ -1228,6 +1287,10 @@ fn acc_out(s: &Shared, a: &Acc, rt: &Value) -> Value {
 }
 
 async fn runtime(s: &Shared, aid: i64, action: &str) -> bool {
+    if crate::acct::on(&s.data) {
+        crate::acct::bg(&s.data, &s.http, aid, action);          // 🧭 Rust 가 직접 (src/acct.rs)
+        return true;
+    }
     match s.http.post(format!("{}/internal/admin-runtime", crate::py_base())).json(&json!({"account_id": aid, "action": action})).timeout(std::time::Duration::from_secs(10)).send().await {
         Ok(r) => r.status().is_success(),
         Err(_) => false,
@@ -1900,4 +1963,140 @@ pub(crate) fn symbol_groups(data: &std::path::Path) -> Option<Value> {
 /// GET /symbols (services/symbols.py groups)
 pub async fn symbols(State(s): State<Shared>) -> Response {
     match symbol_groups(&s.data) { Some(v) => Json(v).into_response(), None => no(StatusCode::CONFLICT) }
+}
+
+
+/// POST /api/telegram/test (TelegramService.send_now) - 관리 화면 [테스트 전송]
+pub async fn telegram_test(State(s): State<Shared>) -> Response {
+    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let t = &st["telegram"];
+    let tok = match t.get("bot_token") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default() }.trim().to_string();
+    let cid = match t.get("chat_id") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => std::env::var("TELEGRAM_CHAT_ID").unwrap_or_default() }.trim().to_string();
+    if tok.is_empty() || cid.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"detail": "봇 토큰과 chat id를 모두 입력해야 합니다."}))).into_response();
+    }
+    let body = json!({"chat_id": cid, "text": "✅ TraderOS 테스트\n관리 화면에서 보낸 테스트 메시지입니다.", "disable_web_page_preview": true});
+    let r = match s.http.post(format!("{}/bot{tok}/sendMessage", crate::notify::tg_base())).json(&body).timeout(std::time::Duration::from_secs(10)).send().await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({"detail": format!("전송 오류: {}", e.to_string().replace(&tok, "***"))}))).into_response(),
+    };
+    let code = r.status().as_u16();
+    let text = r.text().await.unwrap_or_default();
+    if code == 200 {
+        if let Some(mid) = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["result"]["message_id"].as_i64()) {
+            crate::tg::note_message(&cid.to_string(), mid);
+            let _ = s.http.post(format!("{}/internal/note-message", crate::py_base())).json(&json!({"chat_id": cid, "message_id": mid})).timeout(std::time::Duration::from_secs(3)).send().await;
+        }
+        return Json(json!({"ok": true, "message": "전송 성공"})).into_response();
+    }
+    let desc = match serde_json::from_str::<Value>(&text) { Ok(v) => v.get("description").map(crate::settings::py_str).unwrap_or(text.clone()), Err(_) => text.clone() };
+    let hint = match code { 401 => " (봇 토큰이 잘못됐습니다)", 400 | 403 => " (chat id가 틀렸거나, 봇에게 먼저 메시지를 보내지 않았습니다)", _ => "" };
+    (StatusCode::BAD_REQUEST, Json(json!({"detail": format!("전송 실패 {code}: {}{hint}", desc.chars().take(200).collect::<String>())}))).into_response()
+}
+
+/// GET /api/update/downloads?refresh=
+pub async fn update_downloads(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let force = match q.get("refresh").map(|x| x.to_lowercase()) { None => false, Some(x) if ["1", "true", "yes", "on", "t", "y"].contains(&x.as_str()) => true, Some(x) if ["0", "false", "no", "off", "f", "n"].contains(&x.as_str()) => false, _ => return no(StatusCode::CONFLICT) };
+    match crate::rupdate::downloads(&s.data, &s.http, force).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"detail": format!("GitHub 에서 다운로드 수를 못 가져왔습니다: {e}")}))).into_response(),
+    }
+}
+
+/// POST /api/update/apply - Rust 가 받고 풀고 서버를 끔 (data/rust_update.on 일 때만)
+pub async fn update_apply(State(s): State<Shared>) -> Response {
+    if !crate::rupdate::on(&s.data) {
+        return no(StatusCode::CONFLICT);
+    }
+    if let Err(e) = crate::rupdate::start_apply(&s.data, &s.http, &crate::py_base(), "관리 화면") {
+        return (StatusCode::BAD_REQUEST, Json(json!({"detail": e}))).into_response();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let r = update_summary(State(s.clone()), Query(HashMap::new())).await;
+    if r.status().is_success() { r } else { Json(json!({"ok": true})).into_response() }
+}
+
+/// GET /api/accounts/{id}/unlock-phrase - 잠금 풀 문구 하나 (잠금 관련 - data/rust_admin_lock.on 일 때만)
+pub async fn unlock_phrase(State(s): State<Shared>, AxPath(id): AxPath<i64>) -> Response {
+    if !s.data.join("rust_admin_lock.on").exists() {
+        return no(StatusCode::CONFLICT);
+    }
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let n: i64 = c.query_row("SELECT count(*) FROM accounts WHERE id = ?", [id], |r| r.get(0)).ok()?;
+        if n == 0 {
+            return Some(json!({"_404": true}));
+        }
+        let (_, _, _, st) = crate::tgp::states(&data, Some(id))?.into_iter().next()?;
+        if !crate::pyfmt::truthy(st.get("locked")) {
+            return Some(json!({"locked": false}));
+        }
+        let reason = st.get("reason").cloned().unwrap_or(Value::Null);
+        if reason.as_str() == Some("manual") {
+            return Some(json!({"locked": true, "reason": "manual", "phrase": null, "message": "수동 잠금은 문구로 풀 수 없습니다. 설정한 시간이 지나야 풀립니다."}));
+        }
+        let types: Vec<String> = match st.get("phrase_types").filter(|v| crate::pyfmt::truthy(Some(v))) {
+            Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(),
+            Some(_) => return None,
+            None => vec![crate::settings::py_str(st.get("phrase_type")?)],
+        };
+        let rows = crate::tgp::phrases(&data, &types)?;
+        if rows.is_empty() {
+            return Some(json!({"locked": true, "reason": reason, "phrase": null, "message": "이 잠금에 쓸 문구가 없습니다. 확인 문구 탭에서 먼저 추가하세요."}));
+        }
+        Some(json!({"locked": true, "reason": reason, "phrase": crate::tgp::pick(&rows)?}))
+    }).await;
+    match r {
+        Ok(Some(v)) if v.get("_404").is_some() => (StatusCode::NOT_FOUND, Json(json!({"detail": "계좌를 찾을 수 없습니다."}))).into_response(),
+        Ok(Some(v)) => Json(v).into_response(),
+        _ => no(StatusCode::CONFLICT),
+    }
+}
+
+// ── 🏦 지갑 탭 GET /api/wallets · POST /api/wallets/bank (services/wallets.py summary · banks.py) ──
+
+/// GET /api/wallets?refresh= - {"config": 지갑 설정 + banks, "data": 잔고}
+pub async fn wallets_get(State(s): State<Shared>, Query(q): Query<HashMap<String, String>>) -> Response {
+    if s.data.join("rust_codef.off").exists() {
+        return no(StatusCode::CONFLICT);
+    }
+    let refresh = match q.get("refresh").map(|x| x.to_lowercase()) { None => false, Some(x) if ["1", "true", "yes", "on", "t", "y"].contains(&x.as_str()) => true, Some(x) if ["0", "false", "no", "off", "f", "n"].contains(&x.as_str()) => false, _ => return no(StatusCode::CONFLICT) };
+    let d = s.data.clone();
+    let c = tokio::task::spawn_blocking(move || -> Option<Value> {
+        let mut c = crate::wallets::admin_cfg(&d)?;
+        c["banks"] = crate::codef::cfg(&d)?;
+        Some(c)
+    }).await.ok().flatten();
+    let Some(c) = c else { return no(StatusCode::CONFLICT) };
+    let Some(data) = crate::wallets::admin_summary(&s.data, &s.http, refresh).await else { return no(StatusCode::CONFLICT) };
+    Json(json!({"config": c, "data": data})).into_response()
+}
+
+/// POST /api/wallets/bank - CODEF 은행 연결/해제 (비밀번호는 CODEF 공개키로 암호화해서 CODEF 로만 · 저장 안 함)
+pub async fn wallets_bank(State(s): State<Shared>, Json(body): Json<Value>) -> Response {
+    let Value::Object(b) = body else { return no(StatusCode::CONFLICT) };
+    if s.data.join("rust_codef.off").exists() {
+        return no(StatusCode::CONFLICT);
+    }
+    let st = |k: &str| -> Option<String> { match b.get(k) { Some(v) if crate::pyfmt::truthy(Some(v)) => match v { Value::String(x) => Some(x.clone()), Value::Number(_) | Value::Bool(_) => Some(crate::settings::py_str(v)), _ => None }, _ => Some(String::new()) } };
+    let fields: Option<Vec<String>> = ["organization", "login_id", "password", "birth", "cert_der", "cert_key"].iter().map(|k| st(k)).collect();
+    let Some(f) = fields else { return no(StatusCode::CONFLICT) };
+    if crate::codef::raw(&s.data).is_none() {
+        return no(StatusCode::CONFLICT);
+    }
+    if crate::pyfmt::truthy(b.get("disconnect")) {
+        if crate::codef::disconnect(&s.data, &s.http, &f[0]).await.is_none() {
+            return no(StatusCode::CONFLICT);
+        }
+    } else {
+        let lid = f[1].trim_matches(crate::tgset::py_space).to_string();
+        if let Err(e) = crate::codef::connect(&s.data, &s.http, &f[0], &lid, &f[2], &f[3], &f[4], &f[5]).await {
+            let msg = match e { crate::codef::Fail::Value(m) => m, crate::codef::Fail::Other(m) => format!("은행 연결 실패: {m}"), crate::codef::Fail::Py => return no(StatusCode::CONFLICT) };
+            return (StatusCode::BAD_REQUEST, Json(json!({"detail": msg}))).into_response();
+        }
+    }
+    crate::wallets::cache_clear();
+    let _ = s.http.post(format!("{}/internal/wallet-cache-clear", crate::py_base())).timeout(std::time::Duration::from_secs(3)).send().await;
+    Json(json!({"ok": true})).into_response()
 }

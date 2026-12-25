@@ -681,3 +681,53 @@ pub(crate) async fn post(data_dir: std::path::PathBuf, http: reqwest::Client, py
     }
     room_post(&t, &room, &text, &rows).await;
 }
+
+/// 📈 체결 차트 시간봉 버튼 tc:<ref>:<tf> (services/trade_chart.py button) - 맨 위 칸을 그 시간봉으로 바꿈 · 답할 글
+pub(crate) async fn button(data_dir: &Path, http: &reqwest::Client, py: &str, token: &str, base: &str, cid: &str, d: &str, mid: i64) -> String {
+    let parts: Vec<&str> = d.split(':').collect();
+    if parts.len() != 3 || tf_of(parts[2]).is_none() {
+        return "알 수 없는 버튼".into();
+    }
+    let (r, tf) = (parts[1].to_string(), parts[2].to_string());
+    let path = data_dir.join("trade_chart.json");
+    let all: Map<String, Value> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let Some(ctx) = all.get(&r).filter(|v| crate::pyfmt::truthy(Some(v))).cloned() else { return "오래된 차트라 다시 그릴 수 없어요".into() };
+    let old: Vec<String> = match ctx.get("tfs").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+        Some(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        None => vec![ctx.get("tf").and_then(|v| v.as_str()).unwrap_or("5m").to_string()],
+    };
+    let mut tfs: Vec<String> = old.into_iter().filter(|t| tf_of(t).is_some()).collect();
+    if tfs.is_empty() {
+        tfs = vec!["5m".into()];
+    }
+    tfs[0] = tf.clone();
+    let st = crate::settings::get(data_dir).unwrap_or(Value::Null);
+    let Some(img) = image(&st, data_dir, http, &ctx, &tfs).await else { return "봉을 받지 못했어요".into() };
+    let mut c = ctx.as_object().cloned().unwrap_or_default();
+    c.insert("tfs".into(), json!(tfs));
+    {
+        let _g = FILE.lock().unwrap();
+        let mut d2: Map<String, Value> = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let mut cc = c.clone();
+        cc.insert("saved".into(), json!(now_s()));
+        d2.insert(r.clone(), Value::Object(cc));
+        let tmp = data_dir.join("trade_chart.json.tmp");
+        if !(std::fs::write(&tmp, crate::py_dumps(&Value::Object(d2))).is_ok() && std::fs::rename(&tmp, &path).is_ok()) {
+            eprintln!("[rs 체결차트] 저장 실패");
+        }
+    }
+    let cv = Value::Object(c.clone());
+    let cap = c.get("caption").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| caption(&cv, &tfs));
+    let mut kb: Vec<Value> = c.get("tag_rows").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    kb.extend(buttons(&r, &tf));
+    let _ = py;
+    let media = json!({"type": "photo", "media": "attach://p", "caption": cap.chars().take(1000).collect::<String>()});
+    let Ok(part) = reqwest::multipart::Part::bytes(img).file_name("chart.png").mime_str("image/png") else { return "바꾸지 못했어요".into() };
+    let form = reqwest::multipart::Form::new().text("chat_id", cid.to_string()).text("message_id", mid.to_string())
+        .text("media", media.to_string()).text("reply_markup", json!({"inline_keyboard": kb}).to_string()).part("p", part);
+    let ok = match http.post(format!("{base}/bot{token}/editMessageMedia")).multipart(form).timeout(std::time::Duration::from_secs(30)).send().await {
+        Ok(r) => r.status().as_u16() == 200,
+        Err(_) => false,
+    };
+    if ok { format!("위 칸 {tf}") } else { "바꾸지 못했어요".into() }
+}

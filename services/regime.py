@@ -501,6 +501,13 @@ async def stats_loop() -> None:
     while True:
         try:
             st = stats_load()
+            flag = _os.path.join(_data_dir(), "regime_stats.dirty")     # 🦀 Rust 가 직접 설정 값을 바꾸면 이 파일을 둠
+            if _os.path.exists(flag):
+                _stats_dirty = True
+                try:
+                    _os.remove(flag)
+                except OSError:
+                    pass
             if _stats_dirty or _time.time() - float(st.get("at") or 0) > STATS_EVERY:
                 _stats_dirty = False
                 # 따로 도는 프로그램으로 (서버 응답이 느려지지 않게 · 낮은 우선순위) - 몇 분 걸릴 수 있음

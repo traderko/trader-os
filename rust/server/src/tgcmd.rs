@@ -88,15 +88,113 @@ fn render(sec: &[(String, Vec<String>)], only: Option<u64>, icon: &str, name: &s
     l.join("\n")
 }
 
-/// /노트 [지킬|프로|무따기 [프로]] [번호] → 보낼 글 (None = Python 에게)
-pub fn notes(data: &Path, arg: &str) -> Option<String> {
+/// Python 글자 파일 쓰기 (Windows 는 줄바꿈이 \r\n 으로)
+fn write_text(p: &Path, text: &str) -> Option<()> {
+    let bytes = if cfg!(windows) { text.replace('\n', "\r\n") } else { text.to_string() };
+    let tmp = std::path::PathBuf::from(format!("{}.tmp", p.to_string_lossy()));
+    std::fs::write(&tmp, bytes).ok()?;
+    std::fs::rename(&tmp, p).ok()
+}
+
+fn read_text(p: &Path) -> Result<String, ()> {
+    let b = std::fs::read(p).map_err(|_| ())?;
+    Ok(String::from_utf8(b).map_err(|_| ())?.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// notes.split_jikill - (지킬님 묶음 뺀 내 노트, 지킬님 묶음만)
+fn split_jikill(text: &str) -> (String, String) {
+    let (mut mine, mut jk): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
+    let mut cur: Option<bool> = None;          // Some(true) = 지킬님
+    for line in text.split('\n') {
+        if let Some(t) = line.strip_prefix("## ") {
+            cur = Some(py_strip(t).starts_with("지킬님"));
+        }
+        if cur == Some(true) { jk.push(line) } else { mine.push(line) }
+    }
+    let j = jk.join("\n");
+    let j = j.trim_matches('\n');
+    (format!("{}\n", mine.join("\n").trim_end_matches('\n')), if j.is_empty() { String::new() } else { format!("{j}\n") })
+}
+
+/// notes._migrate - 처음 한 번 notes.md 의 '## 지킬님…' 묶음을 notes_jikill.md 로
+fn notes_migrate(data: &Path) -> Option<()> {
+    let pj = data.join("notes_jikill.md");
+    let pm = data.join("notes.md");
+    if pj.exists() || !pm.exists() {
+        return Some(());
+    }
+    let Ok(text) = read_text(&pm) else { return None };
+    let (mine, jk) = split_jikill(&text);
+    if jk.is_empty() {
+        return Some(());
+    }
+    write_text(&pj, &jk)?;
+    write_text(&pm, &mine)
+}
+
+fn notes_load(data: &Path, book: &str) -> Option<String> {
+    notes_migrate(data)?;
+    let (_, file, _, _) = BOOKS.iter().find(|b| b.0 == book)?;
+    let p = data.join(file);
+    if !p.exists() {
+        return Some(match book {
+            "jikill" => "## 지킬님\n- (카페 글에서 가져갈 것)\n",
+            "mudda" => "## 무따기\n- (강의에서 가져갈 것)\n",
+            "pro" => "## 무따기 프로\n- (강의에서 가져갈 것)\n",
+            _ => "## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n",
+        }.to_string());
+    }
+    read_text(&p).ok()
+}
+
+/// /노트 추가 내용 (notes.add_memo) - 보낼 글
+fn notes_add(data: &Path, a: &str) -> Option<String> {
+    let body = match a.find(py_space) { Some(i) => a[i..].trim_start_matches(py_space).to_string(), None => String::new() };
+    if body.is_empty() {
+        return Some("예: <code>/노트 추가 돌파봉 나오면 반대 포지션은 바로 정리</code>".into());
+    }
+    let text = notes_load(data, "me")?;
+    let text = text.trim_end_matches('\n');
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64 + 9 * 3600;
+    let (_, m, d) = crate::lock::civil_from_days(now.div_euclid(86_400));
+    let item = format!("- {} ({m:02}/{d:02})", py_strip(&body));
+    let last = text.rfind("\n## ");
+    let memo_last = last.map(|i| py_strip(text[i + 4..].split('\n').next().unwrap_or("")) == "메모").unwrap_or(false);
+    let mut t = text.to_string();
+    if (text.starts_with("## 메모") && last.is_none()) || memo_last {
+        t.push('\n');
+    } else {
+        t.push_str("\n\n## 메모\n");
+    }
+    t.push_str(&item);
+    t.push('\n');
+    // save - 나누기 확인 뒤 씀 (200,000자까지)
+    let t: String = t.chars().take(200_000).collect();
+    notes_migrate(data)?;
+    write_text(&data.join("notes.md"), &t)?;
+    Some(format!("📘 메모에 더했어요: {}", esc(&body)))
+}
+
+/// /노트 … 전부 (services/notes.py cmd) - 보낼 글들 · None = Python 에게
+pub fn notes_cmd(data: &Path, arg: &str) -> Option<Vec<String>> {
+    let a = py_strip(arg).to_string();
+    if a.starts_with("추가") || a.starts_with("add") {
+        return Some(vec![notes_add(data, &a)?]);
+    }
     if !arg.is_ascii() && arg.chars().any(|c| c.is_numeric() && !c.is_ascii_digit()) {
         return None;                                   // 이상한 숫자 글자 - Python 이 (오류 답까지 같게)
     }
-    let mut a = py_strip(arg).to_string();
-    if a.starts_with("추가") || a.starts_with("add") {
-        return None;                                   // 쓰기는 Python
+    let (book, only, sec) = notes_parse(data, &a)?;
+    let (_, _, icon, name) = BOOKS.iter().find(|b| b.0 == book)?;
+    let out = render(&sec, only, icon, name);
+    if out.chars().count() <= 3900 {
+        return Some(vec![out]);
     }
+    Some((1..=sec.len() as u64).map(|i| crate::rp::cut_n(&render(&sec, Some(i), icon, name), 3900)).collect())
+}
+
+fn notes_parse(data: &Path, a0: &str) -> Option<(&'static str, Option<u64>, Vec<(String, Vec<String>)>)> {
+    let mut a = a0.to_string();
     let mut book = "me";
     let w = py_split(&a);
     let w0 = w.first().copied().unwrap_or("");
@@ -116,23 +214,20 @@ pub fn notes(data: &Path, arg: &str) -> Option<String> {
             a = rest(1, &w2);
         }
     }
+    let text = notes_load(data, book)?;
     let only = if !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) {
         if a.len() > 15 { return None; }
         Some(a.parse::<u64>().ok()?)
     } else {
         None
     };
-    // 예전 노트 나누기가 필요하거나 파일이 없으면 (기본 글) Python
-    if !data.join("notes_jikill.md").exists() && data.join("notes.md").exists() {
-        return None;
-    }
-    let (_, file, icon, name) = BOOKS.iter().find(|b| b.0 == book)?;
-    let text = String::from_utf8(std::fs::read(data.join(file)).ok()?).ok()?.replace("\r\n", "\n").replace('\r', "\n");
-    let out = render(&sections(&text), only, icon, name);
-    if out.chars().count() > 3900 {
-        return None;                                   // 길면 묶음마다 나눠 보내는 건 Python
-    }
-    Some(out)
+    Some((book, only, sections(&text)))
+}
+
+/// /노트 (한 메시지로 되는 것만 · 예전 decide 용) - None = Python 에게
+pub fn notes(data: &Path, arg: &str) -> Option<String> {
+    let v = notes_cmd(data, arg)?;
+    if v.len() == 1 && !py_strip(arg).starts_with("추가") && !py_strip(arg).starts_with("add") { v.into_iter().next() } else { None }
 }
 
 /// 📖 /도움말 목차 (telegram_help.index) → (글, 버튼)

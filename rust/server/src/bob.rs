@@ -371,7 +371,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
         }
         let nc = crate::notify::Ctx { data, http, py };
         if !crate::notify::push(&nc, &title, &lines.join("\n"), &json!({"type": "breakout"}), None).await {
-            let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": lines.join("\n"), "type": "breakout"})).send().await;
+            let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": lines.join("\n"), "type": "breakout"}), 30).await;
         }
     }
 }

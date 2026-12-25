@@ -22,6 +22,9 @@
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
 mod lock;
+mod coll;
+mod acct;
+mod codef;
 mod rc;
 mod tgu;
 mod tgp;
@@ -32,6 +35,7 @@ mod report;
 mod trades;
 mod writes;
 mod retrace;
+mod fcm;
 mod fx;
 mod backup;
 mod live;
@@ -79,6 +83,9 @@ mod blog;
 mod selflock;
 mod tgtag;
 mod tgphr;
+mod cafe;
+mod bankhook;
+mod adminport;
 mod lsnap;
 mod ck;
 mod sq;
@@ -131,6 +138,11 @@ fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "detail": msg }))).into_response()
 }
 
+/// 🦀 지킴이가 Python 서버 없이 켰나 (data/rust_nopy.on → sv.rs 가 TRADEROS_NOPY=1)
+pub fn nopy() -> bool {
+    std::env::var("TRADEROS_NOPY").map(|v| v == "1").unwrap_or(false)
+}
+
 async fn health(State(s): State<Shared>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -139,6 +151,8 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
         "uptime_s": s.started.elapsed().as_secs(),
         "pid": std::process::id(),
         "jobs": jobs(),
+        "nopy": nopy(),
+        "nopy_missing": front::MISSING.lock().map(|m| m.iter().cloned().collect::<Vec<_>>()).unwrap_or_default(),
         "tg_handled": tg::HANDLED.load(std::sync::atomic::Ordering::SeqCst),
         "lock_fallbacks": front::FALLBACKS.load(std::sync::atomic::Ordering::SeqCst),
         "lock_direct": lockx::DIRECT.load(std::sync::atomic::Ordering::SeqCst),
@@ -619,14 +633,52 @@ fn jobs() -> Vec<&'static str> {
     j
 }
 
+/// 정문이 Rust 에게 바로 넘길 주소인가 - Some(주문 주소?) · None = Python 에게 (main.py _RustFirst route_for · once_for)
+pub(crate) fn route_kind(method: &str, path: &str) -> Option<bool> {
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let hit = |list: &[&str]| list.iter().any(|r| {
+        let Some((m, p)) = r.split_once(' ') else { return false };
+        let ps: Vec<&str> = p.trim_matches('/').split('/').collect();
+        m == method && ps.len() == segs.len() && ps.iter().zip(&segs).all(|(a, b)| a == b || (a.starts_with('{') && a.ends_with('}') && !b.is_empty()))
+    });
+    if hit(&ONCE) {
+        return Some(true);
+    }
+    if hit(&ROUTES) || hit(&WATCH) {
+        return Some(false);
+    }
+    None
+}
+
 /// Rust 가 먼저 받는 주소 (원래 Python 주소 · 같은 답) - 더 옮길 때마다 여기 더함
 /// 🧱 주문 주소 (주문을 넣는 것) - Rust 가 받으면 끝까지 Rust · 실패해도 Python 이 다시 하지 않음
-const ONCE: [&str; 8] = ["POST /lock/confirm", "POST /lock/manual-lock",
+const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /mt5/{account_id}/positions/{ticket}/close",
                           "POST /accounts/{account_number}/positions/set-sl", "POST /accounts/{account_number}/positions/set-tp",
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 99] = [
+const ROUTES: [&str; 134] = [
+    "GET /admin/api/ping",
+    "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
+    "GET /trades/collect",
+    "POST /accounts/{account_number}/simulate-trades",
+    "POST /market/sessions",
+    "GET /trade-lock/phrases/random", "POST /trade-lock/phrases", "DELETE /trade-lock/phrases/{phrase_id}",
+    "POST /hook/tv",
+    "PUT /live/regime/cfg", "PUT /live/regime/manual",
+    "GET /admin/api/wallets", "POST /admin/api/wallets/bank",
+    "POST /admin/api/telegram/test", "GET /admin/api/telegram/updates", "GET /admin/api/update/downloads", "POST /admin/api/update/apply", "GET /admin/api/accounts/{id}/unlock-phrase",
+    "POST /hook/bank",
+    "GET /journal/post/analysis",
+    "GET /journal/post",
+    "POST /notes/img", "POST /trade-images/images",
+    "PUT /live/forecast/mine",
+    "PUT /live/forecast/cfg",
+    "PATCH /accounts/{account_number}/label",
+    "POST /trade-notes/copy", "POST /trade-tags",
+    "POST /donations", "PUT /donations/{did}", "DELETE /donations/{did}",
+    "PUT /fx", "PUT /accounts/{account_number}/grid/ma120",
+    "PUT /backtest/{key}/tags",
     "GET /admin/api/events",
     "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /symbols", "GET /debug-check", "GET /events/week", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
     "PUT /admin/api/settings", "PUT /admin/api/no-avg", "PUT /admin/api/guidelines", "POST /admin/api/guidelines/to-phrases", "POST /admin/api/guidelines/test", "PUT /admin/api/alerts", "POST /admin/api/alerts/test", "GET /admin/api/access", "PUT /admin/api/access", "GET /admin/api/admin-remote", "PUT /admin/api/admin-remote",
@@ -1924,6 +1976,79 @@ async fn fx_get(State(s): State<Shared>) -> Response {
     Json(json!({"krw": on, "krw_balance": bal, "krw_sltp": sltp, "rate": r, "source": src, "ts": if ts == 0 { Value::Null } else { json!(ts) }})).into_response()
 }
 
+/// 💱 PUT /rs/fx {krw, krw_balance, krw_sltp} - 원화 표시 켜기 · 끄기 (api/fx_router.py put_fx) · 환율이 없으면 Python (받아 와야 함)
+async fn fx_put(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let mut d = serde_json::Map::new();
+    for k in ["krw", "krw_balance", "krw_sltp"] {
+        match b.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(x)) => { d.insert(k.into(), json!(x)); }
+            Some(_) => return err(StatusCode::CONFLICT, "Python 이"),
+        }
+    }
+    if fx::rate().is_none() || s.data.join("rust_save.off").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    if !d.is_empty() {
+        let (data, patch) = (s.data.clone(), json!({"display": d}));
+        match tokio::task::spawn_blocking(move || settings::update(&data, &patch, false, None)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(settings::E::Bad(m))) => return err(StatusCode::INTERNAL_SERVER_ERROR, &m),
+            _ => return err(StatusCode::CONFLICT, "Python 이"),
+        }
+    }
+    fx_get(State(s)).await
+}
+
+/// 🧱 PUT /rs/accounts/{n}/grid/ma120 {group, step, n, lot} - 120이평 구간 기본값 (services/grid.py ma120_save)
+async fn ma120_put(State(s): State<Shared>, Path(n): Path<String>, body: axum::body::Bytes) -> Response {
+    if n.trim().parse::<i64>().is_err() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let g = match b.get("group") { Some(v) if pyfmt::truthy(Some(v)) => settings::py_str(v), _ => String::new() };
+    let base = match g.as_str() { "gold" => json!({"step": 10.0, "n": 6, "lot": null}), "nasdaq" => json!({"step": 100.0, "n": 5, "lot": null}), _ => return err(StatusCode::BAD_REQUEST, "골드 · 나스닥만 됩니다") };
+    let mut patch = serde_json::Map::new();
+    for k in ["step", "n", "lot"] {
+        let Some(v) = b.get(k) else { continue };
+        if v.is_null() || v == &json!("") {
+            patch.insert(k.into(), Value::Null);
+            continue;
+        }
+        let x = if k == "n" { match pyfmt::int(v) { Some(Ok(i)) => json!(i), _ => return err(StatusCode::CONFLICT, "Python 이") } }
+                else { match pyfmt::float(v) { Some(Ok(f)) => json!(f), _ => return err(StatusCode::CONFLICT, "Python 이") } };
+        patch.insert(k.into(), x);
+    }
+    if s.data.join("rust_save.off").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || -> Result<Value, settings::E> {
+        let st = settings::get(&data)?;
+        let mut allc = match st.get("ma120_grid") { Some(Value::Object(m)) => m.clone(), Some(v) if pyfmt::truthy(Some(v)) => return Err(settings::E::Unsure("모양".into())), _ => serde_json::Map::new() };
+        let mut cur = match allc.get(&g) { Some(Value::Object(m)) => m.clone(), Some(v) if pyfmt::truthy(Some(v)) => return Err(settings::E::Unsure("모양".into())), _ => serde_json::Map::new() };
+        for (k, v) in patch {
+            cur.insert(k, v);
+        }
+        allc.insert(g.clone(), Value::Object(cur));
+        let saved = settings::update(&data, &json!({"ma120_grid": allc}), false, None)?;
+        let mine = saved["ma120_grid"][&g].as_object().cloned().unwrap_or_default();
+        let mut out = base.as_object().cloned().unwrap_or_default();
+        for (k, v) in mine {
+            if out.contains_key(&k) {
+                out.insert(k, v);
+            }
+        }
+        Ok(Value::Object(out))
+    }).await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(settings::E::Bad(m))) => err(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
 /// 📊 GET /rs/mt5/{account_id}/positions - 워커에게 그대로 (api/mt5_gateway_router.py positions) · 워커가 안 되면 409 → Python
 async fn mt5_positions(State(s): State<Shared>, Path(id): Path<String>) -> Response {
     let Some(id) = Some(id.as_str()).filter(|x| !x.is_empty() && x.len() < 10 && x.bytes().all(|b| b.is_ascii_digit())).and_then(|x| x.parse::<i64>().ok()) else {
@@ -1979,29 +2104,182 @@ async fn backtest_tags(State(s): State<Shared>, Path(key): Path<String>) -> Resp
     Json(json!({"tags": or("tags", json!({})), "names": or("names", json!([]))})).into_response()
 }
 
+/// json.dump(ensure_ascii=False) 모양 (", " · ": ")
+pub(crate) fn py_dumps(v: &Value) -> String {
+    match v {
+        Value::Array(a) => format!("[{}]", a.iter().map(py_dumps).collect::<Vec<_>>().join(", ")),
+        Value::Object(m) => format!("{{{}}}", m.iter().map(|(k, x)| format!("{}: {}", Value::String(k.clone()), py_dumps(x))).collect::<Vec<_>>().join(", ")),
+        Value::Number(n) if n.is_f64() => backup::py_float(n.as_f64().unwrap_or(0.0)),
+        o => o.to_string(),
+    }
+}
+
+/// 📊 PUT /rs/backtest/{key}/tags {id, tags:[…]} - 그 거래의 내 태그 바꾸기 (api/backtest_router.py put_tags)
+async fn backtest_tags_put(State(s): State<Shared>, Path(key): Path<String>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Some(Value::String(id)), Some(Value::Array(tl))) = (b.get("id"), b.get("tags")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if tl.iter().any(|t| !t.is_string()) {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    if !valid_key(&key) {
+        return err(StatusCode::BAD_REQUEST, "이름이 잘못됐어요");
+    }
+    let _g = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = s.data.join("backtest");
+    let p = dir.join(format!("{key}.tags.json"));
+    let (mut tags, mut names) = (serde_json::Map::new(), Vec::<Value>::new());
+    if let Ok(bs) = std::fs::read(&p) {
+        match serde_json::from_slice::<Value>(&bs) {
+            Ok(Value::Object(d)) => {
+                match d.get("tags") { Some(Value::Object(m)) => tags = m.clone(), Some(v) if crate::pyfmt::truthy(Some(v)) => return err(StatusCode::CONFLICT, "Python 이"), _ => {} }
+                match d.get("names") { Some(Value::Array(a)) => names = a.clone(), Some(v) if crate::pyfmt::truthy(Some(v)) => return err(StatusCode::CONFLICT, "Python 이"), _ => {} }
+            }
+            Ok(_) => return err(StatusCode::CONFLICT, "Python 이"),
+            Err(_) => {}
+        }
+    }
+    let mut out: Vec<String> = vec![];
+    for t in tl.iter().filter_map(|x| x.as_str()) {
+        let st = t.trim_matches(crate::tgset::py_space);
+        if st.is_empty() {
+            continue;
+        }
+        let c: String = st.chars().take(30).collect();
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out.truncate(20);
+    let id: String = id.chars().take(60).collect();
+    if out.is_empty() {
+        tags.shift_remove(&id);
+    } else {
+        tags.insert(id, json!(out));
+    }
+    for t in &out {
+        if !names.contains(&json!(t)) {
+            names.push(json!(t));
+        }
+    }
+    let d = json!({"tags": tags, "names": names});
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join(format!("{key}.tags.json.tmp"));
+    if std::fs::write(&tmp, py_dumps(&d)).is_err() || std::fs::rename(&tmp, &p).is_err() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "저장 실패");
+    }
+    Json(d).into_response()
+}
+
 /// 🔑 GET /rs/trade-lock/phrases?type=checkin|consec_loss - 켜진 확인 문구 (session 은 Python 이 - 지금 구간을 봐야 함)
-async fn lock_phrases(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+/// 확인 문구 묶음 (api/trade_lock_phrase_router.py _types_for · _prefer) - (id, phrase, is_active, phrase_type, weight)
+async fn phrase_rows(s: &Shared, q: &std::collections::HashMap<String, String>) -> Result<(String, Vec<Value>), Response> {
     let t = q.get("type").cloned().unwrap_or_else(|| "checkin".into());
-    let types: Vec<&str> = match t.as_str() {
-        "checkin" => vec!["checkin"],
-        "consec_loss" => vec!["consec_loss", "checkin"],
-        _ => return err(StatusCode::CONFLICT, "이 종류는 Python 이 답함"),
+    let types: Vec<String> = match t.as_str() {
+        "checkin" => vec!["checkin".into()],
+        "consec_loss" => vec!["consec_loss".into(), "checkin".into()],
+        "session" if s.data.join("rust_lockphr.on").exists() => {
+            let mut v = vec!["session".to_string()];
+            for i in q.get("session_ids").map(|x| x.as_str()).unwrap_or("").split(',') {
+                let i = i.trim_matches(tgset::py_space);
+                if !i.is_empty() && i != "event" {
+                    v.push(format!("session:{i}"));
+                }
+            }
+            let Some((cfg, hl)) = lockx::my_cfg(&s.data) else { return Err(err(StatusCode::CONFLICT, "Python 이")) };
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
+            let ev = with_db(s, move |c| Ok(lock::session_event_day(&lock::Sqlite(c), &cfg, &hl, now))).await?;
+            if ev {
+                v.push("session:event".into());
+            }
+            v
+        }
+        _ => return Err(err(StatusCode::CONFLICT, "이 종류는 Python 이 답함")),
     };
-    let tt = t.clone();
-    let r = with_db(&s, move |c| {
-        let mut st = c.prepare(&format!("SELECT id, phrase, is_active, phrase_type FROM trade_lock_phrases WHERE is_active = 1 AND phrase_type IN ({}) ORDER BY id", vec!["?"; types.len()].join(",")))?;
+    let rows = with_db(s, move |c| {
+        let mut st = c.prepare(&format!("SELECT id, phrase, is_active, phrase_type, weight FROM trade_lock_phrases WHERE is_active = 1 AND phrase_type IN ({}) ORDER BY id", vec!["?"; types.len()].join(",")))?;
         let rows = st.query_map(rusqlite::params_from_iter(types.iter()), |r| Ok(json!({
             "id": r.get::<_, i64>(0)?, "phrase": r.get::<_, String>(1)?, "is_active": r.get::<_, i64>(2)? != 0, "phrase_type": r.get::<_, String>(3)?,
+            "weight": r.get::<_, Option<i64>>(4)?,
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    })
-    .await;
-    match r {
-        Ok(rows) => {
-            let own: Vec<Value> = if tt == "consec_loss" { rows.iter().filter(|p| p["phrase_type"] == "consec_loss").cloned().collect() } else { vec![] };
-            Json(Value::Array(if own.is_empty() { rows } else { own })).into_response()
-        }
+    }).await?;
+    let own: Vec<Value> = if t == "consec_loss" { rows.iter().filter(|p| p["phrase_type"] == "consec_loss").cloned().collect() } else { vec![] };
+    Ok((t, if own.is_empty() { rows } else { own }))
+}
+
+fn phrase_out(p: &Value) -> Value {
+    json!({"id": p["id"], "phrase": p["phrase"], "is_active": p["is_active"], "phrase_type": p["phrase_type"]})
+}
+
+/// 🔒 GET /rs/trade-lock/phrases?type=&session_ids=
+async fn lock_phrases(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    match phrase_rows(&s, &q).await {
+        Ok((_, rows)) => Json(Value::Array(rows.iter().map(phrase_out).collect())).into_response(),
         Err(r) => r,
+    }
+}
+
+/// 🔒 GET /rs/trade-lock/phrases/random - 중요도(★)가 높을수록 자주 (data/rust_lockphr.on 일 때만)
+async fn lock_phrase_random(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+    if !s.data.join("rust_lockphr.on").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let (t, rows) = match phrase_rows(&s, &q).await { Ok(x) => x, Err(r) => return r };
+    let items: Vec<(String, Value)> = rows.iter().map(|p| (p["phrase"].as_str().unwrap_or("").to_string(), p["weight"].clone())).collect();
+    let Some(chosen) = tgp::pick(&items) else {
+        return err(StatusCode::NOT_FOUND, &format!("등록된 확인 문구가 없습니다. (type={t})"));
+    };
+    match rows.iter().find(|p| p["phrase"].as_str() == Some(chosen.as_str())) {
+        Some(p) => Json(phrase_out(p)).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🔒 POST /rs/trade-lock/phrases {phrase, phrase_type}
+async fn lock_phrase_add(State(s): State<Shared>, Json(body): Json<Value>) -> Response {
+    if !s.data.join("rust_lockphr.on").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let Some(Value::String(phrase)) = body.get("phrase").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let pt = match body.get("phrase_type") { None => "checkin".to_string(), Some(Value::String(x)) => x.clone(), _ => return err(StatusCode::CONFLICT, "Python 이") };
+    if !(["checkin", "consec_loss", "session"].contains(&pt.as_str()) || pt.starts_with("session:")) {
+        return err(StatusCode::BAD_REQUEST, "phrase_type은 checkin, consec_loss, session, session:<구간id> 중 하나여야 합니다.");
+    }
+    let (ph, pt2) = (phrase.clone(), pt.clone());
+    let path = s.data.join("traderos.db");
+    let id = tokio::task::spawn_blocking(move || -> Option<i64> {
+        let c = rusqlite::Connection::open(&path).ok()?;
+        c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+        c.execute("INSERT INTO trade_lock_phrases (phrase, phrase_type, is_active, created_at) VALUES (?, ?, 1, CURRENT_TIMESTAMP)", rusqlite::params![ph, pt2]).ok()?;
+        Some(c.last_insert_rowid())
+    }).await.ok().flatten();
+    let Some(id) = id else { return err(StatusCode::CONFLICT, "Python 이") };   // 같은 문구가 있으면 Python 이 (예전과 같은 오류)
+    if pt == "checkin" {
+        if let Ok(st) = settings::get(&s.data) {
+            if crate::pyfmt::truthy(st["guidelines"].get("sync_phrases")) {
+                let (s3, ph) = (s.clone(), phrase.clone());
+                let _ = tokio::task::spawn_blocking(move || admin::add_texts_pub(&s3, &[(ph, None)])).await;
+            }
+        }
+    }
+    Json(json!({"id": id, "phrase": phrase, "is_active": true, "phrase_type": pt})).into_response()
+}
+
+/// 🔒 DELETE /rs/trade-lock/phrases/{id} - 끄기 (지우지 않음)
+async fn lock_phrase_del(State(s): State<Shared>, axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    if !s.data.join("rust_lockphr.on").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let Ok(id) = id.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let path = s.data.join("traderos.db");
+    let n = tokio::task::spawn_blocking(move || -> Option<usize> {
+        let c = rusqlite::Connection::open(&path).ok()?;
+        c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+        c.execute("UPDATE trade_lock_phrases SET is_active = 0 WHERE id = ?", [id]).ok()
+    }).await.ok().flatten();
+    match n {
+        Some(n) => Json(json!({"deactivated": n > 0})).into_response(),
+        None => err(StatusCode::CONFLICT, "Python 이"),
     }
 }
 
@@ -2070,6 +2348,527 @@ async fn guide_page(Path(name): Path<String>) -> Response {
 /// Python round(x, 2) - 10진 글자로 반올림 (짝수 반올림은 아주 드문 경우라 그림자로 확인)
 fn round2(x: f64) -> f64 {
     format!("{x:.2}").parse().unwrap_or(x)
+}
+
+/// json.dump(indent=1, ensure_ascii=False) 모양
+fn py_dumps_indent(v: &Value, ind: usize) -> String {
+    let pad = " ".repeat(ind + 1);
+    let end = " ".repeat(ind);
+    match v {
+        Value::Array(a) if !a.is_empty() => format!("[\n{}\n{end}]", a.iter().map(|x| format!("{pad}{}", py_dumps_indent(x, ind + 1))).collect::<Vec<_>>().join(",\n")),
+        Value::Object(m) if !m.is_empty() => format!("{{\n{}\n{end}}}", m.iter().map(|(k, x)| format!("{pad}{}: {}", Value::String(k.clone()), py_dumps_indent(x, ind + 1))).collect::<Vec<_>>().join(",\n")),
+        Value::Number(n) if n.is_f64() => backup::py_float(n.as_f64().unwrap_or(0.0)),
+        o => o.to_string(),
+    }
+}
+
+static DON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// donation.clean → Ok(정리한 것) · Err(Some(400 글)) · Err(None) = Python 에게
+fn donation_clean(b: &serde_json::Map<String, Value>) -> Result<serde_json::Map<String, Value>, Option<String>> {
+    let Some(Value::String(at)) = b.get("at") else { return Err(None) };
+    let amount = match b.get("amount") { Some(Value::Number(n)) => n.as_f64().ok_or(None)?, _ => return Err(None) };
+    if !(amount > 0.0) {
+        return Err(None);                                  // pydantic gt=0 → 422 (Python 이)
+    }
+    let cur = match b.get("cur") { None => "KRW".to_string(), Some(Value::String(c)) => c.clone(), _ => return Err(None) };
+    let memo = match b.get("memo") { None => String::new(), Some(Value::String(m)) => m.clone(), _ => return Err(None) };
+    let at: String = at.trim_matches(crate::tgset::py_space).replace(' ', "T").chars().take(16).collect();
+    let bs = at.as_bytes();
+    let canon = bs.len() == 16 && bs[4] == b'-' && bs[7] == b'-' && bs[10] == b'T' && bs[13] == b':'
+        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15].iter().all(|i| bs[*i].is_ascii_digit());
+    if !canon {
+        if at.chars().any(|c| c.is_ascii_digit()) && at.contains('T') {
+            return Err(None);                              // 한 자리 월 · 일 같은 모양 - strptime 이 받을 수도 (Python 이)
+        }
+        return Err(Some("날짜 · 시각을 확인해 주세요 (예: 2026-12-17 01:30)".into()));
+    }
+    let n = |a: usize, b: usize| at[a..b].parse::<i64>().unwrap_or(-1);
+    let (y, mo, d, h, mi) = (n(0, 4), n(5, 7), n(8, 10), n(11, 13), n(14, 16));
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let dim = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(y >= 1 && (1..=12).contains(&mo) && d >= 1 && d <= dim[(mo.clamp(1, 12) - 1) as usize] && (0..24).contains(&h) && (0..60).contains(&mi)) {
+        return Err(Some("날짜 · 시각을 확인해 주세요 (예: 2026-12-17 01:30)".into()));
+    }
+    if !cur.is_ascii() {
+        return Err(None);
+    }
+    let cur = cur.to_ascii_uppercase();
+    if cur != "KRW" && cur != "USD" {
+        return Err(Some("돈 단위는 원(KRW) 또는 달러(USD)".into()));
+    }
+    let amt = settings::py_round(amount, if cur == "KRW" { 0 } else { 2 });
+    if amt <= 0.0 {
+        return Err(Some("금액은 0보다 커야 해요".into()));
+    }
+    let memo: String = memo.trim_matches(crate::tgset::py_space).chars().take(200).collect();
+    let mut o = serde_json::Map::new();
+    o.insert("at".into(), json!(at));
+    o.insert("amount".into(), json!(amt));
+    o.insert("cur".into(), json!(cur));
+    o.insert("memo".into(), json!(memo));
+    Ok(o)
+}
+
+fn donation_rows(data: &std::path::Path) -> Vec<Value> {
+    match std::fs::read(data.join("donations.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        Some(Value::Array(a)) => a,
+        _ => vec![],
+    }
+}
+
+fn donation_save(data: &std::path::Path, rows: &[Value]) -> bool {
+    let p = data.join("donations.json");
+    let tmp = data.join("donations.json.tmp");
+    std::fs::write(&tmp, py_dumps_indent(&Value::Array(rows.to_vec()), 0)).is_ok() && std::fs::rename(&tmp, &p).is_ok()
+}
+
+/// 💝 POST /rs/donations {at, amount, cur, memo} · PUT /rs/donations/{id} · DELETE /rs/donations/{id} (api/donation_router.py)
+async fn donation_add(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let c = match donation_clean(&b) { Ok(c) => c, Err(Some(m)) => return err(StatusCode::BAD_REQUEST, &m), Err(None) => return err(StatusCode::CONFLICT, "Python 이") };
+    let mut idb = [0u8; 6];
+    if getrandom::getrandom(&mut idb).is_err() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let mut row = serde_json::Map::new();
+    row.insert("id".into(), json!(idb.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+    row.extend(c);
+    let _g = DON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows = donation_rows(&s.data);
+    rows.push(Value::Object(row.clone()));
+    if !donation_save(&s.data, &rows) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "저장 실패");
+    }
+    Json(Value::Object(row)).into_response()
+}
+
+async fn donation_edit(State(s): State<Shared>, Path(did): Path<String>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let c = match donation_clean(&b) { Ok(c) => c, Err(Some(m)) => return err(StatusCode::BAD_REQUEST, &m), Err(None) => return err(StatusCode::CONFLICT, "Python 이") };
+    let _g = DON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows = donation_rows(&s.data);
+    for r in rows.iter_mut() {
+        if r.get("id").and_then(|v| v.as_str()) == Some(did.as_str()) {
+            let Value::Object(m) = r else { continue };
+            for (k, v) in &c {
+                m.insert(k.clone(), v.clone());
+            }
+            let out = r.clone();
+            if !donation_save(&s.data, &rows) {
+                return err(StatusCode::INTERNAL_SERVER_ERROR, "저장 실패");
+            }
+            return Json(out).into_response();
+        }
+    }
+    err(StatusCode::NOT_FOUND, "그 기록이 없어요")
+}
+
+async fn donation_del(State(s): State<Shared>, Path(did): Path<String>) -> Response {
+    let _g = DON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = donation_rows(&s.data);
+    let left: Vec<Value> = rows.iter().filter(|r| r.get("id").and_then(|v| v.as_str()) != Some(did.as_str())).cloned().collect();
+    if left.len() == rows.len() {
+        return err(StatusCode::NOT_FOUND, "그 기록이 없어요");
+    }
+    if !donation_save(&s.data, &left) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "저장 실패");
+    }
+    Json(json!({"deleted": did})).into_response()
+}
+
+/// 📋 POST /rs/trade-notes/copy {src_id, dst_ids, kind} - 다른 거래의 근거 복사 (services/reason_copy.py copy)
+async fn note_copy(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(src) = b.get("src_id").and_then(|v| v.as_i64()) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(Value::Array(dl)) = b.get("dst_ids") else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Some(dst) = dl.iter().map(|v| v.as_i64()).collect::<Option<Vec<i64>>>() else { return err(StatusCode::CONFLICT, "Python 이") };
+    let kind = match b.get("kind") { None | Some(Value::Null) => String::new(), Some(Value::String(k)) => k.clone(), _ => return err(StatusCode::CONFLICT, "Python 이") };
+    if dst.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "받을 거래가 없어요");
+    }
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || { let db = tgtag::open(&data)?; tgtag::copy(&db, &kind, src, &dst) }).await {
+        Ok(Some((names, texts))) => Json(json!({"tags": names, "texts": texts})).into_response(),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🏷 POST /rs/trade-tags {name, type} - 근거 만들기 (api/trade_tag.py create_tag)
+async fn tag_create(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Some(Value::String(name)), Some(Value::String(ty))) = (b.get("name"), b.get("type")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if !["entry", "exit", "loss"].contains(&ty.as_str()) {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let name = name.trim_matches(crate::tgset::py_space).to_string();
+    if name.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "근거 이름을 넣으세요.");
+    }
+    let (data, ty) = (s.data.clone(), ty.clone());
+    let r = tokio::task::spawn_blocking(move || -> Option<Result<Value, String>> {
+        let db = tgtag::open(&data)?;
+        if db.query_row("SELECT id FROM trade_tags WHERE name = ? AND type = ?", [&name, &ty], |_| Ok(())).is_ok() {
+            return Some(Err(format!("'{name}' 근거가 이미 있습니다.")));
+        }
+        let now = tgtag::db_now();
+        db.execute("INSERT INTO trade_tags (name, type, created_at) VALUES (?, ?, ?)", rusqlite::params![name, ty, now]).ok()?;
+        let id = db.last_insert_rowid();
+        Some(Ok(json!({"id": id, "created_at": format!("{}+00:00", now.replacen(' ', "T", 1)), "name": name, "type": ty})))
+    }).await;
+    match r {
+        Ok(Some(Ok(v))) => Json(v).into_response(),
+        Ok(Some(Err(m))) => err(StatusCode::BAD_REQUEST, &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🏷 PATCH /rs/accounts/{n}/label {label} - 계좌 이름 (api/account_router.py set_account_label · services/account.py clean_label)
+async fn account_label(State(s): State<Shared>, Path(n): Path<String>, body: axum::body::Bytes) -> Response {
+    if n.is_empty() || n.len() > 18 || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let num = n.parse::<i64>().map(|x| x.to_string()).unwrap_or_default();
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let raw = match b.get("label") { None | Some(Value::Null) => String::new(), Some(Value::String(t)) => t.clone(), _ => return err(StatusCode::CONFLICT, "Python 이") };
+    let t: String = raw.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ").chars().take(20).collect();
+    let label = if t.is_empty() { None } else { Some(t) };
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || -> Option<Option<String>> {
+        let db = tgtag::open(&data)?;
+        let mut q = db.prepare("SELECT id, account_number FROM accounts WHERE account_number = ?").ok()?;
+        let rows: Vec<(i64, String)> = q.query_map([&num], |r| Ok((r.get(0)?, r.get(1)?))).ok()?.collect::<rusqlite::Result<_>>().ok()?;
+        drop(q);
+        match rows.len() {
+            0 => Some(None),
+            1 => {
+                db.execute("UPDATE accounts SET label = ? WHERE id = ?", rusqlite::params![label, rows[0].0]).ok()?;
+                Some(Some(rows[0].1.clone()))
+            }
+            _ => None,
+        }
+    }).await;
+    match r {
+        Ok(Some(Some(an))) => {
+            let lb = b.get("label").and_then(|v| v.as_str()).map(|raw| raw.split(crate::tgset::py_space).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ").chars().take(20).collect::<String>()).filter(|x| !x.is_empty());
+            Json(json!({"account_number": an, "label": lb})).into_response()
+        }
+        Ok(Some(None)) => err(StatusCode::NOT_FOUND, &format!("account not found: {num_disp}", num_disp = n.trim_start_matches('0').parse::<i64>().unwrap_or(0))),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// services/forecast.py cfg()
+fn forecast_cfg_of(st: &Value) -> Value {
+    let raw = st.get("forecast").filter(|v| pyfmt::truthy(Some(v))).cloned().unwrap_or(json!({}));
+    let en = pyfmt::truthy(raw.get("enabled"));
+    let groups = match raw.get("groups") { Some(Value::Array(a)) => Value::Array(a.iter().map(|g| json!(settings::py_str(g))).collect()), _ => json!(["nasdaq", "gold"]) };
+    json!({"enabled": en, "groups": groups})
+}
+
+/// 🔮 PUT /rs/live/forecast/cfg {enabled, groups} (services/forecast.py save_cfg)
+async fn forecast_cfg_put(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let b = match serde_json::from_slice::<Value>(&body) { Ok(Value::Object(m)) => m, Ok(Value::Null) => serde_json::Map::new(), _ => return err(StatusCode::CONFLICT, "Python 이") };
+    if s.data.join("rust_save.off").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || -> Result<Value, settings::E> {
+        let st = settings::get(&data)?;
+        if st.get("forecast").map(|v| pyfmt::truthy(Some(v)) && !v.is_object()).unwrap_or(false) {
+            return Err(settings::E::Unsure("모양".into()));
+        }
+        let mut cur = forecast_cfg_of(&st);
+        for k in ["enabled", "groups"] {
+            if let Some(v) = b.get(k) {
+                cur[k] = v.clone();
+            }
+        }
+        let saved = settings::update(&data, &json!({"forecast": cur}), false, None)?;
+        Ok(forecast_cfg_of(&saved))
+    }).await;
+    match r {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(settings::E::Bad(m))) => err(StatusCode::INTERNAL_SERVER_ERROR, &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🔮 PUT /rs/live/forecast/mine {group, size?, shape?, dir?, note?} (api/live_router.py forecast_mine)
+async fn forecast_mine_put(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let g = match b.get("group") { Some(v) if pyfmt::truthy(Some(v)) => settings::py_str(v), _ => String::new() };
+    let mut patch = vec![];
+    for (k, allowed) in [("size", ["big", "mid", "small"]), ("shape", ["trend", "mid", "box"]), ("dir", ["up", "down", "none"])] {
+        match b.get(k) {
+            Some(Value::String(v)) if allowed.contains(&v.as_str()) => patch.push((k.to_string(), v.clone())),
+            Some(Value::Array(_)) | Some(Value::Object(_)) => return err(StatusCode::CONFLICT, "Python 이"),
+            _ => {}
+        }
+    }
+    let note = match b.get("note") { None | Some(Value::Null) => None, Some(Value::String(n)) => Some(n.clone()), _ => return err(StatusCode::CONFLICT, "Python 이") };
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || fc::set_mine(&data, &g, &patch, note.as_deref())).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// ntpath.splitext(파일 이름)[1] (윈도 서버 - / 와 \ 둘 다 폴더 구분)
+fn win_ext(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let lead = base.len() - base.trim_start_matches('.').len();
+    match base[lead..].rfind('.') {
+        Some(i) => base[lead + i..].to_string(),
+        None => String::new(),
+    }
+}
+
+fn uuid4() -> Option<String> {
+    let mut b = [0u8; 16];
+    getrandom::getrandom(&mut b).ok()?;
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    Some(format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32]))
+}
+
+/// 🖼 POST /rs/notes/img (file) - 노트에 넣을 사진 (api/notes_router.py upload_img)
+async fn notes_img_post(State(s): State<Shared>, mut mp: axum::extract::Multipart) -> Response {
+    let mut got: Option<(String, Vec<u8>)> = None;
+    while let Ok(Some(f)) = mp.next_field().await {
+        if f.name() == Some("file") && got.is_none() {
+            let fname = f.file_name().unwrap_or("").to_string();
+            let Ok(b) = f.bytes().await else { return err(StatusCode::CONFLICT, "Python 이") };
+            got = Some((fname, b.to_vec()));
+        }
+    }
+    let Some((fname, data)) = got else { return err(StatusCode::CONFLICT, "Python 이") };
+    let mut ext = win_ext(&fname).to_lowercase();
+    if ext.is_empty() {
+        ext = ".png".into();
+    }
+    if ![".png", ".jpg", ".jpeg", ".webp", ".gif"].contains(&ext.as_str()) {
+        return err(StatusCode::BAD_REQUEST, "사진(png · jpg · webp · gif)만 넣을 수 있어요");
+    }
+    if data.len() > 10 * 1024 * 1024 {
+        return err(StatusCode::BAD_REQUEST, "10MB 넘는 사진은 못 넣어요");
+    }
+    let dir = s.data.join("notes_img");
+    let _ = std::fs::create_dir_all(&dir);
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let name = format!("n{ms}{ext}");
+    if std::fs::write(dir.join(&name), &data).is_err() {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "저장 실패");
+    }
+    Json(json!({"name": name, "md": format!("![사진](img:{name})")})).into_response()
+}
+
+/// 🖼 POST /rs/trade-images/images (trade_id, files…) - 거래 사진 (api/trade_image.py upload_images)
+async fn trade_images_post(State(s): State<Shared>, mut mp: axum::extract::Multipart) -> Response {
+    let mut tid: Option<String> = None;
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    while let Ok(Some(f)) = mp.next_field().await {
+        match f.name() {
+            Some("trade_id") => { let Ok(t) = f.text().await else { return err(StatusCode::CONFLICT, "Python 이") }; tid = Some(t); }
+            Some("files") => {
+                let fname = f.file_name().unwrap_or("").to_string();
+                let Ok(b) = f.bytes().await else { return err(StatusCode::CONFLICT, "Python 이") };
+                files.push((fname, b.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    let Some(tid) = tid.and_then(|t| { let t = t.trim().to_string(); if !t.is_empty() && t.len() < 12 && t.bytes().all(|b| b.is_ascii_digit()) { t.parse::<i64>().ok() } else { None } }) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if files.is_empty() || files.iter().any(|(n, _)| n.contains(['/', '\\', ':']) || n.contains("..")) {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || -> Option<usize> {
+        let db = tgtag::open(&data)?;
+        db.query_row("SELECT 1 FROM trades WHERE id = ?", [tid], |_| Ok(())).ok()?;
+        let root = data.parent().unwrap_or(&data).to_path_buf();
+        let rel_dir = format!("uploads/trade_{tid}");
+        std::fs::create_dir_all(root.join(&rel_dir)).ok()?;
+        let tx = db.unchecked_transaction().ok()?;
+        for (n, b) in &files {
+            let rel = format!("{rel_dir}/{}_{n}", uuid4()?);
+            std::fs::write(root.join(&rel), b).ok()?;
+            tx.execute("INSERT INTO trade_images (trade_id, file_path, created_at) VALUES (?, ?, ?)", rusqlite::params![tid, rel, tgtag::db_now()]).ok()?;
+        }
+        tx.commit().ok()?;
+        Some(files.len())
+    }).await;
+    match r {
+        Ok(Some(n)) => Json(json!({"count": n})).into_response(),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// ✍ 카페 글 - 날짜 · 계좌 (api/journal_router.py _range · _aids) · None = Python 에게
+async fn cafe_args(s: &Shared, q: &std::collections::HashMap<String, String>) -> Result<(i64, i64, Vec<Option<i64>>), Response> {
+    let (Some(a), Some(b)) = (q.get("start"), q.get("end")) else { return Err(err(StatusCode::CONFLICT, "Python 이")) };
+    let (Some(a), Some(b)) = (jn::parse_iso_day(a), jn::parse_iso_day(b)) else { return Err(err(StatusCode::CONFLICT, "Python 이")) };
+    let num = |x: &str| -> Option<i64> { let t = x.trim(); if !t.is_empty() && t.len() < 18 && t.bytes().all(|c| c.is_ascii_digit()) { t.parse().ok() } else { None } };
+    let mut nums: Vec<i64> = vec![];
+    if let Some(acs) = q.get("accounts").filter(|x| !x.is_empty()) {
+        for x in acs.split(',') {
+            if x.trim().chars().all(|c| c.is_ascii_digit()) && !x.trim().is_empty() {
+                nums.push(num(x).ok_or_else(|| err(StatusCode::CONFLICT, "Python 이"))?);
+            } else if x.trim().chars().any(|c| c.is_numeric()) {
+                return Err(err(StatusCode::CONFLICT, "Python 이"));
+            }
+        }
+    }
+    if nums.is_empty() {
+        let an = match q.get("account_number") { None => 0, Some(v) => num(v).ok_or_else(|| err(StatusCode::CONFLICT, "Python 이"))? };
+        if an == 0 {
+            return Ok((a, b, vec![None]));
+        }
+        nums.push(an);
+    }
+    let mut ids = vec![];
+    for n in nums {
+        ids.push(Some(account_id(s, n.to_string()).await.map_err(|_| err(StatusCode::CONFLICT, "Python 이"))?));
+    }
+    Ok((a, b, ids))
+}
+
+/// ✍ GET /rs/journal/post?start&end&account_number&accounts (services/cafe_post.py post)
+async fn cafe_post(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (a, b, ids) = match cafe_args(&s, &q).await { Ok(v) => v, Err(e) => return e };
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || cafe::post(&data, a, b, &ids)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// ✍ GET /rs/journal/post/analysis (services/cafe_post.py analysis) - 묶음 요약(data/journal/*.r.json)이 있는 것만
+async fn cafe_analysis(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
+    let (a, b, ids) = match cafe_args(&s, &q).await { Ok(v) => v, Err(e) => return e };
+    let data = s.data.clone();
+    match tokio::task::spawn_blocking(move || cafe::analysis(&data, a, b, &ids)).await {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
+}
+
+/// 🏦 POST /rs/hook/bank?token&name&acct - 폰 은행 알림 (src/bankhook.rs)
+/// 🕐 POST /rs/market/sessions - SessionReporter EA 가 보낸 브로커 거래 시간 (services/market_watch.py put_sessions)
+async fn market_sessions_put(State(s): State<Shared>, Json(v): Json<Value>) -> Response {
+    let Value::Object(b) = v else { return err(StatusCode::CONFLICT, "Python 이") };
+    let an = match b.get("account_number") { Some(x) if crate::pyfmt::truthy(Some(x)) => match x { Value::String(t) => t.clone(), Value::Number(_) => settings::py_str(x), _ => return err(StatusCode::CONFLICT, "Python 이") }, _ => String::new() };
+    let syms = match b.get("symbols") { Some(Value::Object(m)) => m.clone(), Some(x) if !crate::pyfmt::truthy(Some(x)) => serde_json::Map::new(), None => serde_json::Map::new(), _ => return err(StatusCode::CONFLICT, "Python 이") };
+    let int = |x: &Value| -> Option<i64> { match x { Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)), Value::String(_) => crate::pyfmt::int(x)?.ok(), _ => None } };
+    let mut parsed = vec![];
+    for (sym, wins) in &syms {
+        let Value::Array(ws) = wins else { return err(StatusCode::CONFLICT, "Python 이") };
+        let mut w: Vec<[i64; 2]> = vec![];
+        for p in ws {
+            let Some([a, b]) = p.as_array().map(|x| x.as_slice()) else { return err(StatusCode::CONFLICT, "Python 이") };
+            let (Some(a), Some(b)) = (int(a), int(b)) else { return err(StatusCode::CONFLICT, "Python 이") };
+            if b > a {
+                w.push([a, b]);
+            }
+        }
+        w.sort();
+        let mut out: Vec<[i64; 2]> = vec![];
+        for [a, b] in w {
+            match out.last_mut() { Some(l) if a - l[1] <= 60 => l[1] = l[1].max(b), _ => out.push([a, b]) }
+        }
+        parsed.push((format!("{an}|{sym}"), out));
+    }
+    let path = s.data.join("market_sessions.json");
+    let _g = SESS_LOCK.lock().await;
+    let mut cur: serde_json::Map<String, Value> = match std::fs::read(&path) {
+        Err(_) => serde_json::Map::new(),
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) { Ok(Value::Object(m)) => m, Ok(_) => return err(StatusCode::CONFLICT, "Python 이"), Err(_) => serde_json::Map::new() },
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    for (k, w) in parsed {
+        cur.insert(k, json!({"w": w, "at": now}));
+    }
+    let Some(txt) = saves::dumps_ascii(&Value::Object(cur)) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let tmp = s.data.join("market_sessions.json.tmp");
+    if std::fs::write(&tmp, txt).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+    Json(json!({"ok": true, "symbols": syms.len()})).into_response()
+}
+
+static SESS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 🧱 POST /rs/mt5/{계좌id}/positions/{티켓}/close - 워커에게 그대로 (api/mt5_gateway_router.py close_position) · data/rust_close.on 일 때만
+async fn mt5_close(State(s): State<Shared>, Path((aid, ticket)): Path<(String, String)>) -> Response {
+    if !s.data.join("rust_close.on").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let (Ok(aid), Ok(ticket)) = (aid.parse::<i64>(), ticket.parse::<i64>()) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let on = with_db(&s, move |c| Ok(c.query_row("SELECT lock_enabled FROM accounts WHERE id = ?", [aid], |r| r.get::<_, bool>(0)).unwrap_or(false))).await;
+    match on {
+        Ok(true) => {}
+        Ok(false) => return err(StatusCode::NOT_FOUND, &format!("account_id={aid}에 대한 워커가 없습니다.")),
+        Err(_) => return err(StatusCode::CONFLICT, "Python 이"),
+    }
+    let url = format!("http://127.0.0.1:{}/positions/{ticket}/close", WORKER_PORT_BASE + aid);
+    let r = match s.http.post(url).timeout(std::time::Duration::from_secs(10)).send().await {
+        Ok(r) => r,
+        Err(e) if e.is_connect() => return err(StatusCode::SERVICE_UNAVAILABLE, &format!("워커(account_id={aid})에 연결할 수 없습니다.")),
+        Err(_) => return (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+    };
+    let code = r.status().as_u16();
+    let text = r.text().await.unwrap_or_default();
+    if code != 200 {
+        return err(StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), &text);
+    }
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => Json(v).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+    }
+}
+
+/// 📍 POST /rs/hook/tv?token= - 트레이딩뷰 웹훅 (바로 답하고 알림은 뒤에서 - src/zn.rs tv_hook)
+async fn hook_tv(State(s): State<Shared>, axum::extract::Query(q): Q, body: axum::body::Bytes) -> Response {
+    if s.data.join("rust_tv.off").exists() {
+        return err(StatusCode::CONFLICT, "Python 이");
+    }
+    let secret = zn::tv_secret(&s.data);
+    let tok = q.get("token").cloned().unwrap_or_default();
+    let same = secret.len() == tok.len() && secret.bytes().zip(tok.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+    if secret.is_empty() || !same {
+        return err(StatusCode::FORBIDDEN, "token 이 맞지 않습니다");
+    }
+    let raw: String = String::from_utf8_lossy(&body).chars().take(4000).collect();
+    let (data, http, py) = (s.data.clone(), s.http.clone(), py_base());
+    let dnow: Option<f64> = q.get("_now").and_then(|x| x.parse().ok());
+    if dnow.is_some() && std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") {
+        notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst);     // 시험: 알림 모양 확인된 것으로
+    }
+    tokio::spawn(async move {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { dnow.unwrap_or(now) } else { now };
+        zn::tv_hook(&data, &http, &py, &raw, now).await;
+    });
+    Json(json!({"ok": true, "queued": true})).into_response()
+}
+
+async fn hook_bank(State(s): State<Shared>, axum::extract::Query(q): Q, body: axum::body::Bytes) -> Response {
+    let data = s.data.clone();
+    let b = body.to_vec();
+    match tokio::task::spawn_blocking(move || bankhook::hook(&data, &q, &b)).await {
+        Ok(bankhook::Out::Ok(v)) => {
+            if v["ok"] == json!(true) {
+                let _ = s.http.post(format!("{}/internal/wallet-cache-clear", py_base())).timeout(std::time::Duration::from_secs(3)).send().await;
+            }
+            Json(v).into_response()
+        }
+        Ok(bankhook::Out::Status(c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::FORBIDDEN), &m),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
+    }
 }
 
 /// 💝 GET /rs/donations - {rows (최근 순), now, total {month, year, all}, count} (services/donation.py)
@@ -2200,7 +2999,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/health", get(health))
         .route("/rs/backtest", get(backtest_list))
         .route("/rs/backtest/{key}", get(backtest_one))
-        .route("/rs/trade-tags", get(trade_tags).put(trade_tags_replace))
+        .route("/rs/trade-tags", get(trade_tags).put(trade_tags_replace).post(tag_create))
         .route("/rs/trade-tags/usage", get(trade_tags_usage))
         .route("/rs/trade-notes", axum::routing::put(trade_note_update))
         .route("/rs/trade-tags/{id}", axum::routing::put(trade_tag_rename).delete(trade_tag_delete))
@@ -2229,11 +3028,22 @@ fn app(state: Shared) -> Router {
         .route("/rs/trades", get(trades_list))
         .route("/rs/trades/{trade_id}", get(trade_one))
         .route("/rs/accounts/default", get(account_default))
-        .route("/rs/backtest/{key}/tags", get(backtest_tags))
-        .route("/rs/trade-lock/phrases", get(lock_phrases))
+        .route("/rs/backtest/{key}/tags", get(backtest_tags).put(backtest_tags_put))
+        .route("/rs/trade-lock/phrases", get(lock_phrases).post(lock_phrase_add))
+        .route("/rs/trade-lock/phrases/random", get(lock_phrase_random))
+        .route("/rs/trade-lock/phrases/{id}", axum::routing::delete(lock_phrase_del))
         .route("/rs/guide", get(guide_list))
         .route("/rs/guide/{name}", get(guide_page))
-        .route("/rs/donations", get(donations))
+        .route("/rs/donations", get(donations).post(donation_add))
+        .route("/rs/live/forecast/cfg", axum::routing::put(forecast_cfg_put))
+        .route("/rs/live/forecast/mine", axum::routing::put(forecast_mine_put))
+        .route("/rs/journal/post", get(cafe_post))
+        .route("/rs/hook/bank", axum::routing::post(hook_bank))
+        .route("/rs/journal/post/analysis", get(cafe_analysis))
+        .route("/rs/notes/img", axum::routing::post(notes_img_post).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
+        .route("/rs/trade-images/images", axum::routing::post(trade_images_post).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
+        .route("/rs/accounts/{account_number}/label", axum::routing::patch(account_label))
+        .route("/rs/donations/{did}", axum::routing::put(donation_edit).delete(donation_del))
         .route("/rs/accounts/balance", get(account_balance))
         .route("/rs/accounts/{number}/withdraw-rule", get(withdraw_rule_route))
         .route("/rs/accounts", get(accounts_list))
@@ -2253,12 +3063,93 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-groups/{group_id}", get(trade_group).delete(group_delete))
         .route("/rs/lock/loss-events", get(loss_events))
         .route("/rs/trade-notes/sources", get(note_sources))
-        .route("/rs/fx", get(fx_get))
+        .route("/rs/trade-notes/copy", axum::routing::post(note_copy))
+        .route("/rs/fx", get(fx_get).put(fx_put))
         .route("/rs/mt5/{account_id}/positions", get(mt5_positions))
         .route("/rs/live/forecast", get(live_forecast))
         .route("/rs/journal/rank", get(journal_rank))
         .route("/rs/live/retrace", get(live_retrace))
         .route("/rs/live/regime", get(live_regime))
+        .route("/rs/hook/tv", axum::routing::post(hook_tv))
+        .route("/rs/mt5/{aid}/positions/{ticket}/close", axum::routing::post(mt5_close))
+        .route("/rs/trades/collect", get(|State(s): State<Shared>, axum::extract::Query(q): Q| async move {
+            if s.data.join("rust_collect.off").exists() {
+                return err(StatusCode::CONFLICT, "Python 이");
+            }
+            match coll::collect(&s.data, &s.http, &q).await {
+                coll::Out::Ok(v) => Json(v).into_response(),
+                coll::Out::Status(c, m) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_GATEWAY), &m),
+                coll::Out::Raw500 => (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response(),
+                coll::Out::Py => err(StatusCode::CONFLICT, "Python 이"),
+            }
+        }))
+        .route("/rs/accounts/{n}/mt5", axum::routing::patch(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q| async move {
+            let (Ok(n), Some(on)) = (n.parse::<i64>(), fa_bool(q.get("on"))) else { return err(StatusCode::CONFLICT, "Python 이") };
+            match acct::set_mt5(&s.data, &s.http, n, on).await {
+                acct::Web::Ok(v) => Json(v).into_response(),
+                acct::Web::Err(c, m) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::CONFLICT), &m),
+                acct::Web::Py => err(StatusCode::CONFLICT, "Python 이"),
+            }
+        }))
+        .route("/rs/accounts/{n}/default", axum::routing::patch(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>| async move {
+            let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
+            match acct::set_default(&s.data, &s.http, n).await {
+                acct::Web::Ok(v) => Json(v).into_response(),
+                acct::Web::Err(c, m) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::CONFLICT), &m),
+                acct::Web::Py => err(StatusCode::CONFLICT, "Python 이"),
+            }
+        }))
+        .route("/rs/admin/api/ping", get(|State(s): State<Shared>, headers: axum::http::HeaderMap| async move {
+            // 관리 화면이 열려 있다는 표시 (admin_router.ping) - 이 PC 에서 연 것이면 시각을 남김 (서버가 다시 켜질 때 브라우저를 또 열지 않게 - admin_app.py)
+            let local = headers.get("x-admin-local").and_then(|v| v.to_str().ok()) == Some("1");
+            if local {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+                let _ = std::fs::write(s.data.join("admin_page_seen.txt"), t.to_string());
+            }
+            Json(json!({"ok": true, "remote": !local})).into_response()
+        }))
+        .route("/rs/acct/run", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if !acct::on(&s.data) {
+                return err(StatusCode::CONFLICT, "rust_acct 꺼짐");
+            }
+            let Some(aid) = v["account_id"].as_i64() else { return err(StatusCode::BAD_REQUEST, "account_id") };
+            let act = v["action"].as_str().unwrap_or("").to_string();
+            if !["start", "stop", "restart_terminal"].contains(&act.as_str()) {
+                return err(StatusCode::BAD_REQUEST, "action");
+            }
+            let r = acct::run_tracked(&s.data, &s.http, aid, &act).await;
+            match r {
+                Ok(x) => Json(json!({"ok": true, "r": x})).into_response(),
+                Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            }
+        }))
+        .route("/rs/accounts/{n}/simulate-trades", axum::routing::post(|State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, Json(v): Json<Value>| async move {
+            if n.parse::<i64>().is_err() {
+                return err(StatusCode::CONFLICT, "Python 이");
+            }
+            let n = n.parse::<i64>().unwrap().to_string();
+            match simu::simulate_trades(&s.data, &s.http, &n, &v).await {
+                simu::Sim::Ok(x) => Json(x).into_response(),
+                simu::Sim::Bad(m) => err(StatusCode::BAD_REQUEST, m),
+                simu::Sim::Py => err(StatusCode::CONFLICT, "Python 이"),
+            }
+        }))
+        .route("/rs/live/regime/cfg", axum::routing::put(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            let d = s.data.clone();
+            match tokio::task::spawn_blocking(move || rg::save_cfg(&d, &v)).await.ok().flatten() {
+                Some(c) => Json(c).into_response(),
+                None => err(StatusCode::CONFLICT, "Python 이"),
+            }
+        }))
+        .route("/rs/live/regime/manual", axum::routing::put(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { v.get("_now").and_then(|x| x.as_f64()).unwrap_or(now) } else { now };
+            match rg::manual_put(&s.data, &s.http, &v, now).await {
+                rg::Manual::Ok(c) => Json(c).into_response(),
+                rg::Manual::Bad => (StatusCode::BAD_REQUEST, Json(json!({"detail": "종목 · 판단을 확인하세요"}))).into_response(),
+                rg::Manual::Py => err(StatusCode::CONFLICT, "Python 이"),
+            }
+        }))
         .route("/rs/live/{account_number}", get(live_snap))
         .route("/rs/zones/compute", get(zones_compute))
         .route("/rs/live/{account_number}/edge", get(live_edge))
@@ -2283,12 +3174,12 @@ fn app(state: Shared) -> Router {
         .route("/rs/accounts/{account_number}/liquidation", get(liquidation))
         .route("/rs/accounts/{account_number}/risk-summary", get(risk_summary))
         .route("/rs/accounts/{account_number}/grid/ktr", get(grid_ktr))
-        .route("/rs/accounts/{account_number}/grid/ma120", get(grid_ma120))
+        .route("/rs/accounts/{account_number}/grid/ma120", get(grid_ma120).put(ma120_put))
         .route("/rs/accounts/{account_number}/grid/ktr-table", get(grid_ktr_table))
         .route("/rs/journal/png/{key}", get(journal_png))
         .route("/rs/journal/note/{key}", get(journal_note))
         .route("/rs/live/{account_number}/check", get(live_check))
-        .route("/rs/market/sessions", get(market_sessions))
+        .route("/rs/market/sessions", get(market_sessions).post(market_sessions_put))
         .route("/rs/debug/trade-after", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             // 🧾 시험용: EA 체결 보고 모양 + trade_id → tshadow::tell_python (청산 정보 · Python 에게 부탁)
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
@@ -2434,6 +3325,11 @@ fn app(state: Shared) -> Router {
         .route("/rs/admin/api/phrases/{id}", axum::routing::patch(admin::phrase_weight).delete(admin::phrase_delete))
         .route("/rs/admin/api/phrases/to-guidelines", axum::routing::post(admin::phrases_to_guidelines))
         .route("/rs/admin/api/accounts", get(admin::accounts_list).post(admin::account_add))
+        .route("/rs/admin/api/telegram/test", axum::routing::post(admin::telegram_test))
+        .route("/rs/admin/api/telegram/updates", get(admin::telegram_updates))
+        .route("/rs/admin/api/update/downloads", get(admin::update_downloads))
+        .route("/rs/admin/api/update/apply", axum::routing::post(admin::update_apply))
+        .route("/rs/admin/api/accounts/{id}/unlock-phrase", get(admin::unlock_phrase))
         .route("/rs/admin/api/status", get(admin::status))
         .route("/rs/admin/api/accounts/{id}", axum::routing::patch(admin::account_edit).delete(admin::account_delete))
         .route("/rs/admin/api/accounts/{id}/restart-mt5", axum::routing::post(admin::account_restart))
@@ -2441,10 +3337,10 @@ fn app(state: Shared) -> Router {
         .route("/rs/admin/api/accounts/{id}/loss-limit-release", axum::routing::post(admin::loss_release))
         .route("/rs/admin/api/accounts/{id}/loss-limit-reset", axum::routing::post(admin::loss_reset))
         .route("/rs/admin/api/telegram/chats", get(admin::telegram_chats))
-        .route("/rs/admin/api/wallets", axum::routing::put(admin::wallets_put))
+        .route("/rs/admin/api/wallets", axum::routing::put(admin::wallets_put).get(admin::wallets_get))
+        .route("/rs/admin/api/wallets/bank", axum::routing::post(admin::wallets_bank))
         .route("/rs/admin/api/update", get(admin::update_summary))
         .route("/rs/admin/api/update/source", get(admin::update_source_get).put(admin::update_source_put))
-        .route("/rs/admin/api/telegram/updates", get(admin::telegram_updates))
         .route("/rs/mt5/config", axum::routing::post(|State(s): State<Shared>| async move {
             // 🖥 config.ini · 프리셋 만들기 (src/mt5.rs) - data/rust_mt5.on 이 없으면 409 → Python 이 직접
             if !mt5run::enabled(&s.data) { return err(StatusCode::CONFLICT, "rust_mt5 꺼짐"); }
@@ -2499,6 +3395,34 @@ fn app(state: Shared) -> Router {
                 }
             }
             Json(json!({"days": days, "groups": groups, "fine": fine, "out": out})).into_response()
+        }))
+        .route("/rs/debug/wxcmd", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(json!({"out": weather::cmd(&s.data, &s.http, v["arg"].as_str().unwrap_or("")).await})).into_response()
+        }))
+        .route("/rs/debug/wxbtn", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
+            Json(json!({"ans": weather::button(&s.data, &s.http, &s.http, &base, "T", "777", v["d"].as_str().unwrap_or(""), &v["msg"]).await})).into_response()
+        }))
+        .route("/rs/debug/notes", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(json!({"out": tgcmd::notes_cmd(&s.data, v["arg"].as_str().unwrap_or(""))})).into_response()
+        }))
+        .route("/rs/debug/ktr7", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let base = std::env::var("TRADEROS_TG_API").unwrap_or_default();
+            let mid = v.get("mid").cloned().filter(|x| !x.is_null());
+            Json(json!({"ok": ktrbrief::cmd(&s.data, &s.http, &s.http, &base, "T", "777", v["arg"].as_str().unwrap_or(""), mid).await})).into_response()
+        }))
+        .route("/rs/debug/size", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(json!({"text": en::cmd_size(&s.data, v["arg"].as_str().unwrap_or(""))})).into_response()
+        }))
+        .route("/rs/debug/fcm", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let r = fcm::send(&s.data, &s.http, v["title"].as_str().unwrap_or(""), v["body"].as_str().unwrap_or(""), v["payload"].as_str().unwrap_or("{}")).await;
+            Json(match r { fcm::Sent::Ok => json!({"ok": true}), fcm::Sent::Before(e) => json!({"before": e}), fcm::Sent::After(e) => json!({"after": e}) }).into_response()
         }))
         .route("/rs/debug/batch", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
@@ -3024,6 +3948,7 @@ async fn main() {
         std::process::exit(sv::main().await);
     }
     let port: u16 = arg("--port").and_then(|p| p.parse().ok()).unwrap_or(8200);
+    front::RS_PORT.store(port, std::sync::atomic::Ordering::SeqCst);
     let data = PathBuf::from(arg("--data").unwrap_or_else(|| "data".into()));
     // 연결을 다시 쓰지 않음 - Python 이 오류(500) 답 뒤 닫은 연결로 다음 부탁(알림 · 저장)이 끊기던 것 (이 PC 안이라 새로 잇는 비용은 거의 없음)
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).pool_max_idle_per_host(0).build().expect("http client");
@@ -3096,7 +4021,16 @@ async fn main() {
     if let (Some(bind), Some(to)) = (arg("--front"), arg("--front-to")) {
         tokio::spawn(front::serve(bind, to, data.clone()));
     }
+    // 🛠 관리 화면 :8100 (src/adminport.rs) - data/rust_admin_port.on 일 때만 (Python 관리 앱은 8101 로)
+    tokio::spawn(adminport::run(data.clone()));
+    // 🧭 잠금 켠 계좌의 MT5 · 워커 (src/acct.rs) - data/rust_acct.on 일 때만 (Python 은 그때 직접 안 켬)
+    tokio::spawn(acct::boot(data.clone(), reqwest::Client::new()));
+    if nopy() {
+        tokio::spawn(rg::stats_loop(data.clone()));      // 장 성격 과거 통계 (Python regime.stats_loop 대신)
+    }
     srvinfo::mark_start();
+    acct::started_at();
+    let _ = lockx::DATA.set(data.clone());
     let state = Arc::new(AppState { data, started: Instant::now(), http });
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = match tokio::net::TcpListener::bind(addr).await {

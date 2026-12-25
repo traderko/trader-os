@@ -97,7 +97,7 @@ fn g(x: f64) -> String {
     crate::pyfmt::g(x)
 }
 
-fn label_of(st: &Value, key: &str) -> String {
+pub(crate) fn label_of(st: &Value, key: &str) -> String {
     let x = crate::zn::group_info(st, key);
     x.get("label").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_else(|| key.to_string())
 }
@@ -705,9 +705,18 @@ pub async fn ktr_table(c: &Ctx<'_>, cid: &str, args: &str, mid: Option<&Value>) 
         sym = keys.first().cloned().unwrap_or_default();
     }
     let (d, an) = (c.data.to_path_buf(), o.account.clone());
-    let Some((aid, _)) = tokio::task::spawn_blocking(move || account(&d, an.as_deref())).await.ok().flatten() else { return false };
-    let Some(t) = crate::sess::ktr_table_web(c.data, c.http, c.st, aid, &sym, now_s()).await else { return false };
-    let Some(text) = table_text(c.st, &t) else { return false };
+    let Some((aid, _)) = tokio::task::spawn_blocking(move || account(&d, an.as_deref())).await.ok().flatten() else {
+        if crate::nopy() {
+            say(c, cid, "계좌를 찾지 못했습니다.", None).await;
+            return true;
+        }
+        return false;
+    };
+    let text = match crate::sess::ktr_table_web(c.data, c.http, c.st, aid, &sym, now_s()).await.and_then(|t| table_text(c.st, &t)) {
+        Some(t) => t,
+        None if crate::nopy() => "❌ KTR 을 구하지 못했습니다 (MT5 봉을 받지 못했어요)".to_string(),   // 🦀 Python 없이 - 오류 글만
+        None => return false,
+    };
     let markup = table_markup(c.st, &sym, &o.src);
     match mid {
         Some(m) if !m.is_null() => edit(c, cid, m, &text, Some(markup)).await,

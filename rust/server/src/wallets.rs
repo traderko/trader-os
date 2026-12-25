@@ -127,7 +127,7 @@ fn s_of(v: &Value) -> String {
 }
 
 // ── 설정 ──
-fn settings(data: &Path) -> Value {
+pub(crate) fn settings(data: &Path) -> Value {
     std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
 
@@ -594,6 +594,7 @@ struct Asset {
     asset: String,
     amount: f64,
     usdt: Option<f64>,
+    wh: Vec<&'static str>,      // 바이낸스: 현물 · 펀딩 (관리 화면 JSON 용)
 }
 
 struct Bn {
@@ -602,6 +603,8 @@ struct Bn {
     assets: Vec<Asset>,
     total: f64,
     deps: Vec<(i64, String, String, f64)>,      // 완료된 입금 (시각, 코인, 네트워크, 양)
+    deps_json: Vec<Value>,                      // 입금 전부 (관리 화면 JSON - Python binance() 의 deposits 모양)
+    configured: bool,
 }
 
 fn fl(v: Option<&Value>) -> Option<f64> {
@@ -613,11 +616,12 @@ fn fl(v: Option<&Value>) -> Option<f64> {
 }
 
 async fn binance_view(data: &Path, http: &reqwest::Client, raw: &Value, px: &std::collections::HashMap<String, f64>) -> Option<Bn> {
-    let mut out = Bn { ok: false, error: String::new(), assets: vec![], total: 0.0, deps: vec![] };
+    let mut out = Bn { ok: false, error: String::new(), assets: vec![], total: 0.0, deps: vec![], deps_json: vec![], configured: false };
     let Some((k, s)) = binance_keys(data, raw) else {
         out.error = "키 없음 (관리 화면 '지갑' 탭에서 넣으세요)".into();
         return Some(out);
     };
+    out.configured = true;
     let (a, b, c) = tokio::join!(signed(http, &k, &s, "GET", "/api/v3/account", "omitZeroBalances=true"),
                                  signed(http, &k, &s, "POST", "/sapi/v1/asset/get-funding-asset", ""),
                                  signed(http, &k, &s, "GET", "/sapi/v1/capital/deposit/hisrec", "limit=10"));
@@ -635,7 +639,7 @@ async fn binance_view(data: &Path, http: &reqwest::Client, raw: &Value, px: &std
     if !spot.is_object() {
         return None;
     }
-    let mut amounts: Vec<(String, f64, Vec<&str>)> = vec![];
+    let mut amounts: Vec<(String, f64, Vec<&'static str>)> = vec![];
     let spot_rows = match spot.get("balances") { Some(Value::Array(x)) => x.clone(), Some(x) if !truthy(Some(x)) => vec![], None => vec![], _ => return None };
     let fund_rows = match &funding { Value::Array(x) => x.clone(), x if !truthy(Some(x)) => vec![], _ => return None };
     for (where_, rows, keys) in [("현물", spot_rows, &["free", "locked"][..]), ("펀딩", fund_rows, &["free", "locked", "freeze", "withdrawing"][..])] {
@@ -654,7 +658,7 @@ async fn binance_view(data: &Path, http: &reqwest::Client, raw: &Value, px: &std
             }
         }
     }
-    let mut assets: Vec<Asset> = amounts.into_iter().map(|(a, v, _)| Asset { usdt: usdt_of(&a, v, px), asset: a, amount: v }).collect();
+    let mut assets: Vec<Asset> = amounts.into_iter().map(|(a, v, wh)| Asset { usdt: usdt_of(&a, v, px), asset: a, amount: v, wh }).collect();
     assets.sort_by(|x, y| (-(x.usdt.unwrap_or(0.0))).partial_cmp(&-(y.usdt.unwrap_or(0.0))).unwrap_or(std::cmp::Ordering::Equal));
     out.total = fsum(assets.iter().map(|x| x.usdt.unwrap_or(0.0)));
     out.assets = assets;
@@ -663,6 +667,9 @@ async fn binance_view(data: &Path, http: &reqwest::Client, raw: &Value, px: &std
         let st = match d.get("status") { None => 0, Some(v) => match crate::pyfmt::int(v)? { Ok(i) => i, Err(()) => return None } };
         let t = match d.get("insertTime") { Some(v) if truthy(Some(v)) => match crate::pyfmt::int(v)? { Ok(i) => i, Err(()) => return None }, _ => 0 };
         let amt_v = fl(d.get("amount"))?;
+        let id = match d.get("id") { Some(v) if truthy(Some(v)) => crate::settings::py_str(v), _ => match d.get("txId") { None | Some(Value::Null) => "None".into(), Some(v) => crate::settings::py_str(v) } };
+        out.deps_json.push(json!({"id": id, "coin": d.get("coin").cloned().unwrap_or(Value::Null), "network": d.get("network").cloned().unwrap_or(Value::Null),
+                                  "amount": amt_v, "time": t.div_euclid(1000), "done": st == 1}));
         if st == 1 {
             out.deps.push((t.div_euclid(1000), crate::settings::py_str(d.get("coin").unwrap_or(&Value::Null)), crate::settings::py_str(d.get("network").unwrap_or(&Value::Null)), amt_v));
         }
@@ -684,6 +691,8 @@ struct Mv {
     ok: bool,
     equity: f64,
     cur: String,
+    bal: f64,
+    margin: f64,
 }
 
 struct Bk {
@@ -759,13 +768,8 @@ fn asset_lines(assets: &[Asset]) -> Vec<String> {
                                   match a.usdt { Some(v) if !stable(&a.asset) => format!(" ≈ {}", fc(v, 2, false)), _ => String::new() })).collect()
 }
 
-/// 전체 글 - None = Python 에게
-async fn view_text(data: &Path, http: &reqwest::Client) -> Option<String> {
-    let st = settings(data);
-    let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return None };
-    let banks = banks_view(data, &st)?;
-    let lst = list(&raw);
-    let px = prices(http).await;
+/// 잠금을 켠 MT5 계좌의 평가금 (wallets._mt5) - None = Python 에게
+async fn mt5_list(data: &Path, http: &reqwest::Client) -> Option<Vec<Mv>> {
     let d = data.to_path_buf();
     let accs: Vec<(i64, String)> = tokio::task::spawn_blocking(move || -> Option<Vec<(i64, String)>> {
         let c = rusqlite::Connection::open_with_flags(d.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
@@ -773,7 +777,7 @@ async fn view_text(data: &Path, http: &reqwest::Client) -> Option<String> {
         let v = q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))).ok()?.collect::<Result<Vec<_>, _>>().ok()?;
         v.into_iter().map(|(a, n)| n.map(|n| (a, n))).collect()
     }).await.ok().flatten()?;
-    let mt5_f = join_all(accs.iter().map(|(aid, num)| {
+    let v = join_all(accs.iter().map(|(aid, num)| {
         let (aid, num) = (*aid, num.clone());
         async move {
             match crate::gd::wget(http, aid, "/account-info", 5).await {
@@ -781,24 +785,43 @@ async fn view_text(data: &Path, http: &reqwest::Client) -> Option<String> {
                     crate::equity::observe(aid, &info);
                     let cur = match info.get("currency") { Some(Value::String(s)) if !s.is_empty() => Some(s.clone()), Some(v) if !truthy(Some(v)) => Some("USD".into()), None => Some("USD".into()), _ => None };
                     let eq = fl(info.get("equity"));
-                    let ok2 = fl(info.get("balance")).is_some() && fl(info.get("margin")).is_some();
-                    match (cur, eq, ok2) { (Some(c), Some(e), true) => Some(Mv { num, ok: true, equity: e, cur: c }), _ => None }
+                    match (cur, eq, fl(info.get("balance")), fl(info.get("margin"))) { (Some(c), Some(e), Some(b), Some(m)) => Some(Mv { num, ok: true, equity: e, cur: c, bal: b, margin: m }), _ => None }
                 }
-                None => Some(Mv { num, ok: false, equity: 0.0, cur: String::new() }),
+                None => Some(Mv { num, ok: false, equity: 0.0, cur: String::new(), bal: 0.0, margin: 0.0 }),
             }
         }
-    }).collect());
+    }).collect()).await;
+    v.into_iter().collect()
+}
+
+/// 전체 글 - None = Python 에게
+async fn view_text(data: &Path, http: &reqwest::Client) -> Option<String> {
+    // 🏦 은행 - CODEF 를 새로 부를 차례면 Rust 가 부르고 (banks.refresh_codef · src/codef.rs), hook_token 이 없으면 만듦 (banks.cfg)
+    if !data.join("rust_codef.off").exists() {
+        crate::codef::refresh(data, http, true).await?;          // summary(refresh=True) → banks.summary(force=True)
+        let st0 = settings(data);
+        let need = match st0.get("banks") { Some(Value::Object(m)) => !truthy(m.get("hook_token")), None | Some(Value::Null) => true, Some(v) => !truthy(Some(v)) };
+        if need {
+            crate::codef::cfg(data)?;
+        }
+    }
+    let st = settings(data);
+    let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return None };
+    let banks = banks_view(data, &st)?;
+    let lst = list(&raw);
+    let px = prices(http).await;
+    let mt5_f = mt5_list(data, http);
     let wal_f = join_all(lst.iter().map(|w| balances(http, w)).collect());
     let (bn, krw, mt5, wres) = tokio::join!(binance_view(data, http, &raw, &px), krw_rate(http), mt5_f, wal_f);
     let bn = bn?;
-    let mt5: Vec<Mv> = mt5.into_iter().collect::<Option<_>>()?;
+    let mt5: Vec<Mv> = mt5?;
     let mut ws: Vec<Wv> = vec![];
     for (w, r) in lst.iter().zip(wres) {
         let vals = r.ok()?;                           // 지갑 오류 글은 Python 과 다름 → Python
         let mut assets = vec![];
         for (a, v) in vals {
             if v > if stable(&a) { 0.005 } else { 1e-8 } {
-                assets.push(Asset { usdt: usdt_of(&a, v, &px), asset: a, amount: v });
+                assets.push(Asset { usdt: usdt_of(&a, v, &px), asset: a, amount: v, wh: vec![] });
             }
         }
         let total = fsum(assets.iter().map(|x| x.usdt.unwrap_or(0.0)));
@@ -994,9 +1017,17 @@ fn sub_cmd(data: &Path, w: &[&str]) -> Sub {
 
 /// /잔고 은행 이름 금액 · /잔고 은행 이름 삭제 (banks.set_manual)
 fn bank_cmd(data: &Path, st: &Value, w: &[&str]) -> Sub {
-    let braw = match st.get("banks") { None | Some(Value::Null) => Map::new(), Some(v) if !truthy(Some(v)) => Map::new(), Some(Value::Object(m)) => m.clone(), _ => return Sub::Py };
+    let mut braw = match st.get("banks") { None | Some(Value::Null) => Map::new(), Some(v) if !truthy(Some(v)) => Map::new(), Some(Value::Object(m)) => m.clone(), _ => return Sub::Py };
     if !truthy(braw.get("hook_token")) {
-        return Sub::Py;                                // banks.cfg() 가 hook_token 을 만들어 저장
+        // banks.cfg() 가 hook_token 을 만들어 저장 (src/codef.rs cfg 와 같음)
+        if data.join("rust_codef.off").exists() || crate::codef::cfg(data).is_none() {
+            return Sub::Py;
+        }
+        let st2 = settings(data);
+        braw = match st2.get("banks") { Some(Value::Object(m)) => m.clone(), _ => return Sub::Py };
+        if !truthy(braw.get("hook_token")) {
+            return Sub::Py;
+        }
     }
     let raw_manual: Vec<Value> = match braw.get("manual") { None | Some(Value::Null) => vec![], Some(v) if !truthy(Some(v)) => vec![], Some(Value::Array(a)) => a.clone(), _ => return Sub::Py };
     // cfg()["manual"]
@@ -1139,9 +1170,19 @@ fn key_ok(s: &str) -> bool {
 
 /// PUT /api/wallets (CODEF 키는 Python - 은행 연결 상태가 Python 메모리에 있음). None = Python 에게 (아무것도 안 바꿈)
 pub(crate) fn admin_put(data: &Path, b: &Map<String, Value>) -> Option<Value> {
-    if ["codef_clear", "codef_keys"].iter().any(|k| truthy(b.get(*k))) {
+    // CODEF 키 (banks.clear_codef · set_codef_keys) - 빈 칸 오류(400)는 Python 에게 (아무것도 안 바꾼 채로)
+    let codef: Option<Option<(String, String, String)>> = if data.join("rust_codef.off").exists() && ["codef_clear", "codef_keys"].iter().any(|k| truthy(b.get(*k))) {
         return None;
-    }
+    } else if truthy(b.get("codef_clear")) {
+        Some(None)
+    } else if let Some(k) = b.get("codef_keys").filter(|v| truthy(Some(v))) {
+        let g = |n: &str| -> Option<String> { match k.get(n) { Some(Value::String(x)) => Some(x.clone()), None | Some(Value::Null) => Some(String::new()), _ => None } };
+        let (a, s2, c) = (g("client_id")?, g("client_secret")?, g("public_key")?);
+        if !k.is_object() || a.trim_matches(crate::tgset::py_space).is_empty() || s2.trim_matches(crate::tgset::py_space).is_empty() || c.split(crate::tgset::py_space).all(|x| x.is_empty()) {
+            return None;
+        }
+        Some(Some((a, s2, c)))
+    } else { None };
     let pys = |v: Option<&Value>| -> Option<String> { match v { Some(x) if truthy(Some(x)) => x.as_str().map(|s| s.trim_matches(crate::tgset::py_space).to_string()), _ => Some(String::new()) } };
     // ── 먼저 전부 확인 (하나라도 틀리면 Python 이 처음부터) ──
     let bin = if truthy(b.get("binance_clear")) { Some(None) } else if truthy(b.get("binance_key")) || truthy(b.get("binance_secret")) {
@@ -1219,6 +1260,11 @@ pub(crate) fn admin_put(data: &Path, b: &Map<String, Value>) -> Option<Value> {
         }
         crate::settings::update(data, &json!({"wallets": cur}), false, None).ok()?;
     }
+    match codef {
+        Some(None) => crate::codef::clear(data)?,
+        Some(Some((a, s2, c))) => crate::codef::set_keys(data, &a, &s2, &c).ok()?,
+        None => {}
+    }
     if let Some(out) = manual {
         let mut cur = sect_of(&settings(data), "banks")?;
         cur.insert("manual".into(), Value::Array(out));
@@ -1233,5 +1279,107 @@ pub(crate) fn admin_put(data: &Path, b: &Map<String, Value>) -> Option<Value> {
         cur.insert("notify".into(), json!(truthy(Some(n))));
     }
     crate::settings::update(data, &json!({"wallets": cur}), false, None).ok()?;
+    cache_clear();
     admin_cfg(data)
+}
+
+
+// ── 🛠 관리 화면 지갑 탭 GET /api/wallets 의 data (services/wallets.py summary - 같은 JSON 모양) ──
+static SUM_CACHE: std::sync::Mutex<Option<(f64, Value)>> = std::sync::Mutex::new(None);
+
+/// 잔고 캐시 비움 (wallets._cache.clear() 와 같은 때)
+pub(crate) fn cache_clear() {
+    *SUM_CACHE.lock().unwrap() = None;
+}
+
+/// Python sum - 실수가 하나라도 있으면 실수 (3.12 보정 합) · 아니면 정수
+fn psum(xs: &[(f64, bool)]) -> (f64, bool) {
+    (fsum(xs.iter().map(|x| x.0)), xs.iter().any(|x| x.1))
+}
+
+fn pnum(x: (f64, bool)) -> Value {
+    if x.1 { json!(x.0) } else { json!(x.0 as i64) }
+}
+
+fn asset_json(a: &Asset, wh: bool) -> Value {
+    let mut m = Map::new();
+    m.insert("asset".into(), json!(a.asset));
+    m.insert("amount".into(), json!(a.amount));
+    if wh {
+        m.insert("where".into(), json!(a.wh));
+    }
+    m.insert("usdt".into(), match a.usdt { Some(v) => json!(v), None => Value::Null });
+    Value::Object(m)
+}
+
+/// 자산 usdt 합 - (usdt or 0)
+fn usdt_sum(assets: &[Asset]) -> (f64, bool) {
+    psum(&assets.iter().map(|x| match x.usdt { Some(v) => (v, true), None => (0.0, false) }).collect::<Vec<_>>())
+}
+
+/// None = Python 에게 (지갑 오류 글 · 모양이 이상한 응답 등)
+pub(crate) async fn admin_summary(data: &Path, http: &reqwest::Client, refresh: bool) -> Option<Value> {
+    if !refresh {
+        if let Some((at, v)) = SUM_CACHE.lock().unwrap().clone() {
+            if at > now_f() - 60.0 {
+                return Some(v);
+            }
+        }
+    }
+    let st = settings(data);
+    let raw = match st.get("wallets") { Some(v @ Value::Object(_)) => v.clone(), None | Some(Value::Null) => json!({}), Some(v) if !truthy(Some(v)) => json!({}), _ => return None };
+    crate::codef::raw(data)?;
+    let lst = list(&raw);
+    let notify = truthy(Some(raw.get("notify").unwrap_or(&json!(true))));
+    let px = prices(http).await;
+    let wal_f = join_all(lst.iter().map(|w| balances(http, w)).collect());
+    let (bn, krw, mt5, wres) = tokio::join!(binance_view(data, http, &raw, &px), krw_rate(http), mt5_list(data, http), wal_f);
+    let bn = bn?;
+    let mt5 = mt5?;
+    let mut ws = vec![];
+    let mut wtot = vec![];
+    for (w, r) in lst.iter().zip(wres) {
+        let vals = r.ok()?;                           // 지갑 오류 글은 Python 과 다름 → Python
+        let mut assets = vec![];
+        for (a, v) in vals {
+            if v > if stable(&a) { 0.005 } else { 1e-8 } {
+                assets.push(Asset { usdt: usdt_of(&a, v, &px), asset: a, amount: v, wh: vec![] });
+            }
+        }
+        let t = usdt_sum(&assets);
+        wtot.push(t);
+        let label = if w.label.is_empty() { short(&w.addr) } else { w.label.clone() };
+        ws.push(json!({"network": w.net, "network_name": net_name(w.net), "address": w.addr, "label": label, "ok": true, "error": "",
+                       "assets": assets.iter().map(|a| asset_json(a, false)).collect::<Vec<_>>(), "total_usdt": pnum(t)}));
+    }
+    let bn_total = if bn.ok { usdt_sum(&bn.assets) } else { (0.0, true) };
+    let bn_json = json!({"configured": bn.configured, "ok": bn.ok, "error": bn.error, "assets": bn.assets.iter().map(|a| asset_json(a, true)).collect::<Vec<_>>(),
+                         "total_usdt": pnum(bn_total), "deposits": bn.deps_json});
+    let mt5_json: Vec<Value> = mt5.iter().map(|m| if m.ok {
+        json!({"account_number": m.num, "ok": true, "equity": m.equity, "balance": m.bal, "margin": m.margin, "currency": m.cur})
+    } else {
+        json!({"account_number": m.num, "ok": false, "equity": 0.0, "currency": ""})
+    }).collect();
+    // 은행 (원화) - 맨 끝에 (CODEF 를 부르면 banks_state.json 을 씀)
+    let bk = crate::codef::summary(data, http, refresh).await?;
+    // 합계 (Python 과 같은 순서 · 같은 정수/실수)
+    let first = if bn.ok { bn_total } else { (0.0, false) };
+    let ws_sum = psum(&wtot);
+    let total = (first.0 + ws_sum.0, first.1 || ws_sum.1);
+    let mt5_total = psum(&mt5.iter().filter(|m| m.ok).map(|m| (m.equity, true)).collect::<Vec<_>>());
+    let bank_krw = (bk["total_krw"].as_f64()?, bk["total_krw"].is_f64());
+    let k = krw.filter(|k| *k != 0.0);
+    let bank_usdt = match k { Some(k) => bank_krw.0 / k, None => 0.0 };
+    let grand = total.0 + mt5_total.0 + bank_usdt;
+    let out = json!({
+        "binance": bn_json, "wallets": ws, "mt5": mt5_json, "banks": bk["banks"], "total_usdt": pnum(total), "mt5_total": pnum(mt5_total),
+        "bank_krw": pnum(bank_krw), "bank_usdt": bank_usdt,
+        "wallet_pct": if mt5_total.0 > 0.0 { json!(total.0 / mt5_total.0 * 100.0) } else { Value::Null },
+        "grand_usdt": grand, "krw_rate": match krw { Some(x) => json!(x), None => Value::Null },
+        "total_krw": match k { Some(k) => json!(total.0 * k), None => Value::Null },
+        "grand_krw": match k { Some(k) => json!((total.0 + mt5_total.0) * k + bank_krw.0), None => Value::Null },
+        "notify": notify, "at": now_f() as i64,
+    });
+    *SUM_CACHE.lock().unwrap() = Some((now_f(), out.clone()));
+    Some(out)
 }

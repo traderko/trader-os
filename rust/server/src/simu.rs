@@ -127,3 +127,206 @@ pub async fn run(data: &Path, http: &reqwest::Client, aid: i64, account_number: 
                 "balance": g("balance"), "leverage": g("leverage"), "digits": g("digits"), "contract_size": g("contract_size"),
                 "volume_min": g("volume_min"), "volume_step": g("volume_step"), "today_total": total, "title": title, "lines": lines, "extra": extra}))
 }
+
+// ── 📊 POST /accounts/{n}/simulate-trades (services/simulate.py simulate_trades) ──
+
+pub enum Sim {
+    Ok(Value),
+    Bad(&'static str),
+    Py,
+}
+
+fn to_int(x: &Value) -> Option<i64> {
+    match x {
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.is_finite()).map(|f| f.trunc() as i64)),
+        Value::String(_) => crate::pyfmt::int(x)?.ok(),
+        _ => None,
+    }
+}
+
+/// float(x) - None = TypeError/ValueError (400)
+fn to_float(x: &Value) -> Option<f64> {
+    match x {
+        Value::Number(n) => n.as_f64(),
+        Value::Bool(b) => Some(*b as i64 as f64),
+        Value::String(_) => crate::pyfmt::float(x)?.ok(),
+        _ => None,
+    }
+}
+
+struct T {
+    sym: String,
+    side: Option<String>,
+    vol: f64,
+    po: f64,
+    profit: Option<f64>,
+    comm: Option<f64>,
+    ot: String,
+    ct: String,
+}
+
+/// DB 시각 → 비교용 (마이크로초까지 채움)
+fn tkey(s: &str) -> String {
+    let t = s.replace('T', " ");
+    let (a, b) = t.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((t.clone(), String::new()));
+    format!("{a}.{:0<6}", b.chars().take(6).collect::<String>())
+}
+
+pub async fn simulate_trades(data: &Path, http: &reqwest::Client, account_number: &str, body: &Value) -> Sim {
+    let Value::Object(b) = body else { return Sim::Py };
+    let (d0, an0) = (data.to_path_buf(), account_number.to_string());
+    let has = tokio::task::spawn_blocking(move || -> Option<bool> {
+        let c = rusqlite::Connection::open_with_flags(d0.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        Some(c.query_row("SELECT 1 FROM accounts WHERE account_number = ?", [&an0], |_| Ok(())).is_ok())
+    }).await.ok().flatten();
+    if has != Some(true) {
+        return Sim::Py;                                 // 없는 계좌 - Python 이 (예전과 같은 오류)
+    }
+    let ids: Vec<i64> = match b.get("trade_ids") {
+        Some(Value::Array(a)) => match a.iter().map(to_int).collect::<Option<Vec<_>>>() { Some(v) => v.into_iter().take(2000).collect(), None => return Sim::Py },
+        Some(v) if crate::pyfmt::truthy(Some(v)) => return Sim::Py,
+        _ => vec![],
+    };
+    let mraw: Vec<Value> = match b.get("mults") {
+        Some(Value::Array(a)) if !a.is_empty() => a.clone(),
+        Some(v) if crate::pyfmt::truthy(Some(v)) => return Sim::Py,
+        _ => vec![json!(2), json!(5), json!(10)],
+    };
+    let mut mults = vec![];
+    for x in &mraw {
+        let Some(f) = to_float(x) else { return Sim::Bad("배수는 숫자로 넣어 주세요.") };
+        if 0.0 < f && f <= 1000.0 {
+            mults.push(f);
+        }
+    }
+    mults.truncate(6);
+    if ids.is_empty() {
+        return Sim::Bad("거래를 하나 이상 고르세요.");
+    }
+    let (d, an, idv) = (data.to_path_buf(), account_number.to_string(), ids.clone());
+    let got = tokio::task::spawn_blocking(move || -> Option<Option<(i64, Vec<T>)>> {
+        let c = rusqlite::Connection::open_with_flags(d.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let aid: Option<i64> = c.query_row("SELECT id FROM accounts WHERE account_number = ?", [&an], |r| r.get(0)).ok();
+        let Some(aid) = aid else { return Some(None) };
+        let mut uniq = idv.clone();
+        uniq.sort();
+        uniq.dedup();
+        let mut out = vec![];
+        for ch in uniq.chunks(500) {
+            let sql = format!("SELECT symbol, position, volume, price_open, profit, commission, open_time, close_time FROM trades WHERE account_id = ? AND id IN ({}) ORDER BY id",
+                              vec!["?"; ch.len()].join(","));
+            let mut q = c.prepare(&sql).ok()?;
+            let mut params: Vec<i64> = vec![aid];
+            params.extend(ch);
+            let rows = q.query_map(rusqlite::params_from_iter(params.iter()), |r| Ok((
+                r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<f64>>(2)?, r.get::<_, Option<f64>>(3)?,
+                r.get::<_, Option<f64>>(4)?, r.get::<_, Option<f64>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?))).ok()?
+                .collect::<Result<Vec<_>, _>>().ok()?;
+            for (sym, side, vol, po, profit, comm, ot, ct) in rows {
+                let (Some(ot), Some(ct)) = (ot, ct) else { continue };
+                out.push(T { sym: sym?, side, vol: vol?, po: po?, profit, comm, ot, ct });
+            }
+        }
+        Some(Some((aid, out)))
+    }).await.ok().flatten();
+    let Some(Some((aid, mut trades))) = got else { return Sim::Py };
+    if trades.is_empty() {
+        return Sim::Ok(json!({"count": 0, "results": []}));
+    }
+    trades.sort_by(|a, b| tkey(&a.ct).cmp(&tkey(&b.ct)));
+    let net = |t: &T| t.profit.unwrap_or(0.0) + t.comm.unwrap_or(0.0);
+    let info = match crate::gd::wget(http, aid, "/account-info", 4).await { Some(v @ Value::Object(_)) => v, Some(_) => return Sim::Py, None => json!({}) };
+    if info.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
+        crate::equity::observe(aid, &info);
+    }
+    let bal = info.get("balance").cloned().unwrap_or(Value::Null);
+    let free = info.get("margin_free").cloned().unwrap_or(Value::Null);
+    // 종목별 1랏 증거금
+    let mut syms: Vec<String> = trades.iter().map(|t| t.sym.clone()).collect();
+    syms.sort();
+    syms.dedup();
+    let mut per_lot = serde_json::Map::new();
+    for sym in &syms {
+        let ts: Vec<&T> = trades.iter().filter(|t| &t.sym == sym).collect();
+        let vs = fsum(ts.iter().map(|t| t.vol));
+        if vs == 0.0 {
+            return Sim::Py;
+        }
+        let avg = fsum(ts.iter().map(|t| t.po * t.vol)) / vs;
+        let side = ts[0].side.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "BUY".into());
+        let url = format!("http://127.0.0.1:{}/calc", crate::WORKER_PORT_BASE + aid);
+        let q = [("symbol", sym.clone()), ("side", side), ("volume", "1".into()), ("price_open", crate::backup::py_float(avg))];
+        let m = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            let r = http.get(&url).query(&q).send().await.ok()?;
+            if r.status().as_u16() != 200 {
+                return None;
+            }
+            r.json::<Value>().await.ok()
+        }).await.ok().flatten();
+        let v = match m { Some(Value::Object(o)) => o.get("margin").cloned().unwrap_or(Value::Null), Some(_) => return Sim::Py, None => Value::Null };
+        per_lot.insert(sym.clone(), v);
+    }
+    let lot_of = |s: &str| -> Option<f64> { per_lot.get(s).and_then(|v| if v.is_null() { Some(0.0) } else { v.as_f64() }) };
+    let mut events: Vec<(String, i32, f64, f64)> = vec![];
+    for t in &trades {
+        let Some(pl) = lot_of(&t.sym) else { return Sim::Py };
+        let m = pl * t.vol;
+        events.push((tkey(&t.ot), 1, t.vol, m));
+        events.push((tkey(&t.ct), -1, t.vol, m));
+    }
+    events.sort_by(|a, b| (a.0.as_str(), a.1).cmp(&(b.0.as_str(), b.1)));
+    let (mut cl, mut cm, mut pl_, mut pm) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for (_, dd, v, m) in &events {
+        cl += *dd as f64 * v;
+        cm += *dd as f64 * m;
+        pl_ = pl_.max(cl);
+        pm = pm.max(cm);
+    }
+    let margin_known = trades.iter().all(|t| crate::pyfmt::truthy(per_lot.get(&t.sym)));
+    let (mut eq, mut peak, mut dd) = (0.0f64, 0.0f64, 0.0f64);
+    for t in &trades {
+        eq += net(t);
+        peak = peak.max(eq);
+        dd = dd.max(peak - eq);
+    }
+    let total = fsum(trades.iter().map(net));
+    let worst = trades.iter().map(net).fold(f64::INFINITY, f64::min);
+    let best = trades.iter().map(net).fold(f64::NEG_INFINITY, f64::max);
+    let lots = fsum(trades.iter().map(|t| t.vol));
+    let prof = fsum(trades.iter().map(|t| t.profit.unwrap_or(0.0)));
+    let fee = fsum(trades.iter().map(|t| t.comm.unwrap_or(0.0)));
+    let bal_f = if crate::pyfmt::truthy(Some(&bal)) { match bal.as_f64() { Some(x) => Some(x), None => return Sim::Py } } else { None };
+    let used = info.get("margin").cloned().unwrap_or(Value::Null);
+    let mut ks = vec![1.0];
+    ks.extend(mults.iter().copied().filter(|x| *x != 1.0));
+    let mut results = vec![];
+    for k in ks {
+        let mut r = serde_json::Map::new();
+        r.insert("k".into(), json!(k));
+        r.insert("lots".into(), json!(lots * k));
+        r.insert("net".into(), json!(total * k));
+        r.insert("profit".into(), json!(prof * k));
+        r.insert("fee".into(), json!(fee * k));
+        r.insert("max_dd".into(), json!(dd * k));
+        r.insert("worst".into(), json!(worst * k));
+        r.insert("best".into(), json!(best * k));
+        r.insert("peak_lots".into(), json!(pl_ * k));
+        r.insert("peak_margin".into(), if margin_known { json!(pm * k) } else { Value::Null });
+        if let Some(bf) = bal_f {
+            r.insert("pct".into(), json!(total * k / bf * 100.0));
+            r.insert("dd_pct".into(), json!(dd * k / bf * 100.0));
+        }
+        if margin_known && !free.is_null() {
+            let (Some(fr), Some(us)) = (free.as_f64(), if crate::pyfmt::truthy(Some(&used)) { used.as_f64() } else { Some(0.0) }) else { return Sim::Py };
+            r.insert("margin_ok".into(), json!(pm * k <= fr + us));
+        }
+        results.push(Value::Object(r));
+    }
+    let (first, last) = (&trades[0], &trades[trades.len() - 1]);
+    Sim::Ok(json!({
+        "count": trades.len(), "skipped": ids.len() as i64 - trades.len() as i64,
+        "wins": trades.iter().filter(|t| net(t) > 0.0).count(), "losses": trades.iter().filter(|t| net(t) < 0.0).count(),
+        "symbols": syms, "from": crate::iso_utc_pub(Some(first.ot.clone())), "to": crate::iso_utc_pub(Some(last.ct.clone())),
+        "balance": bal, "margin_free": free, "margin_used": used, "margin_per_lot": per_lot, "results": results,
+    }))
+}

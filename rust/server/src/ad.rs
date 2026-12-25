@@ -256,9 +256,7 @@ pub(crate) fn can_open(data: &Path) -> bool {
 }
 
 fn lock_cfg() -> Option<(Value, Vec<String>)> {
-    let g = crate::front::LOCK_CFG.lock().ok()?;
-    let (c, h, at) = g.as_ref()?;
-    if at.elapsed().as_secs() > 600 { None } else { Some((c.clone(), h.clone())) }
+    crate::lockx::fresh_cfg()
 }
 
 /// on_open - 마지막 체결 뒤 '나눠 진입 묶기' + 5초 조용하면 확인
@@ -429,8 +427,7 @@ fn buttons(key: &str, p: &Prop) -> Value {
 async fn send(data: &Path, http: &reqwest::Client, py: &str, title: &str, body: &str, buttons: Option<Value>) {
     let nc = crate::notify::Ctx { data, http, py };
     if !crate::notify::push(&nc, title, body, &json!({"type": "addon"}), buttons.as_ref()).await {
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "addon", "buttons": buttons}))
-            .timeout(std::time::Duration::from_secs(30)).send().await;
+        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "addon", "buttons": buttons}), 30).await;
     }
 }
 

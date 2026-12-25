@@ -16,6 +16,71 @@ pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static LAST_OK: AtomicI64 = AtomicI64::new(0);
 /// Rust 가 직접 처리한 명령 수 (/rs/health)
 pub static HANDLED: AtomicI64 = AtomicI64::new(0);
+static SELF_SAID: AtomicBool = AtomicBool::new(false);
+/// 관리 화면 [chat id 찾기] - 최근 봇에게 말을 건 대화 5개 (telegram_live.recent_chats)
+/// Python telegram_live 가 아는 명령 (모르는 명령은 Python 도 답이 없음 - 그대로 조용히)
+const PY_CMDS: &[&str] = &["/accounts", "/alertroom", "/alerts", "/autosl", "/backup", "/bars", "/batch", "/best", "/bob", "/breakout", "/calc", "/cancel", "/checklist", "/compound", "/condition", "/countertrend", "/donate", "/double", "/edge", "/events", "/flowroom", "/forecast", "/grid", "/grids", "/guide", "/help", "/journal", "/journalroom", "/krw", "/ktr", "/liveroom", "/lock", "/losscause", "/lossrate", "/ma120", "/margin", "/matouch", "/noavg", "/nosl", "/notes", "/oneway", "/phrases", "/pnl", "/pos", "/random", "/reasonroom", "/reasons", "/regime", "/retrace", "/scenario", "/server", "/show", "/sim", "/size", "/squeeze", "/stats", "/target", "/tradechart", "/trail", "/tvroom", "/unlock", "/update", "/wallet", "/weather", "/withdraw", "/zoneroom", "/zones", "/계좌", "/구간120", "/근거", "/근거방", "/기부", "/날씨", "/노트", "/도움말", "/돌파", "/되돌림", "/매물대", "/매물대방", "/목표", "/무작위", "/묶기", "/문구", "/물타기", "/백업", "/베스트", "/복리", "/봉", "/비중", "/서버", "/손실률", "/손익", "/손절없음", "/손절원인", "/수렴", "/시나리오", "/쌍봉", "/알림방", "/역방향", "/예측", "/우위표", "/원웨이", "/원화", "/일지", "/일지방", "/자동손절", "/잔고", "/잠금", "/장기", "/장성격", "/점검표", "/중요도", "/증거금", "/지침", "/지표", "/체결차트", "/출금", "/컨디션", "/통계", "/트레일", "/트뷰방", "/표시", "/현황방", "/흐름방"];
+
+static RECENT: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+/// telegram_live.status - {has_token, last_poll_ok, error, bot}
+static STATUS: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+fn now_f() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// 최근 대화 (새것이 앞 - admin-runtime-state 의 reversed(recent_chats))
+pub fn recent() -> Vec<Value> {
+    RECENT.lock().unwrap().iter().rev().cloned().collect()
+}
+
+pub fn status() -> Value {
+    STATUS.lock().unwrap().clone().unwrap_or_else(|| json!({"has_token": false, "last_poll_ok": null, "error": null, "bot": null}))
+}
+
+fn set_status(k: &str, v: Value) {
+    let mut g = STATUS.lock().unwrap();
+    let st = g.get_or_insert_with(|| json!({"has_token": false, "last_poll_ok": null, "error": null, "bot": null}));
+    st[k] = v;
+}
+
+/// 대화방마다 마지막 메시지 번호 (telegram_live.latest_message) - 실시간 현황 '맨 아래 유지'용
+static LATEST: std::sync::Mutex<Option<std::collections::HashMap<String, i64>>> = std::sync::Mutex::new(None);
+
+pub fn note_message(chat: &str, mid: i64) {
+    let mut g = LATEST.lock().unwrap();
+    let m = g.get_or_insert_with(Default::default);
+    let e = m.entry(chat.to_string()).or_insert(0);
+    if mid > *e {
+        *e = mid;
+    }
+}
+
+pub fn latest_local(chat: &str) -> i64 {
+    LATEST.lock().unwrap().as_ref().and_then(|m| m.get(chat).copied()).unwrap_or(0)
+}
+
+fn note_recent(u: &Value) {
+    if let Some(msg) = u.get("message") {
+        if msg.get("pinned_message").is_none() {
+            if let (Some(c), Some(mid)) = (msg.get("chat").and_then(|c| c.get("id")), msg.get("message_id").and_then(|m| m.as_i64())) {
+                let cs = match c { Value::String(x) => x.clone(), v => v.to_string() };
+                note_message(&cs, mid);
+            }
+        }
+    }
+    let Some(chat) = u.get("message").and_then(|m| m.get("chat")) else { return };
+    let id = match chat.get("id") { Some(Value::String(x)) => x.clone(), Some(v @ Value::Number(_)) => v.to_string(), _ => return };
+    let s = |k: &str| chat.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(String::from);
+    let name = s("title").or_else(|| { let p: Vec<String> = [s("first_name"), s("last_name")].into_iter().flatten().collect(); (!p.is_empty()).then(|| p.join(" ")) }).or_else(|| s("username")).unwrap_or_default();
+    let mut g = RECENT.lock().unwrap();
+    g.retain(|c| c["chat_id"].as_str() != Some(id.as_str()));
+    let n = g.len();
+    if n > 4 {
+        g.drain(..n - 4);
+    }
+    g.push(json!({"chat_id": id, "name": name, "at": now_f()}));
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -40,6 +105,35 @@ async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64, Stri
           v.get("alert_fp").and_then(|c| c.as_str()).unwrap_or("").to_string()))
 }
 
+/// Python 없이 받기 시작 (data/rust_tg_self.on) - 토큰 · 대화방은 settings.json (없으면 .env) · 받을 위치는 저장해 둔 번호
+fn self_takeover(data: &std::path::Path) -> Option<(String, i64, String, String)> {
+    if !data.join("rust_tg_self.on").exists() {
+        return None;
+    }
+    let st = crate::settings::get(data).ok()?;
+    let root = data.parent().unwrap_or(data).to_path_buf();
+    let env = |k: &str| std::env::var(k).ok().filter(|x| !x.is_empty()).unwrap_or_else(|| crate::wallets::env_or_dotenv(&root, k));
+    let token = match st["telegram"].get("bot_token") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => env("TELEGRAM_BOT_TOKEN") }.trim().to_string();
+    let chat = match st["telegram"].get("chat_id") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => env("TELEGRAM_CHAT_ID") }.trim().to_string();
+    if token.is_empty() || chat.is_empty() {
+        return None;
+    }
+    let key = token.split(':').next().unwrap_or("").to_string();
+    let rd = |p: std::path::PathBuf| -> i64 { std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["offsets"][key.as_str()].as_i64()).unwrap_or(0) };
+    let off = rd(data.join("telegram_live.json")).max(rd(data.join("tg_rust_offset.json")));
+    Some((token, off, chat, crate::alerts::fingerprint()))
+}
+
+/// 받은 위치 저장 (Python 없이 다시 켜져도 이어서)
+fn save_offset(data: &std::path::Path, token: &str, off: i64) {
+    let key = token.split(':').next().unwrap_or("");
+    let v = json!({"offsets": {key: off}});
+    let tmp = data.join("tg_rust_offset.json.tmp");
+    if std::fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, data.join("tg_rust_offset.json"));
+    }
+}
+
 /// 보내기 (Python live._send 와 같게: HTML · 링크 미리보기 끔) → 보낸 메시지 번호
 pub(crate) async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str, kb: Option<Value>) -> Option<i64> {
     let mut body = json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
@@ -54,7 +148,9 @@ pub(crate) async fn send(tg: &reqwest::Client, base: &str, token: &str, chat: &s
         eprintln!("[rs tg] 보내기 실패: {}", mask(v.get("description").and_then(|d| d.as_str()).unwrap_or(""), token));
         return None;
     }
-    v.get("result")?.get("message_id")?.as_i64()
+    let m = v.get("result")?.get("message_id")?.as_i64()?;
+    note_message(chat, m);
+    Some(m)
 }
 
 pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
@@ -66,6 +162,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
     let mut offset: i64 = 0;
     let mut last_take: i64 = 0;
     let mut fails = 0u32;
+    let mut self_mode = false;
     loop {
         // 텔레그램에 계속 못 닿으면 (5번 연속) 10분 동안 Python 에게 돌려줌 - 왔다 갔다 하며 메시지가 늦어지지 않게
         if fails >= 5 {
@@ -80,7 +177,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
         if token.is_empty() || now() - last_take > 60 {
             ACTIVE.store(true, Ordering::SeqCst);
             LAST_OK.store(now(), Ordering::SeqCst);
-            match takeover(&http, &py).await {
+            let mut got = takeover(&http, &py).await;
+            self_mode = false;
+            if got.is_none() {
+                got = self_takeover(&data);            // 🦀 Python 이 대답이 없으면 Rust 가 직접 (data/rust_tg_self.on)
+                self_mode = got.is_some();
+                if self_mode && !SELF_SAID.swap(true, Ordering::SeqCst) {
+                    println!("[rs tg] 💬 Python 없이 봇 메시지를 Rust 가 직접 받음");
+                }
+            }
+            match got {
                 Some((t, off, chat, fp)) => {
                     main_chat = chat;
                     alert_ok = fp == crate::alerts::fingerprint();
@@ -88,6 +194,17 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     if t != token {
                         println!("[rs tg] 💬 봇 메시지를 Rust 가 받음 (offset {off})");
                     }
+                    if t != token {
+                        set_status("bot", Value::Null);
+                        if let Ok(r) = tg.get(format!("{}/bot{t}/getMe", std::env::var("TRADEROS_TG_API").unwrap_or_else(|_| "https://api.telegram.org".into()))).timeout(Duration::from_secs(10)).send().await {
+                            if let Ok(me) = r.json::<Value>().await {
+                                if me["ok"].as_bool() == Some(true) {
+                                    set_status("bot", json!(format!("@{}", me["result"]["username"].as_str().unwrap_or(""))));
+                                }
+                            }
+                        }
+                    }
+                    set_status("has_token", json!(!t.is_empty()));
                     token = t;
                     offset = offset.max(off);
                     let b = std::env::var("TRADEROS_TG_API").unwrap_or_else(|_| "https://api.telegram.org".into());
@@ -126,6 +243,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
         };
         if v.get("ok") != Some(&Value::Bool(true)) {
             let d = v.get("description").and_then(|x| x.as_str()).unwrap_or("");
+            set_status("error", json!(mask(d, &token)));
             fails += 1;
             if fails <= 3 || fails % 50 == 0 {
                 eprintln!("[rs tg] getUpdates 실패: {}", mask(d, &token));
@@ -138,8 +256,11 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
         }
         fails = 0;
         LAST_OK.store(now(), Ordering::SeqCst);
+        set_status("last_poll_ok", json!(now_f()));
+        set_status("error", Value::Null);
         for u in v.get("result").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             let Some(id) = u.get("update_id").and_then(|x| x.as_i64()) else { continue };
+            note_recent(&u);
             // Rust 가 직접 처리하는 명령 (src/tgcmd.rs) - 보낸 뒤 Python 에게는 '처리했음' 으로 알림 (Python 은 기록만)
             let mut body = json!({"update": u});
             // 버튼 (src/tgbtn.rs) - 메인 대화방 것만
@@ -194,6 +315,44 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     }
                 }
             }
+            // 🌤 날씨 동네 고르기 · 컨디션 기록 버튼 (src/weather.rs button) - 등록된 대화에서만
+            if body.get("handled").is_none() && !main_chat.is_empty() {
+                if let Some(cb) = u.get("callback_query") {
+                    let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if d.starts_with("wx:") || d.starts_with("cond:") {
+                        let msg = cb.get("message").cloned().unwrap_or(Value::Null);
+                        let cid = msg.get("chat").and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
+                        let ans = if !crate::tgtag::trusted(&data, &main_chat, &cid) { Some("등록된 대화에서만 쓸 수 있습니다".to_string()) } else {
+                            crate::weather::button(&data, &http, &tg, &base, &token, &cid, &d, &msg).await
+                        };
+                        if let Some(ans) = ans {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            body["handled"] = json!(true);
+                            body["sent"] = json!([]);
+                            HANDLED.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                }
+            }
+            // 📈 체결 차트 시간봉 버튼 (src/rc.rs button) - 등록된 대화에서만 · data/rust_tc.off 면 Python
+            if body.get("handled").is_none() && !main_chat.is_empty() && !data.join("rust_tc.off").exists() {
+                if let Some(cb) = u.get("callback_query") {
+                    let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if d.starts_with("tc:") {
+                        let cid = cb.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
+                        let mid = cb.get("message").and_then(|m| m.get("message_id")).and_then(|x| x.as_i64()).unwrap_or(0);
+                        let ans = if !crate::tgtag::trusted(&data, &main_chat, &cid) { "등록된 대화에서만 쓸 수 있습니다".to_string() } else {
+                            crate::rc::button(&data, &http, &py, &token, &base, &cid, &d, mid).await
+                        };
+                        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                        body["handled"] = json!(true);
+                        body["sent"] = json!([]);
+                        HANDLED.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
             // 💬 입력 기다리는 중 (src/tgp.rs) - /unlock · /cancel · 문구 답 · [🔓] 버튼
             if body.get("handled").is_none() && !main_chat.is_empty() && alert_ok && !data.join("rust_tg_pending.off").exists() {
                 let pt = crate::tgp::Tg { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
@@ -226,6 +385,20 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
                         let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
                         if let Some(ans) = crate::tgrid::ma120_button(&gc, &cid, d).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
+                    if !did && d.starts_with("ktr7:") && !data.join("rust_ktr_cmd.off").exists() {
+                        // 📅 최근 7거래일 KTR 버튼 (src/ktrbrief.rs cmd) - 등록된 대화에서만
+                        let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned();
+                        let ans = if !crate::tgtag::trusted(&data, &main_chat, &cid) { Some("등록된 대화에서만 쓸 수 있습니다") } else {
+                            let p: Vec<&str> = d.split(':').collect();
+                            let args = format!("{} {}", p.get(1).copied().unwrap_or(""), p.get(2).copied().unwrap_or(""));
+                            crate::ktrbrief::cmd(&data, &http, &tg, &base, &token, &cid, &args, mid).await.then_some("최근 KTR")
+                        };
+                        if let Some(ans) = ans {
                             let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
                                 .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
                             did = true;
@@ -276,6 +449,13 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     let low = raw.to_lowercase();
                     if low.starts_with("/unlock") {
                         did = crate::tgp::start_unlock(&pt, &cid, None).await;
+                    } else if low.starts_with("/ktr") && {
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        ["최근", "7일", "일주일", "브리핑", "brief", "recent"].iter().any(|w| arg.contains(w))
+                    } {
+                        // 📅 /ktr 최근 · /ktr 브리핑 (src/ktrbrief.rs cmd)
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        did = crate::ktrbrief::cmd(&data, &http, &tg, &base, &token, &cid, &arg, None).await;
                     } else if (low.starts_with("/grid") || low.starts_with("/ktr")) && crate::tgrid::enabled(&data) {
                         // 🧱 구간매매 (src/tgrid.rs) - 단계별 설정 · OANDA · ATR · 최근 7일 KTR 은 Python
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
@@ -304,6 +484,24 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         // 💰 /잔고 보기 · 목록 (src/wallets.rs cmd) - 설정 바꾸기 · CODEF 새로 부르기는 Python
                         let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
                         did = crate::wallets::cmd(&data, &http, &py, &tg, &base, &token, &cid, &arg).await;
+                    } else if (low.starts_with("/노트") || low.starts_with("/notes")) && !data.join("rust_notes_cmd.off").exists() {
+                        // 📘 /노트 · /노트 추가 · 긴 노트는 묶음마다 (src/tgcmd.rs notes_cmd)
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        let d2 = data.clone();
+                        if let Ok(Some(ts)) = tokio::task::spawn_blocking(move || crate::tgcmd::notes_cmd(&d2, &arg)).await {
+                            for t in ts {
+                                crate::tg::send(&tg, &base, &token, &cid, &t, None).await;
+                            }
+                            did = true;
+                        }
+                    } else if (low.starts_with("/비중") || low.starts_with("/size")) && !data.join("rust_size_cmd.off").exists() {
+                        // ⚖️ /비중 (src/en.rs cmd_size)
+                        let arg = match raw.find(crate::tgset::py_space) { Some(i) => raw[i..].trim_start_matches(crate::tgset::py_space).to_string(), None => String::new() };
+                        let d2 = data.clone();
+                        if let Ok(Some(t)) = tokio::task::spawn_blocking(move || crate::en::cmd_size(&d2, &arg)).await {
+                            crate::tg::send(&tg, &base, &token, &cid, &t, None).await;
+                            did = true;
+                        }
                     } else if low.starts_with("/calc") {
                         // 🧮 /calc (src/tpos.rs calc) - 예상 손익 · 새 진입 계산 · 금액 → 가격
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
@@ -428,16 +626,34 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     HANDLED.fetch_add(1, Ordering::SeqCst);
                 }
             }
-            let ok = match http.post(format!("{py}/internal/tg-update")).json(&body).timeout(Duration::from_secs(180)).send().await {
+            let mut ok = match http.post(format!("{py}/internal/tg-update")).json(&body).timeout(Duration::from_secs(if self_mode { 20 } else { 180 })).send().await {
                 Ok(r) => r.status().is_success(),
                 Err(_) => false,
             };
+            if !ok && self_mode {
+                // Python 이 없음 - 멈추지 않고 넘어감. Rust 가 못 한 명령이면 그렇다고 알려 줌
+                if body.get("handled").is_none() {
+                    if let Some(msg) = u.get("message") {
+                        let t = msg.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                        let cid = msg.get("chat").and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
+                        if t.starts_with('/') && cid == main_chat && PY_CMDS.iter().any(|c| t.to_lowercase().starts_with(c)) {
+                            let cmd = t.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("").to_string();
+                            if crate::nopy() && crate::front::MISSING.lock().map(|mut m| m.insert(format!("TG {cmd}"))).unwrap_or(false) {
+                                println!("[rs tg] 🐍 Python 없이는 아직 안 되는 명령: {cmd}");
+                            }
+                            let _ = send(&tg, &base, &token, &cid, "⚠️ 지금은 이 명령을 처리할 수 없어요 (서버 일부가 꺼져 있어요). 잠시 뒤 다시 해 주세요.", None).await;
+                        }
+                    }
+                }
+                ok = true;
+            }
             if !ok {
                 eprintln!("[rs tg] Python 에게 넘기기 실패 (update {id}) - 잠시 뒤 다시");
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 break;                      // offset 을 안 올려서 다음에 같은 것부터 다시
             }
             offset = id + 1;
+            save_offset(&data, &token, offset);
             LAST_OK.store(now(), Ordering::SeqCst);
         }
     }

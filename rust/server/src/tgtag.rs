@@ -40,7 +40,7 @@ fn now_s() -> f64 {
 }
 
 /// TZDateTime 저장 모양 (UTC · 시간대 없이)
-fn db_now() -> String {
+pub(crate) fn db_now() -> String {
     let us = (now_s() * 1e6) as i64;
     let s = us.div_euclid(1_000_000);
     let (y, m, d) = crate::lock::civil_from_days(s.div_euclid(86400));
@@ -72,7 +72,7 @@ fn decode(tok: &str) -> Vec<i64> {
     out
 }
 
-fn open(data: &Path) -> Option<Connection> {
+pub(crate) fn open(data: &Path) -> Option<Connection> {
     let c = Connection::open(data.join("traderos.db")).ok()?;
     c.busy_timeout(std::time::Duration::from_secs(10)).ok()?;
     Some(c)
@@ -484,7 +484,7 @@ pub async fn button(c: &Ctx<'_>, cid: &str, d: &str, mid: &Value) -> Option<Stri
 }
 
 /// reason_copy.copy → (복사한 태그 이름들, 덮어쓴 글 칸 수)
-fn copy(db: &Connection, kind: &str, src: i64, dst: &[i64]) -> Option<(Vec<String>, usize)> {
+pub(crate) fn copy(db: &Connection, kind: &str, src: i64, dst: &[i64]) -> Option<(Vec<String>, usize)> {
     let mut d: Vec<i64> = vec![];
     for i in dst {
         if *i != 0 && *i != src && !d.contains(i) {
@@ -494,7 +494,11 @@ fn copy(db: &Connection, kind: &str, src: i64, dst: &[i64]) -> Option<(Vec<Strin
     if d.is_empty() {
         return Some((vec![], 0));
     }
-    let (types, fields): (&[&str], &[&str]) = if kind == "c" { (&["exit", "loss"], &["exit_reason", "loss_reason"]) } else { (&["entry"], &["entry_reason"]) };
+    let (types, fields): (&[&str], &[&str]) = match kind {
+        "c" => (&["exit", "loss"], &["exit_reason", "loss_reason"]),
+        "o" => (&["entry"], &["entry_reason"]),
+        _ => (&["entry", "exit", "loss"], &["entry_reason", "exit_reason", "loss_reason"]),
+    };
     let mut st = db.prepare(&format!("SELECT trade_tags.id, trade_tags.name FROM trade_tags JOIN trade_tag_map ON trade_tag_map.tag_id = trade_tags.id \
                                       WHERE trade_tag_map.trade_id = ? AND trade_tag_map.auto IS NULL AND trade_tags.type IN ({})", qs(types.len()))).ok()?;
     let mut a: Vec<rusqlite::types::Value> = vec![src.into()];

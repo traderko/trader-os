@@ -77,8 +77,8 @@ class _AdminRustFirst:
                    "x-admin-via": str(scope.get("traderos_via") or "")}
             r = await shared_client().request(method, f"{rust_server.BASE}/rs/admin{path}" + (f"?{qs}" if qs else ""),
                                               content=body if method != "GET" else None, headers=hdr, timeout=120)
-            if not (200 <= r.status_code < 300):
-                r = None
+            if not (200 <= r.status_code < 300 or (method == "GET" and r.status_code in (302, 307) and r.headers.get("location"))):
+                r = None                                 # (바로가기 GET 은 Rust 의 307 도 그대로)
         except Exception:
             r = None
         if r is None:
@@ -118,9 +118,29 @@ class _EmbeddedServer(uvicorn.Server):
         yield
 
 
+def _rust_port() -> bool:
+    """🦀 8100 을 Rust 가 엶 (data/rust_admin_port.on) - 이 앱은 127.0.0.1:8101 에서만 (Rust 가 넘겨줌)"""
+    from services import admin_remote
+    return os.path.exists(admin_remote.RUST_PORT_FLAG)
+
+
 def _bind_host() -> str:
     from services import admin_remote
+    if _rust_port():
+        return ADMIN_HOST
     return "0.0.0.0" if admin_remote.cfg()["enabled"] else ADMIN_HOST
+
+
+def public_host() -> str | None:
+    """관리 화면이 지금 열린 주소 (Rust 가 8100 을 열면 원격 접속 설정대로 - Rust 가 2초 안에 다시 엶)"""
+    if _rust_port():
+        from services import admin_remote
+        return "0.0.0.0" if admin_remote.cfg()["enabled"] else ADMIN_HOST
+    return _current.get("host")
+
+
+def _bind_port() -> int:
+    return ADMIN_PORT + 1 if _rust_port() else ADMIN_PORT
 
 
 def _make_socket(host: str) -> socket.socket:
@@ -131,7 +151,7 @@ def _make_socket(host: str) -> socket.socket:
     else:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.bind((host, ADMIN_PORT))
+        sock.bind((host, _bind_port()))
         sock.listen(128)
     except OSError:
         sock.close()
@@ -144,7 +164,7 @@ def _serve(host: str) -> tuple[_EmbeddedServer | None, asyncio.Task | None]:
     try:
         sock = _make_socket(host)
     except OSError as e:
-        print(f"[admin] 관리 화면 포트 {ADMIN_PORT} 을(를) 열지 못했습니다: {e} (다른 프로그램이 쓰는 중인지 확인)")
+        print(f"[admin] 관리 화면 포트 {_bind_port()} 을(를) 열지 못했습니다: {e} (다른 프로그램이 쓰는 중인지 확인)")
         return None, None
     config = uvicorn.Config(admin_app, log_level="warning", lifespan="off")
     server = _EmbeddedServer(config)
@@ -156,7 +176,7 @@ def _serve(host: str) -> tuple[_EmbeddedServer | None, asyncio.Task | None]:
 def start_admin_server() -> tuple[_EmbeddedServer, asyncio.Task]:
     host = _bind_host()
     server, task = _serve(host)
-    print(f"[admin] 관리 화면: http://{ADMIN_HOST}:{ADMIN_PORT}/"
+    print(f"[admin] 관리 화면: http://{ADMIN_HOST}:{ADMIN_PORT}/" + (f" (🦀 Rust 가 받아 127.0.0.1:{_bind_port()} 로 넘김)" if _rust_port() else "")
           + ("  (원격 접속 켜짐 - 같은 네트워크·Tailscale 에서 비밀번호로)" if host != ADMIN_HOST else ""))
     if OPEN_BROWSER and server:
         asyncio.create_task(_open_browser_when_ready(server))
@@ -166,7 +186,7 @@ def start_admin_server() -> tuple[_EmbeddedServer, asyncio.Task]:
 async def rebind() -> None:
     """원격 접속을 켜고 끌 때 관리 서버만 다시 연다"""
     host = _bind_host()
-    if host == _current.get("host"):
+    if host == _current.get("host") or _rust_port():          # Rust 가 8100 을 열 때는 Rust 가 다시 엶
         return
     await asyncio.sleep(0.5)                  # 설정 저장 응답이 먼저 나가게
     old_server, old_task = _current.get("server"), _current.get("task")
@@ -196,7 +216,14 @@ async def _open_browser_when_ready(server: "_EmbeddedServer") -> None:
         return
     since = time.time()
     await asyncio.sleep(ALREADY_OPEN_WAIT)
-    if (admin_router.RUNTIME.get("page_seen_at") or 0) >= since:
+    seen = admin_router.RUNTIME.get("page_seen_at") or 0
+    try:                                  # 🦀 Rust 가 ping 을 받았으면 남긴 시각 (rust/server/src/main.rs /rs/admin/api/ping)
+        from services.settings_service import DATA_DIR
+        with open(os.path.join(DATA_DIR, "admin_page_seen.txt"), encoding="utf-8") as f:
+            seen = max(seen, float(f.read().strip() or 0))
+    except (OSError, ValueError):
+        pass
+    if seen >= since:
         return
     url = f"http://{ADMIN_HOST}:{ADMIN_PORT}/"
     try:

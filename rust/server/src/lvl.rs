@@ -70,8 +70,9 @@ async fn call(http: &reqwest::Client, token: &str, method: &str, body: Value) ->
 }
 
 async fn latest(http: &reqwest::Client, py: &str, chat: &str) -> i64 {
-    let Ok(r) = http.get(format!("{py}/internal/latest-message")).query(&[("chat_id", chat)]).timeout(std::time::Duration::from_secs(3)).send().await else { return 0 };
-    r.json::<Value>().await.ok().and_then(|v| v["message_id"].as_i64()).unwrap_or(0)
+    let local = crate::tg::latest_local(chat);           // Rust 가 보거나 보낸 것
+    let Ok(r) = http.get(format!("{py}/internal/latest-message")).query(&[("chat_id", chat)]).timeout(std::time::Duration::from_secs(3)).send().await else { return local };
+    r.json::<Value>().await.ok().and_then(|v| v["message_id"].as_i64()).unwrap_or(0).max(local)
 }
 
 fn sget(f: impl FnOnce(&mut St) -> Value) -> Value {
@@ -158,6 +159,7 @@ pub async fn update(data: &Path, http: &reqwest::Client, py: &str, token: &str, 
         return;
     }
     let Some(m) = r["result"]["message_id"].as_i64() else { return };
+    crate::tg::note_message(&chat.to_string(), m);
     let _ = http.post(format!("{py}/internal/note-message")).json(&json!({"chat_id": chat, "message_id": m})).timeout(std::time::Duration::from_secs(5)).send().await;
     let st = {
         let mut g = ST.lock().unwrap();

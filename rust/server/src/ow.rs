@@ -547,7 +547,7 @@ async fn notify(data: &Path, http: &reqwest::Client, py: &str, title: &str, body
     if let Some(c) = chart {
         b["chart"] = c;
     }
-    let _ = http.post(format!("{py}/internal/push")).json(&b).timeout(std::time::Duration::from_secs(60)).send().await;
+    let _ = crate::notify::push_json(&http, &py, &b, 60).await;
 }
 
 pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {

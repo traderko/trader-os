@@ -12,12 +12,20 @@ fn now_us() -> i64 {
 
 /// Python 이 마지막으로 보낸 잠금 설정 · 강조 단어 (10분 안)
 pub fn fresh_cfg() -> Option<(Value, Vec<String>)> {
-    let g = crate::front::LOCK_CFG.lock().ok()?;
-    let (c, h, at) = g.as_ref()?;
-    if at.elapsed().as_secs() > 600 {
-        return None;
+    {
+        let g = crate::front::LOCK_CFG.lock().ok()?;
+        if let Some((c, h, at)) = g.as_ref() {
+            if at.elapsed().as_secs() <= 600 {
+                return Some((c.clone(), h.clone()));
+            }
+        }
     }
-    Some((c.clone(), h.clone()))
+    // Python 이 10분 넘게 안 보냄(꺼짐 등) - data/rust_lockcfg.on 이면 settings.json 에서 직접 (그동안 Python 것과 같았을 때만)
+    let d = DATA.get()?;
+    if d.join("rust_lockcfg.on").exists() && !OFF.load(Ordering::SeqCst) {
+        return my_cfg(d);
+    }
+    None
 }
 
 /// datetime.fromisoformat - 시간대가 있는 것만 (UTC 초). 없으면 Err (Python 은 aware - naive 에서 TypeError)
@@ -184,6 +192,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub static OFF: AtomicBool = AtomicBool::new(false);
+/// 데이터 폴더 (main 이 켤 때 넣음)
+pub static DATA: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static LAST_PY: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
 pub static DIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -209,7 +219,7 @@ pub fn check_cfg(data: &Path, cfg: &Value, hl: &[String]) {
 }
 
 /// lock_cfg() · key_events.words() 를 settings.json 에서
-fn my_cfg(data: &Path) -> Option<(Value, Vec<String>)> {
+pub(crate) fn my_cfg(data: &Path) -> Option<(Value, Vec<String>)> {
     let st = crate::settings::get(data).ok()?;
     let cfg = st.get("lock")?.clone();
     let hl = match st.get("events").and_then(|e| e.get("highlight")) {

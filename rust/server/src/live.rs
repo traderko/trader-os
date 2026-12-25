@@ -75,6 +75,85 @@ fn fs(v: f64) -> String {
     (if v > 0.0 { "+" } else { "" }).to_string() + &ff(v)
 }
 
+// ── 실시간 현황 덧붙이는 것 (internal_router.live_extras 와 같게) - Python 이 없을 때 ──
+static WD_CACHE: std::sync::Mutex<Option<std::collections::HashMap<i64, (f64, String)>>> = std::sync::Mutex::new(None);
+
+fn now_f() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// 오늘 출금 가능 줄 (telegram_live._withdraw_line) - 1분에 한 번 뒤에서 구하고 지금은 직전 값
+fn withdraw_line(data: &std::path::Path, http: &reqwest::Client, st: &Value, aid: i64) -> String {
+    let now = now_f();
+    let (stale, cur) = {
+        let mut g = WD_CACHE.lock().unwrap();
+        let m = g.get_or_insert_with(Default::default);
+        let hit = m.get(&aid).cloned();
+        let stale = hit.as_ref().map(|h| now - h.0 >= 60.0).unwrap_or(true);
+        let cur = hit.map(|h| h.1).unwrap_or_default();
+        if stale {
+            m.insert(aid, (now, cur.clone()));
+        }
+        (stale, cur)
+    };
+    if stale {
+        let (d, h, disp) = (data.to_path_buf(), http.clone(), st["display"].clone());
+        tokio::spawn(async move {
+            let r = tokio::time::timeout(std::time::Duration::from_secs(10), crate::withdraw::rule(&d, &h, aid)).await.ok().flatten();
+            let Some(r) = r else { return };
+            let fx = Fx { rate: crate::fx::rate().map(|x| x.0), krw: truthy(disp.get("krw")), bal: false, sltp_raw: false };
+            let text = if r.get("available").map(|v| truthy(Some(v))).unwrap_or(true) {
+                let f = |k: &str| r[k].as_f64().unwrap_or(0.0);
+                let base = if truthy(r.get("reset")) { "재입금 뒤 순수익" } else { "오늘 순수익" };
+                let s = |v: f64| format!("{}{}", if v > 0.0 { "+" } else { "" }, fc(v, 2, false));
+                let mut t = format!("출금 가능 <b>{}</b>{} · {base} {}{}의 {}%", fc(f("withdrawable"), 2, false), fx.suffix(f("withdrawable"), false),
+                                    s(f("net_profit")), fx.suffix(f("net_profit"), true), crate::pyfmt::g(f("pct")))
+                    + &(if truthy(r.get("withdrawal_total")) { format!(" − 출금 {}", fc(f("withdrawal_total"), 2, false)) } else { String::new() });
+                if truthy(r.get("over")) {
+                    t += &format!("\n⚠️ 오늘 규칙보다 <b>{}</b> 더 출금", fc(f("over"), 2, false));
+                }
+                t
+            } else { String::new() };
+            let mut g = WD_CACHE.lock().unwrap();
+            let m = g.get_or_insert_with(Default::default);
+            let at = m.get(&aid).map(|x| x.0).unwrap_or(now_f());
+            m.insert(aid, (at, text));
+        });
+    }
+    cur
+}
+
+async fn extras_local(data: &std::path::Path, http: &reqwest::Client, st: &Value, ids: &[i64], connected: &[String]) -> Option<Value> {
+    let saved = st.get("live_show").cloned().unwrap_or(Value::Null);
+    let show = |k: &str| match saved.get(k) { Some(v) => truthy(Some(v)), None => true };
+    let d = data.to_path_buf();
+    let idv = ids.to_vec();
+    let locks: Map<String, Value> = tokio::task::spawn_blocking(move || -> Option<Map<String, Value>> {
+        let c = rusqlite::Connection::open(d.join("traderos.db")).ok()?;
+        c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+        Some(idv.iter().map(|i| (i.to_string(), crate::lockx::full_state(&d, &c, *i).unwrap_or(Value::Null))).collect())
+    }).await.ok().flatten()?;
+    let mut ea = Map::new();
+    let mut wd = Map::new();
+    for i in ids {
+        if show("ea") {
+            let vi = crate::ea::version_info(data, *i);
+            let latest = vi["latest"].as_str().unwrap_or("");
+            if truthy(vi.get("dup")) {
+                ea.insert(i.to_string(), json!(format!("⚠️ EA 가 두 개 돌고 있음 (새 v{} + 예전 것) · 다른 차트나 다른 PC 의 MT5 에서 예전 EA 를 빼세요", esc(latest))));
+            } else if truthy(vi.get("outdated")) {
+                let v = vi["version"].as_str().filter(|x| !x.is_empty()).map(|x| format!("v{}", esc(x))).unwrap_or_else(|| "예전 버전".into());
+                ea.insert(i.to_string(), json!(format!("⚠️ EA {v} → 최신 v{} · <b>MT5를 재시작하세요</b> (아래 🔁 MT5 버튼)", esc(latest))));
+            }
+        }
+        if show("withdraw") && connected.contains(&i.to_string()) {
+            let t = withdraw_line(data, http, st, *i);
+            wd.insert(i.to_string(), if t.is_empty() { Value::Null } else { json!(t) });
+        }
+    }
+    Some(json!({"locks": locks, "ea": ea, "withdraw": wd, "oneway": [], "bob": []}))
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }
@@ -661,9 +740,17 @@ pub async fn build(data: &std::path::Path, http: &reqwest::Client, py: &str) -> 
         }
     }
     let ids: Vec<i64> = accs.iter().map(|a| a.0).collect();
-    let ex: Value = http.post(format!("{py}/internal/live-extras")).json(&json!({"accounts": ids, "connected": connected, "positions": allpos, "by_account": by_acc}))
-        .timeout(std::time::Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?
-        .error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let py_ex: Result<Value, String> = async {
+        http.post(format!("{py}/internal/live-extras")).json(&json!({"accounts": ids, "connected": connected, "positions": allpos, "by_account": by_acc}))
+            .timeout(std::time::Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?
+            .error_for_status().map_err(|e| e.to_string())?.json::<Value>().await.map_err(|e| e.to_string())
+    }.await;
+    let ex: Value = match py_ex {
+        Ok(v) => v,
+        // 🦀 Python 이 없으면 Rust 가 직접 (잠금 상태 · EA 버전 줄 · 오늘 출금 가능) - data/rust_live_local.on 일 때만
+        Err(e) if data.join("rust_live_local.on").exists() => extras_local(data, http, &st, &ids, &connected).await.ok_or(e)?,
+        Err(e) => return Err(e),
+    };
     let saved = st.get("live_show").cloned().unwrap_or(Value::Null);
     let parts = ["oneway", "bob", "ea", "equity", "margin", "withdraw", "liq", "positions", "split", "sltp", "buttons"];
     let mut show = Map::new();

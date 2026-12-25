@@ -145,6 +145,6 @@ pub async fn on_lock_status(data: &Path, http: &reqwest::Client, py: &str, num: 
     let nc = crate::notify::Ctx { data, http, py };
     let kb = json!([[{"text": "🔁 MT5 재시작", "callback_data": format!("mt5:ask:{aid}")}]]);
     if !crate::notify::push(&nc, &title, &body, &json!({"type": "ea_outdated"}), Some(&kb)).await {
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "ea_outdated", "buttons": kb})).timeout(std::time::Duration::from_secs(30)).send().await;
+        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "ea_outdated", "buttons": kb}), 30).await;
     }
 }

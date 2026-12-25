@@ -620,3 +620,40 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
 }
+
+/// 🔮 내 예측 저장 (services/forecast.py set_mine) → Ok(mine) · Err(Some(400 글)) · Err(None) = Python 에게
+pub(crate) fn set_mine(data: &Path, group: &str, patch: &[(String, String)], note: Option<&str>) -> Result<Value, Option<String>> {
+    let mut d = load(data).ok_or(None)?;
+    let key = {
+        let Some(Value::Object(days)) = d.get("days") else { return Err(None) };
+        let mut ks: Vec<&String> = vec![];
+        for (k, v) in days {
+            if k.ends_with(&format!("|{group}")) {
+                let Value::Object(row) = v else { return Err(None) };
+                if row.contains_key("auto") {
+                    ks.push(k);
+                }
+            }
+        }
+        ks.sort();
+        match ks.last() { Some(k) => (*k).clone(), None => return Err(Some("오늘 예측이 아직 없어요 - 잠시 뒤 다시 해 보세요".into())) }
+    };
+    let Some(Value::Object(days)) = d.get_mut("days") else { return Err(None) };
+    let Some(Value::Object(row)) = days.get_mut(&key) else { return Err(None) };
+    if row.contains_key("actual") {
+        return Err(Some("이미 끝난 날이라 바꿀 수 없어요".into()));
+    }
+    let m = row.entry("mine").or_insert_with(|| json!({"size": "mid", "shape": "mid", "dir": "none"}));
+    let Value::Object(m) = m else { return Err(None) };
+    for (k, v) in patch {
+        m.insert(k.clone(), json!(v));
+    }
+    if let Some(n) = note {
+        m.insert("note".into(), json!(n.chars().take(200).collect::<String>()));
+    }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    m.insert("t".into(), json!(t));
+    let out = Value::Object(m.clone());
+    save(data, &mut d);
+    Ok(out)
+}

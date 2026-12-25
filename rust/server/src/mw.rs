@@ -570,7 +570,7 @@ async fn send(data: &Path, http: &reqwest::Client, py: &str, key: &str, title: &
     let kind = if !kind.is_empty() { kind.to_string() } else if key.starts_with("down|") { "mt5_down".into() } else if key.starts_with("up|") { "mt5_up".into() } else { "market".into() };
     let nc = crate::notify::Ctx { data, http, py };
     if !crate::notify::tg_send(&nc, title, body, &kind).await {
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": kind})).send().await;
+        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": kind}), 30).await;
     }
     eprintln!("[rs market] {title} | {body}");
 }

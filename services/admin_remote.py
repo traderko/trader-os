@@ -50,16 +50,30 @@ def via_main(request) -> bool:
     return request.scope.get("traderos_via") == "main"
 
 
+RUST_PORT_FLAG = os.path.join(DATA_DIR, "rust_admin_port.on")   # 🦀 8100 을 Rust 가 열고 이 앱(127.0.0.1:8101)에 넘김 (rust/server/src/adminport.rs)
+PEER_HEADER = "x-traderos-peer"                                 # Rust 가 적어 주는 '실제로 8100 에 붙은 주소'
+
+
+def _client_host(request) -> str:
+    """8100 에 붙은 주소 - Rust 가 앞에서 받았으면 Rust 가 적어 준 주소 (8101 은 이 PC 에서만 열리므로 믿어도 됨)"""
+    host = request.client.host if request.client else ""
+    if host in LOCAL_HOSTS and not via_main(request) and os.path.exists(RUST_PORT_FLAG):
+        peer = request.headers.get(PEER_HEADER)
+        if peer:
+            return peer.strip()
+    return host
+
+
 def is_local(request) -> bool:
     """비밀번호 없이 통과시켜도 되는 요청 - :8100 에 이 PC에서 직접 온 것만"""
     if via_main(request):
         return False
-    host = request.client.host if request.client else ""
+    host = _client_host(request)
     return host in LOCAL_HOSTS and not any(h in request.headers for h in PROXY_HEADERS)
 
 
 def remote_ip(request) -> str:
-    host = request.client.host if request.client else ""
+    host = _client_host(request)
     if via_main(request) and host in LOCAL_HOSTS:
         # 8000 앞의 리버스 프록시가 넘겨준 실제 주소 (없으면 이 PC)
         fwd = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")

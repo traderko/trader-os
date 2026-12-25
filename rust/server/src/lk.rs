@@ -52,12 +52,7 @@ fn py_round0(x: f64) -> i64 {
 }
 
 pub(crate) fn fresh_cfg() -> Option<(Value, Vec<String>)> {
-    let g = crate::front::LOCK_CFG.lock().ok()?;
-    let (c, h, at) = g.as_ref()?;
-    if at.elapsed().as_secs() > 600 {
-        return None;
-    }
-    Some((c.clone(), h.clone()))
+    crate::lockx::fresh_cfg()
 }
 
 fn open(data: &Path) -> Option<rusqlite::Connection> {
@@ -83,8 +78,7 @@ async fn notify(data: &Path, http: &reqwest::Client, py: &str, title: &str, body
     let nc = crate::notify::Ctx { data, http, py };
     if !crate::notify::push(&nc, title, body, &payload, None).await {
         let kind = payload["type"].as_str().unwrap_or("").to_string();
-        let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": kind}))
-            .timeout(std::time::Duration::from_secs(30)).send().await;
+        let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": kind}), 30).await;
     }
 }
 

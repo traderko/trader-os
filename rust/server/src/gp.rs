@@ -948,14 +948,7 @@ fn new_magic(mode: &str) -> i64 {
 
 /// 지금 잠겨 있나 (trade_lock_service.get_lock_state 의 locked) - None = 판단 못 함 (Python 이 마지막으로 보낸 잠금 설정이 10분 넘게 오래됨 등)
 fn locked_now(data: &std::path::Path, aid: i64) -> Option<bool> {
-    let (cfg, hl) = {
-        let g = crate::front::LOCK_CFG.lock().ok()?;
-        let (c, h, at) = g.as_ref()?;
-        if at.elapsed().as_secs() > 600 {
-            return None;
-        }
-        (c.clone(), h.clone())
-    };
+    let (cfg, hl) = crate::lockx::fresh_cfg()?;
     let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).ok()?;
@@ -1058,8 +1051,7 @@ pub(crate) async fn execute_via(data: &std::path::Path, http: &reqwest::Client, 
         let body = lines.join("\n");
         let nc = crate::notify::Ctx { data, http, py };
         if !crate::notify::push(&nc, &title, &body, &json!({"type": "grid"}), None).await {
-            let _ = http.post(format!("{py}/internal/push")).json(&json!({"title": title, "body": body, "type": "grid"}))
-                .timeout(std::time::Duration::from_secs(30)).send().await;
+            let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "grid"}), 30).await;
         }
     } else {
         eprintln!("[grid] 알림 글을 못 만듦 (주문은 들어감)");

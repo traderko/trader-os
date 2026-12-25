@@ -191,10 +191,7 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         return crate::withdraw::cmd(data, http, arg).await;     // 설정 바꾸기는 None → Python
     }
     if text.starts_with("/날씨") || text.starts_with("/weather") {
-        if !arg.trim_matches(crate::tgset::py_space).is_empty() {
-            return None;                               // 켜기 · 끄기 · 시간 · 동네 정하기 · 도움말은 Python
-        }
-        return Some(vec![(crate::weather::cmd_view(data, http).await?, None)]);
+        return crate::weather::cmd(data, http, arg).await;     // 보기 · 켜기 · 끄기 · 시간 · 동네 정하기 · 도움말 (src/weather.rs cmd)
     }
     if text.starts_with("/시나리오") || text.starts_with("/scenario") {
         let w = split(arg);

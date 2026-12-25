@@ -258,7 +258,8 @@ async def _after(db: AsyncSession, account, trade, data: TradeCreate, kst_time: 
     elif data.entry_type == "CLOSE":
         try:
             from services import addon
-            addon.on_close(account.id)            # 첫 진입을 다 청산했으면 걸어 둔 리밋 정리
+            if "addon_close" not in done:         # 🦀 "addon_close" = Rust 가 3초 뒤 정리함 (rust/server/src/tshadow.rs)
+                addon.on_close(account.id)        # 첫 진입을 다 청산했으면 걸어 둔 리밋 정리
         except Exception as e:
             print(f"[addon] {e}")
         # 청산 직전 SL/TP·청산 이유를 거래 기록에 (워커가 기억해 둔 값) - 청산 알림이 이걸 기다렸다가 씀

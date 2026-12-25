@@ -236,6 +236,11 @@ fn event_names_on(db: &dyn Db, broker_day: i64, highlight: &[String]) -> Vec<Str
     key.iter().map(|n| format!("⭐ {n}")).chain(names.iter().filter(|n| !key.contains(n)).cloned()).collect()
 }
 
+/// 지금 걸린 집중 구간이 지표일 때문인지 (확인 문구 session:event 를 같이 줄지)
+pub(crate) fn session_event_day(db: &dyn Db, cfg: &Value, highlight: &[String], now: i64) -> bool {
+    session_window(db, cfg, highlight, now).map(|s| s.event_day()).unwrap_or(false)
+}
+
 fn session_window(db: &dyn Db, cfg: &Value, highlight: &[String], now: i64) -> Option<Session> {
     if !lock_on(cfg, "sessions_enabled") {
         return None;

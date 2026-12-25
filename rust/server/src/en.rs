@@ -209,3 +209,55 @@ pub fn size_rule(data: &Path, aid: i64, symbol: &str, side: &str, vol: f64, posi
     }
     Some(out.join("\n"))
 }
+
+/// 텔레그램 /비중 (services/size_rule.py cmd) - None = Python 에게
+pub fn cmd_size(data: &Path, arg: &str) -> Option<String> {
+    let w: Vec<String> = arg.split_whitespace().map(|x| x.trim_end_matches('%').to_string()).collect();
+    let mut patch: Option<Value> = None;
+    match w.first().map(|s| s.as_str()) {
+        Some("켜기") | Some("on") => patch = Some(serde_json::json!({"enabled": true})),
+        Some("끄기") | Some("off") => patch = Some(serde_json::json!({"enabled": false})),
+        Some("기준") | Some("pct") if w.len() > 1 => match crate::pyfmt::float(&Value::String(w[1].clone())) {
+            Some(Ok(x)) => patch = Some(serde_json::json!({"pct": x})),
+            Some(Err(())) => {}            // ValueError - 그대로
+            None => return None,
+        },
+        _ => {}
+    }
+    if let Some(p) = patch {
+        match crate::saves::local(data, &serde_json::json!({"mod": "size_rule", "patch": p})) {
+            crate::saves::Saved::Ok(_) => {}
+            _ => return None,
+        }
+    }
+    let st = settings(data);
+    let raw = st.get("size_rule").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(Value::Null);
+    let enabled = raw.get("enabled").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+    let pct = match raw.get("pct") { None => 1.0, Some(v) => match crate::pyfmt::float(v) { Some(Ok(x)) => x.clamp(0.1, 10.0), Some(Err(())) => 1.0, None => return None } };
+    let g = crate::pyfmt::g;
+    let p = g(pct);
+    let mut lines = vec![
+        format!("⚖️ <b>비중 {p}% 규칙 {}</b>", if enabled { "켜짐" } else { "꺼짐" }),
+        format!("{p}% = 한 칸(골드 10 · 나스닥 100 · 오일 1포인트)이 반대로 가면 잔고의 {p}% 를 잃는 크기"),
+        "진입 알림에 '이번 진입이 기준의 몇 배인지 · 한 칸 밀리면 잔고 몇 %' 가 붙어요 (1.5배 넘으면 ⚠️)".to_string(),
+        String::new(),
+    ];
+    if let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        if let Ok(mut q) = c.prepare("SELECT id, account_number, archived FROM accounts") {
+            let rows: Vec<(i64, rusqlite::types::Value, Option<i64>)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+            for (id, num, arch) in rows {
+                if arch.unwrap_or(0) != 0 {
+                    continue;
+                }
+                let b = match equity_latest(data, id) { Some(Some(b)) if b != 0.0 => b, _ => continue };
+                let n = match num { rusqlite::types::Value::Integer(i) => i.to_string(), rusqlite::types::Value::Text(t) => t, rusqlite::types::Value::Real(f) => crate::backup::py_float(f), _ => "None".into() };
+                lines.push(format!("• {n}: 잔고 ${} → 골드 {:.3}lot · 나스닥 {:.2}lot", fc(b, 0, false), b * pct / 100.0 / 1000.0, b * pct / 100.0 / 100.0));
+            }
+        }
+    }
+    lines.push(String::new());
+    lines.push("손절 10%(묶음 전체)는 <code>/자동손절 묶음 10</code>".into());
+    lines.push("<i>바꾸기: /비중 켜기 · 끄기 · /비중 기준 1</i>".into());
+    Some(lines.join("\n"))
+}

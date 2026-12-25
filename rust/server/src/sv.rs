@@ -153,6 +153,7 @@ struct Worker {
 
 pub struct Sv {
     root: PathBuf,
+    python: String,
     logs: PathBuf,
     log: Mutex<Capped>,
     workers: Mutex<HashMap<i64, Worker>>,
@@ -344,7 +345,7 @@ fn arg(name: &str) -> Option<String> {
     a.iter().position(|x| x == name).and_then(|i| a.get(i + 1).cloned())
 }
 
-fn spawn_server(sv: &Sv, data: &Path) -> Option<Child> {
+fn spawn_server(sv: &Sv, data: &Path, nopy: bool) -> Option<Child> {
     let exe = std::env::current_exe().ok()?;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(sv.logs.join("rust_server.log")).ok()?;
     let py = format!("http://127.0.0.1:{PY_PORT}");
@@ -352,6 +353,9 @@ fn spawn_server(sv: &Sv, data: &Path) -> Option<Child> {
     c.args(["--port", &RS_PORT.to_string(), "--data", &data.to_string_lossy(), "--py", &py,
             "--front", "0.0.0.0:8000", "--front-to", &py])
         .current_dir(&sv.root)
+        .env("TRADEROS_SUPERVISOR", format!("http://127.0.0.1:{PORT}"))     // 🧭 계좌 워커 켜기 · 끄기 (src/acct.rs)
+        .env("TRADEROS_PYTHON", &sv.python)
+        .env("TRADEROS_NOPY", if nopy { "1" } else { "0" })       // 🦀 Python 서버 없이 (main.rs nopy)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone().ok()?))
         .stderr(Stdio::from(log));
@@ -390,6 +394,61 @@ fn spawn_python(sv: &Sv, python: &str) -> Option<Child> {
     }
 }
 
+/// 🦀 Python 서버 없이 켤지 (data/rust_nopy.on) - 계좌 워커를 Rust 가 맡을 때만 (rust_acct.on · rust_mt5.on)
+fn want_nopy(sv: &Sv, data: &Path) -> bool {
+    if !data.join("rust_nopy.on").exists() || data.join("rust_nopy.off").exists() {
+        return false;
+    }
+    let miss: Vec<&str> = ["rust_acct.on", "rust_mt5.on"].into_iter().filter(|f| !data.join(f).exists()).collect();
+    if !miss.is_empty() {
+        sv.say(&format!("Python 없이 켜기는 {} 가 있어야 해서 예전처럼 Python 도 켬", miss.join(" · ")));
+        return false;
+    }
+    true
+}
+
+/// main.py lifespan 앞부분 (DB 구조 · 기본 문구) 을 한 번만 돌림 - tools/boot_db.py · 3분 넘으면 실패
+fn boot_db(sv: &Sv) -> bool {
+    let log = match std::fs::OpenOptions::new().create(true).append(true).open(sv.logs.join("boot_db.log")) {
+        Ok(f) => f,
+        Err(e) => {
+            sv.say(&format!("boot_db 기록 파일을 못 엶: {e}"));
+            return false;
+        }
+    };
+    let mut c = Command::new(&sv.python);
+    c.args(["-m", "tools.boot_db"]).current_dir(&sv.root).stdin(Stdio::null());
+    if let (Ok(a), Ok(b)) = (log.try_clone(), log.try_clone()) {
+        c.stdout(Stdio::from(a)).stderr(Stdio::from(b));
+    }
+    let mut ch = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            sv.say(&format!("DB 준비(tools/boot_db.py)를 못 켬: {e}"));
+            return false;
+        }
+    };
+    let until = Instant::now() + Duration::from_secs(180);
+    loop {
+        match ch.try_wait() {
+            Ok(Some(st)) => {
+                if st.success() {
+                    sv.say("DB 준비 끝 (tools/boot_db.py)");
+                    return true;
+                }
+                sv.say(&format!("DB 준비 실패 (끝 코드 {:?}) - logs/boot_db.log", st.code()));
+                return false;
+            }
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(300)),
+            _ => {
+                let _ = ch.kill();
+                sv.say("DB 준비가 3분 넘게 안 끝나 멈춤");
+                return false;
+            }
+        }
+    }
+}
+
 fn kill_leftover_servers() {
     #[cfg(windows)]
     {
@@ -410,7 +469,7 @@ pub async fn main() -> i32 {
     let logs = root.join("logs");
     let _ = std::fs::create_dir_all(&logs);
     let sv = Arc::new(Sv {
-        root: root.clone(), logs: logs.clone(), log: Mutex::new(Capped::new(logs.join("supervisor.log"))),
+        root: root.clone(), python: python.clone(), logs: logs.clone(), log: Mutex::new(Capped::new(logs.join("supervisor.log"))),
         workers: Mutex::new(HashMap::new()), py_pid: Mutex::new(None), py_starts: Mutex::new(0),
         rs_pid: Mutex::new(None), rs_starts: Mutex::new(0), stopping: AtomicBool::new(false),
     });
@@ -446,10 +505,14 @@ pub async fn main() -> i32 {
 
 fn run(sv: Arc<Sv>, data: PathBuf, python: String) -> i32 {
     let flag = data.join("update").join("apply.flag");
-    let mut rs = spawn_server(&sv, &data);
+    let nopy = want_nopy(&sv, &data) && boot_db(&sv);
+    if nopy {
+        sv.say("🦀 Python 서버 없이 켬 (data/rust_nopy.on) - 웹 · 관리 화면 · 텔레그램 · 계좌 워커 모두 Rust");
+    }
+    let mut rs = spawn_server(&sv, &data, nopy);
     let mut rs_dead: Option<Instant> = None;
-    let mut py = spawn_python(&sv, &python);
-    if py.is_none() {
+    let mut py = if nopy { None } else { spawn_python(&sv, &python) };
+    if py.is_none() && !nopy {
         kill(&mut rs);
         return 9;
     }
@@ -476,14 +539,20 @@ fn run(sv: Arc<Sv>, data: PathBuf, python: String) -> i32 {
                     rs_dead = Some(Instant::now());
                 }
                 Some(t) if t.elapsed() >= Duration::from_secs(3) => {
-                    rs = spawn_server(&sv, &data);
+                    rs = spawn_server(&sv, &data, nopy);
                     rs_dead = if rs.is_some() { None } else { Some(Instant::now() + Duration::from_secs(27)) };
                 }
                 _ => {}
             }
         }
-        // Python 서버
-        if !alive(&mut py) {
+        // Python 서버 없이 - 업데이트는 Rust(rupdate.rs)가 받아 apply.flag 를 만들면 다 끄고 끝냄 → start.bat 이 적용
+        if nopy {
+            if flag.exists() {
+                std::thread::sleep(Duration::from_secs(2));
+                sv.say("업데이트 - 모두 끄고 업데이트를 적용하게 함");
+                break 0;
+            }
+        } else if !alive(&mut py) {
             if py_dead.is_none() {
                 let c = py.as_mut().and_then(|c| c.try_wait().ok().flatten()).and_then(|s| s.code());
                 py = None;
