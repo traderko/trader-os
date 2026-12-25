@@ -127,6 +127,52 @@ pub async fn candles(http: &reqwest::Client, aid: i64, group: &str, tf: &str, st
     Ok(out)
 }
 
+/// 🌐 OANDA 시세 (services/grid.py _candles_oanda_sync) - 글은 Python GridError 와 같게
+async fn candles_oanda(st: &Value, http: &reqwest::Client, group: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Candle>, String> {
+    let inst = match group { "gold" => "XAU_USD", "nasdaq" => "NAS100_USD", "oil" => "WTICO_USD", "btc" => "BTC_USD", _ => return Err(format!("OANDA 종목 이름을 모릅니다: {group}")) };
+    let cfg = st.get("oanda").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!({}));
+    let token = match cfg.get("token") { Some(Value::String(t)) => t.trim().to_string(), _ => String::new() };
+    if token.is_empty() {
+        return Err("OANDA API 토큰이 없습니다. 관리 화면 → 텔레그램 탭 아래 'OANDA'에서 넣으세요.".into());
+    }
+    let base = match cfg.get("env").and_then(|v| v.as_str()) { Some("live") => "https://api-fxtrade.oanda.com/v3", _ => "https://api-fxpractice.oanda.com/v3" };
+    let base = std::env::var("TRADEROS_OANDA_API").unwrap_or_else(|_| base.to_string());   // 시험용으로만 바꿈
+    let z = |t: f64| { let x = iso_utc(t.floor()); format!("{}Z", &x[..19]) };
+    let r = http.get(format!("{base}/instruments/{inst}/candles")).bearer_auth(&token).timeout(std::time::Duration::from_secs(10))
+        .query(&[("granularity", tf_code(tf).to_string()), ("price", "M".into()), ("from", z(start)), ("to", z(end))]).send().await
+        .map_err(|e| format!("OANDA 연결 실패: {}", e.without_url().to_string().replace(&token, "***")))?;
+    let code = r.status().as_u16();
+    if code == 401 {
+        return Err("OANDA 토큰이 맞지 않습니다 (연습/실계좌 환경도 확인하세요).".into());
+    }
+    let text = r.text().await.unwrap_or_default();
+    if code != 200 {
+        return Err(format!("OANDA 응답 {code}: {}", text.chars().take(200).collect::<String>()));
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|_| "OANDA 답을 읽지 못했습니다".to_string())?;
+    let f = |x: &Value| -> Option<f64> { match x { Value::String(s) => s.trim().parse().ok(), Value::Number(n) => n.as_f64(), _ => None } };
+    let mut out = vec![];
+    for c in v.get("candles").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
+        let ts = c["time"].as_str().unwrap_or("");
+        let head = ts.split('.').next().unwrap_or("").replace('Z', "");
+        // parse_kst 는 한국 시각으로 읽음 → UTC 글이라 9시간을 되돌림
+        let t = (crate::lock::parse_kst(&head).ok_or("OANDA 시각을 읽지 못했습니다")? + 9 * 3_600_000_000).div_euclid(1_000_000);
+        let m = &c["mid"];
+        let (Some(h), Some(l), Some(cl), Some(o)) = (f(&m["h"]), f(&m["l"]), f(&m["c"]), f(&m["o"])) else { return Err("OANDA 봉을 읽지 못했습니다".into()) };
+        out.push(Candle { t, h, l, c: Some(cl), o: Some(o) });
+    }
+    out.sort_by_key(|c| c.t);
+    Ok(out)
+}
+
+/// grid._candles - 시세 고르기 (mt5 · oanda) · 글은 GridError 와 같게
+pub async fn candles_src(st: &Value, http: &reqwest::Client, aid: i64, group: &str, src: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Candle>, String> {
+    if src == "oanda" {
+        return candles_oanda(st, http, group, tf, start, end).await;
+    }
+    candles(http, aid, group, tf, start, end).await.map_err(|e| format!("MT5 봉을 받지 못했습니다: {e}"))
+}
+
 /// grid._window
 pub fn window(opened: i64, tf: &str, now: f64) -> (f64, f64) {
     let span = (tf_min(tf) * 60) as f64;
@@ -157,7 +203,7 @@ fn kst_iso(t: i64) -> String {
 }
 
 /// 웹 GET /accounts/{번호}/grid/ktr (grid.compute_ktr · mt5 만) - Err((상태, 글)) · 409 = Python 이
-pub async fn ktr_web(http: &reqwest::Client, aid: i64, symbol: &str, tf: &str, session: &str, now: f64) -> Result<Value, (u16, String)> {
+pub async fn ktr_web(st: &Value, http: &reqwest::Client, aid: i64, symbol: &str, src: &str, tf: &str, session: &str, now: f64) -> Result<Value, (u16, String)> {
     if !["2m", "5m", "10m", "1h", "2h"].contains(&tf) {
         return Err((400, "시간봉은 2m, 5m, 10m, 1h, 2h 중 하나입니다.".into()));
     }
@@ -167,7 +213,11 @@ pub async fn ktr_web(http: &reqwest::Client, aid: i64, symbol: &str, tf: &str, s
     };
     let opened = session_open(sid, now).ok_or((409, String::new()))?;
     let (s, e) = window(opened, tf, now);
-    let cs = candles(http, aid, symbol, tf, s, e).await.map_err(|_| (409, String::new()))?;
+    let cs = match candles_src(st, http, aid, symbol, src, tf, s, e).await {
+        Ok(c) => c,
+        Err(m) if src == "oanda" || crate::nopy() => return Err((400, m)),
+        Err(_) => return Err((409, String::new())),
+    };
     let mins = tf_min(tf) * 60;
     let idx = (0..cs.len()).rev().find(|&i| cs[i].t <= opened && opened < cs[i].t + mins).or_else(|| cs.iter().position(|c| c.t >= opened));
     let Some(idx) = idx else {
@@ -185,7 +235,7 @@ pub async fn ktr_web(http: &reqwest::Client, aid: i64, symbol: &str, tf: &str, s
     }
     let hi = used.iter().map(|c| c.h).fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
     let lo = used.iter().map(|c| c.l).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
-    Ok(json!({"ktr": hi - lo, "session": sid, "session_name": session_name(sid), "open": kst_iso(opened), "tf": tf, "source": "mt5",
+    Ok(json!({"ktr": hi - lo, "session": sid, "session_name": session_name(sid), "open": kst_iso(opened), "tf": tf, "source": src,
               "high": hi, "low": lo, "candles": used.iter().map(|c| json!({"time": kst_iso(c.t), "high": c.h, "low": c.l})).collect::<Vec<_>>()}))
 }
 
@@ -262,6 +312,11 @@ fn hm_md(t: i64) -> String {
 
 /// 웹 GET /accounts/{번호}/grid/ktr-table (grid.ktr_table · mt5 만) - 봉을 못 받으면 None → Python
 pub async fn ktr_table_web(data: &std::path::Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, now: f64) -> Option<Value> {
+    ktr_table_src(data, http, st, aid, group, "mt5", now).await
+}
+
+/// grid.ktr_table (mt5 · oanda) - 시간봉마다 봉을 못 받으면 errors 에 (토큰 문제면 그만) · mt5 는 Python 이 있으면 None → Python
+pub async fn ktr_table_src(data: &std::path::Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, src: &str, now: f64) -> Option<Value> {
     const TFS: [&str; 5] = ["2m", "5m", "10m", "1h", "2h"];
     let opens: Vec<(&str, i64)> = SESSIONS.iter().map(|x| Some((x.0, session_open(x.0, now)?))).collect::<Option<_>>()?;
     let events = key_event_slots(data, st, now);
@@ -276,11 +331,21 @@ pub async fn ktr_table_web(data: &std::path::Path, http: &reqwest::Client, st: &
     let all: Vec<i64> = opens.iter().map(|x| x.1).chain(ev_times.iter().copied()).collect();
     let (mn, mx) = (*all.iter().min()?, *all.iter().max()?);
     let omax = opens.iter().map(|x| x.1).max()?;
+    let mut errors = serde_json::Map::new();
     for tf in TFS {
         let mins = tf_min(tf) * 60;
         let span = mins as f64;
         let (s, e) = (mn as f64 - 3.0 * 86400.0 - span * 3.0, now.min(mx as f64 + span * 3.0));
-        let cs = candles(http, aid, group, tf, s, e).await.ok()?;
+        let cs = match candles_src(st, http, aid, group, src, tf, s, e).await {
+            Ok(c) => c,
+            Err(_) if src == "mt5" && !crate::nopy() => return None,
+            Err(m) => {
+                let stop = m.contains("토큰") || m.contains("OANDA 연결");
+                errors.insert(tf.to_string(), json!(m));
+                if stop { break; }
+                continue;
+            }
+        };
         for (sid, opened) in &opens {
             let idx = (0..cs.len()).rev().find(|&i| cs[i].t <= *opened && *opened < cs[i].t + mins).or_else(|| cs.iter().position(|c| c.t >= *opened));
             let cell = match idx {
@@ -315,8 +380,8 @@ pub async fn ktr_table_web(data: &std::path::Path, http: &reqwest::Client, st: &
             };
         }
     }
-    Some(json!({"symbol": group, "source": "mt5", "current": current_session(now)?,
+    Some(json!({"symbol": group, "source": src, "current": current_session(now)?,
                 "sessions": opens.iter().map(|(sid, o)| json!({"id": sid, "name": session_name(sid), "open": kst_iso(*o)})).collect::<Vec<_>>(),
                 "events": events.iter().map(|e| json!({"id": format!("ev{}", e.ts), "name": e.name, "names": e.names, "time": kst_iso(e.ts), "pending": e.pending})).collect::<Vec<_>>(),
-                "tfs": TFS, "cells": cells, "errors": {}, "atr_bars": {"2m": 720, "5m": 288, "10m": 144, "1h": 24, "2h": 14}}))
+                "tfs": TFS, "cells": cells, "errors": errors, "atr_bars": {"2m": 720, "5m": 288, "10m": 144, "1h": 24, "2h": 14}}))
 }

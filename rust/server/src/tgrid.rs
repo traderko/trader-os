@@ -388,7 +388,7 @@ pub async fn cmd_grid(c: &Ctx<'_>, cid: &str, args: &str) -> bool {
         say(c, cid, &format!("{msg}\n{HELP}"), None).await;
         return true;
     }
-    if o.atr || o.src == "oanda" {
+    if o.atr {
         return false;
     }
     let (d, acc_n) = (c.data.to_path_buf(), o.account.clone());
@@ -400,7 +400,7 @@ pub async fn cmd_grid(c: &Ctx<'_>, cid: &str, args: &str) -> bool {
         body.insert("ktr".into(), json!(k));
         "(직접)".to_string()
     } else {
-        match crate::sess::ktr_web(c.http, aid, &sym, &o.tf, o.sess.as_deref().unwrap_or(""), now_s()).await {
+        match crate::sess::ktr_web(c.st, c.http, aid, &sym, &o.src, &o.tf, o.sess.as_deref().unwrap_or(""), now_s()).await {
             Ok(k) => {
                 body.insert("ktr".into(), k["ktr"].clone());
                 format!("({} {}봉)", k["session_name"].as_str().unwrap_or(""), tf_kr(&o.tf))
@@ -696,25 +696,7 @@ fn table_markup(st: &Value, sym: &str, src: &str) -> Value {
 /// cmd_ktr - false 면 Python 이 (OANDA · 표를 못 만듦)
 pub async fn ktr_table(c: &Ctx<'_>, cid: &str, args: &str, mid: Option<&Value>) -> bool {
     let o = parse(c.st, args);
-    if o.src == "oanda" {
-        if !crate::nopy() {
-            return false;
-        }
-        // 🦀 Python 없이 - OANDA 시세는 아직 Python 만 (토큰이 없으면 Python 과 같은 글)
-        let keys: Vec<String> = crate::syms::groups(c.st).into_iter().map(|x| x.0).collect();
-        let mut sym = o.sym.clone().unwrap_or_else(|| "nasdaq".into());
-        if !keys.contains(&sym) {
-            sym = keys.first().cloned().unwrap_or_default();
-        }
-        let tok = c.st.get("oanda").and_then(|x| x.get("token")).and_then(|x| x.as_str()).map(|x| x.trim().to_string()).unwrap_or_default();
-        let text = if tok.is_empty() { "❌ OANDA API 토큰이 없습니다. 관리 화면 → 텔레그램 탭 아래 'OANDA'에서 넣으세요." } else { "❌ OANDA 시세는 아직 Rust 로 옮기지 않았어요 - 아래 'MT5로 보기' 를 눌러 주세요." };
-        let markup = table_markup(c.st, &sym, &o.src);
-        match mid {
-            Some(m) if !m.is_null() => edit(c, cid, m, text, Some(markup)).await,
-            _ => { say(c, cid, text, Some(markup)).await; }
-        }
-        return true;
-    }
+
     let keys: Vec<String> = crate::syms::groups(c.st).into_iter().map(|x| x.0).collect();
     let mut sym = o.sym.clone().unwrap_or_else(|| "nasdaq".into());
     if !keys.contains(&sym) {
@@ -728,7 +710,7 @@ pub async fn ktr_table(c: &Ctx<'_>, cid: &str, args: &str, mid: Option<&Value>) 
         }
         return false;
     };
-    let text = match crate::sess::ktr_table_web(c.data, c.http, c.st, aid, &sym, now_s()).await.and_then(|t| table_text(c.st, &t)) {
+    let text = match crate::sess::ktr_table_src(c.data, c.http, c.st, aid, &sym, &o.src, now_s()).await.and_then(|t| table_text(c.st, &t)) {
         Some(t) => t,
         None if crate::nopy() => "❌ KTR 을 구하지 못했습니다 (MT5 봉을 받지 못했어요)".to_string(),   // 🦀 Python 없이 - 오류 글만
         None => return false,
@@ -905,12 +887,10 @@ async fn wiz_screen(c: &Ctx<'_>, wid: &str, w: &mut Map<String, Value>) -> Scr {
         }
         "ktr" => {
             let src = wstr(w, "src").unwrap_or_else(|| "mt5".into());
-            if src != "mt5" {
-                return Scr::Py;
-            }
+            let src = if src == "oanda" { "oanda".to_string() } else { "mt5".to_string() };
             let Some((aid, _)) = acc_of_w(c, w).await else { return Scr::Py };
             let sym = wstr(w, "sym").unwrap_or_default();
-            let Some(t) = crate::sess::ktr_table_web(c.data, c.http, c.st, aid, &sym, now_s()).await else { return Scr::Py };
+            let Some(t) = crate::sess::ktr_table_src(c.data, c.http, c.st, aid, &sym, &src, now_s()).await else { return Scr::Py };
             let Some(tt) = table_text(c.st, &t) else { return Scr::Py };
             q = format!("KTR 을 고르세요 (장 × 시간봉). 숫자 버튼을 누르면 그 값을 씁니다.\n{tt}");
             let tfs: Vec<String> = t["tfs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();

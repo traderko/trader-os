@@ -1478,15 +1478,14 @@ async fn journal_note(State(s): State<Shared>, axum::extract::Path(key): axum::e
 async fn grid_ktr(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
     let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
     let Some(sym) = q.get("symbol").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
-    if q.get("source").map(|x| x == "oanda").unwrap_or(false) {
-        return err(StatusCode::CONFLICT, "OANDA - Python 이");
-    }
+    let src = if q.get("source").map(|x| x == "oanda").unwrap_or(false) { "oanda" } else { "mt5" };
     let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     let tf = q.get("tf").cloned().unwrap_or_else(|| "2m".into());
     let session = q.get("session").cloned().unwrap_or_else(|| "auto".into());
-    match sess::ktr_web(&s.http, id, &sym, &tf, &session, now).await {
+    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
+    match sess::ktr_web(&st, &s.http, id, &sym, src, &tf, &session, now).await {
         Ok(v) => Json(v).into_response(),
         Err((409, _)) => err(StatusCode::CONFLICT, "Python 이"),
         Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), &m),
@@ -1497,14 +1496,12 @@ async fn grid_ktr(State(s): State<Shared>, axum::extract::Path(n): axum::extract
 async fn grid_ktr_table(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
     let Ok(n) = n.parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
     let Some(sym) = q.get("symbol").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
-    if q.get("source").map(|x| x == "oanda").unwrap_or(false) {
-        return err(StatusCode::CONFLICT, "OANDA - Python 이");
-    }
+    let src = if q.get("source").map(|x| x == "oanda").unwrap_or(false) { "oanda" } else { "mt5" };
     let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
     let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
-    match sess::ktr_table_web(&s.data, &s.http, &st, id, &sym, now).await {
+    match sess::ktr_table_src(&s.data, &s.http, &st, id, &sym, src, now).await {
         Some(v) => Json(v).into_response(),
         None => err(StatusCode::CONFLICT, "Python 이"),
     }
