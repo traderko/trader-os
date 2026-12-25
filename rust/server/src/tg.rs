@@ -280,6 +280,17 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         ad_done = true;
                     }
                 }
+                if crate::tgtag::trusted(&data, &main_chat, &cid) && !ad_done && d.starts_with("mt5:") {
+                    // 🔁 MT5 재시작 버튼 (src/tgmt5.rs)
+                    if let Some(ans) = crate::tgmt5::button(&data, &http, &tg, &base, &token, &cid, &mid, d).await {
+                        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                        body["handled"] = json!(true);
+                        body["sent"] = json!([]);
+                        HANDLED.fetch_add(1, Ordering::SeqCst);
+                        ad_done = true;
+                    }
+                }
                 if crate::tgtag::trusted(&data, &main_chat, &cid) && !ad_done {
                     if let Some(b) = crate::tgbtn::handle(&data, &http, &py, d, alert_ok).await {
                         if let Some((t, kb)) = b.edit {

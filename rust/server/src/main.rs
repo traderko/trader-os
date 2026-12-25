@@ -40,6 +40,7 @@ mod fx;
 mod backup;
 mod live;
 mod tgbtn;
+mod tgmt5;
 mod help;
 mod margin;
 mod equity;
