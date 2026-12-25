@@ -242,6 +242,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
+                    if !did && d.starts_with("tg:") && crate::tgtag::enabled(&data) && crate::tgtag::trusted(&data, &main_chat, &cid) {
+                        // 🏷 체결 알림의 진입 · 청산 근거 (src/tgtag.rs) - 메인방 · 알림 전용 방
+                        let tc = crate::tgtag::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
+                        let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
+                        if let Some(ans) = crate::tgtag::button(&tc, &cid, d, &mid).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
                     if !did && cid == main_chat && crate::tgp::ready() {
                         if let Some(Ok(aid)) = d.strip_prefix("unlock:").map(|x| x.parse::<i64>()) {
                             let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))

@@ -70,6 +70,7 @@ fn mine(data: &Path, cid: &str) -> Option<Value> {
         "" => Some(p),
         "pos" if crate::tpos::enabled(data) => Some(p),
         "grid" if crate::tgrid::enabled(data) => Some(p),
+        "tag" if crate::tgtag::enabled(data) => Some(p),
         _ => None,
     }
 }
@@ -368,6 +369,11 @@ pub async fn on_text(t: &Tg<'_>, cid: &str, raw: &str, sent_at: i64) -> bool {
         let st = crate::settings::get(t.data).unwrap_or(Value::Null);
         let c = crate::tgrid::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token, st: &st };
         return crate::tgrid::wiz_text(&c, cid, &p, raw).await;
+    }
+    if p.get("type").and_then(|v| v.as_str()) == Some("tag") {
+        let c = crate::tgtag::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token };
+        crate::tgtag::text(&c, cid, &p, raw).await;
+        return true;
     }
     if p.get("type").and_then(|v| v.as_str()) == Some("pos") {
         let st = crate::settings::get(t.data).unwrap_or(Value::Null);

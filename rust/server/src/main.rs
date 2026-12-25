@@ -77,6 +77,7 @@ mod simu;
 mod bars;
 mod blog;
 mod selflock;
+mod tgtag;
 mod lsnap;
 mod ck;
 mod sq;
@@ -2538,6 +2539,22 @@ fn app(state: Shared) -> Router {
                 None => Value::Null,
                 Some(b) => json!({"answer": b.answer, "send": b.send, "edit": b.edit}),
             }).into_response()
+        }))
+        .route("/rs/debug/tgtag", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let py = py_base();
+            let tg = reqwest::Client::new();
+            let base = v["base"].as_str().unwrap_or("").to_string();
+            let c = tgtag::Ctx { data: &s.data, http: &s.http, py: &py, tg: &tg, base: &base, token: "T" };
+            let cid = v["cid"].as_str().unwrap_or("555").to_string();
+            if let Some(t) = v["text"].as_str() {
+                let p = tgp::get(&cid).unwrap_or(Value::Null);
+                if p["type"].as_str() != Some("tag") { return Json(json!({"skip": true})).into_response(); }
+                tgtag::text(&c, &cid, &p, t).await;
+                return Json(json!({"pending": tgp::get(&cid)})).into_response();
+            }
+            let a = tgtag::button(&c, &cid, v["data"].as_str().unwrap_or(""), &v["mid"]).await;
+            Json(json!({"answer": a, "pending": tgp::get(&cid)})).into_response()
         }))
         .route("/rs/debug/cond", get(|State(s): State<Shared>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
