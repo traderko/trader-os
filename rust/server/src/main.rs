@@ -102,6 +102,7 @@ mod tgev;
 mod tgx;
 mod rp;
 mod tgguide;
+mod tgguidew;
 mod cmp;
 mod mt5;
 mod mt5run;

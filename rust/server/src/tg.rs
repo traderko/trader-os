@@ -426,6 +426,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("gd:") {
+                        // 📌 /지침 ★ · 규칙 · 간격 · 개수 · 추가 · 수정 · 삭제 (src/tgguidew.rs)
+                        let tc = crate::tgtag::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
+                        let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
+                        if let Some(ans) = crate::tgguidew::button(&tc, &cid, d, &mid).await {
+                            let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                                .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
+                            did = true;
+                        }
+                    }
                     if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("ph:") && crate::tgphr::on(&data) {
                         // 📝 /문구 추가 · 수정 · 지우기 · ★ (src/tgphr.rs) - 꺼진 채 (data/rust_phrase.on)
                         let tc = crate::tgtag::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };

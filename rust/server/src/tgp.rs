@@ -72,6 +72,7 @@ fn mine(data: &Path, cid: &str) -> Option<Value> {
         "grid" if crate::tgrid::enabled(data) => Some(p),
         "tag" if crate::tgtag::enabled(data) => Some(p),
         "phr" if crate::tgphr::on(data) => Some(p),
+        "gdl" => Some(p),
         _ => None,
     }
 }
@@ -373,6 +374,10 @@ pub async fn on_text(t: &Tg<'_>, cid: &str, raw: &str, sent_at: i64) -> bool {
         let c = crate::tgtag::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token };
         return crate::tgphr::text(&c, cid, &p, raw).await;
     }
+    if p.get("type").and_then(|v| v.as_str()) == Some("gdl") {
+        let c = crate::tgtag::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token };
+        return crate::tgguidew::text(&c, cid, &p, raw).await;
+    }
     if p.get("type").and_then(|v| v.as_str()) == Some("tag") {
         let c = crate::tgtag::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token };
         crate::tgtag::text(&c, cid, &p, raw).await;
@@ -399,6 +404,7 @@ pub async fn cancel(t: &Tg<'_>, cid: &str) -> bool {
         "grid" => "직접 입력을 그만뒀습니다. 설정 메시지의 버튼은 그대로 쓸 수 있습니다.",
         "tag" => "입력을 그만뒀습니다. 근거 메시지의 버튼은 그대로 쓸 수 있습니다.",
         "phr" => "문구 입력을 그만뒀습니다.",
+        "gdl" => "지침 입력을 그만뒀습니다.",
         _ => "잠금 풀기를 그만뒀습니다.",
     };
     say(t, cid, msg, None).await;

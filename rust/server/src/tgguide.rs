@@ -7,7 +7,7 @@ use std::path::Path;
 
 const PER: usize = 10;
 const WD: [&str; 7] = ["월", "화", "수", "목", "금", "토", "일"];
-const RULES: [(&str, &str, bool); 13] = [
+pub const RULES: [(&str, &str, bool); 13] = [
     ("revenge", "손절 직후 재진입", false), ("overtrade", "과매매", false), ("same_price", "뇌동매매 (비슷한 가격 반복 진입)", false),
     ("size_jump", "비중 급증", false), ("loss_aversion", "손실회피 체크", false), ("asia_counter", "아시아장 역매매", false),
     ("no_sl", "손절 미설정", false), ("event_hold", "지표·장 시작 전 포지션 보유", false), ("margin_use", "증거금 경고", false),
@@ -80,6 +80,11 @@ fn rand_line(st: &Value) -> Option<String> {
 }
 
 pub fn list_view(st: &Value, page: i64) -> Option<(String, Value)> {
+    list_mode(st, page, "t")
+}
+
+/// mode: t = ★ 바꾸기 · e = 고칠 문구 고르기 · d = 지울 문구 고르기
+pub fn list_mode(st: &Value, page: i64, mode: &str) -> Option<(String, Value)> {
     let (it, ws) = items(st)?;
     if it.is_empty() {
         return Some(("📌 <b>지침</b>\n지침 목록이 비어 있습니다. 관리 화면 '지침' 탭에서 넣어 주세요.".into(), json!({"inline_keyboard": []})));
@@ -90,8 +95,13 @@ pub fn list_view(st: &Value, page: i64) -> Option<(String, Value)> {
     }
     let pages = ((it.len() - 1) / PER + 1) as i64;
     let page = page.min(pages - 1).max(0);
-    let mut lines = vec![format!("📌 <b>지침 중요도</b> · {}개{}", it.len(), if pages > 1 { format!(" ({}/{pages})", page + 1) } else { String::new() }),
-                         "문구를 누를 때마다 ★ 가 하나씩 올라갑니다 (★5 다음은 ★1). ★ 가 많을수록 자주 나옵니다.".into(), String::new()];
+    let pg = if pages > 1 { format!(" ({}/{pages})", page + 1) } else { String::new() };
+    let mut lines = match mode {
+        "e" => vec![format!("✏️ <b>지침 고치기</b> · {}개{pg}", it.len()), "고칠 문구를 누르세요. 새 문구를 답장으로 받습니다 (★ 는 그대로).".into(), String::new()],
+        "d" => vec![format!("🗑 <b>지침 지우기</b> · {}개{pg}", it.len()), "지울 문구를 누르세요. 한 번 더 확인한 뒤 지웁니다.".into(), String::new()],
+        _ => vec![format!("📌 <b>지침 중요도</b> · {}개{pg}", it.len()),
+                  "문구를 누를 때마다 ★ 가 하나씩 올라갑니다 (★5 다음은 ★1). ★ 가 많을수록 자주 나옵니다.".into(), String::new()],
+    };
     let mut kb: Vec<Value> = vec![];
     let p = page as usize;
     for i in p * PER..it.len().min((p + 1) * PER) {
@@ -101,18 +111,28 @@ pub fn list_view(st: &Value, page: i64) -> Option<(String, Value)> {
         lines.push(format!("<b>{}.</b> {} {pct}% · {}", i + 1, stars(w), esc(t)));
         let ch: Vec<char> = t.chars().collect();
         let short: String = if ch.len() <= 22 { t.clone() } else { ch[..21].iter().collect::<String>() + "…" };
-        kb.push(json!([{"text": format!("{} {short}", stars(w)), "callback_data": format!("gd:t:{i}:{page}")}]));
+        kb.push(match mode {
+            "e" => json!([{"text": format!("✏️ {}. {short}", i + 1), "callback_data": format!("gd:e:{i}:{page}")}]),
+            "d" => json!([{"text": format!("🗑 {}. {short}", i + 1), "callback_data": format!("gd:x:{i}:{page}")}]),
+            _ => json!([{"text": format!("{} {short}", stars(w)), "callback_data": format!("gd:t:{i}:{page}")}]),
+        });
     }
-    lines.push(String::new());
-    lines.push(rand_line(st)?);
-    lines.push("<i>✏️ /지침 추가 문구 · /지침 고치기 3 새 문구 · /지침 지우기 3 · /지침 규칙 · /지침 간격 60 180 · /지침 개수 2</i>".into());
-    kb.insert(0, json!([{"text": "🎲 하나 보기", "callback_data": "gd:r"}, {"text": "⏰ 간격 · 개수", "callback_data": "gd:a"}, {"text": "⚙️ 상황 규칙", "callback_data": "gd:g"}]));
+    let navcb = |p: i64| if mode == "t" { format!("gd:p:{p}") } else { format!("gd:m:{mode}:{p}") };
+    if mode == "t" {
+        lines.push(String::new());
+        lines.push(rand_line(st)?);
+        lines.push("<i>✏️ /지침 추가 문구 · /지침 고치기 3 새 문구 · /지침 지우기 3 · /지침 규칙 · /지침 간격 60 180 · /지침 개수 2</i>".into());
+        kb.insert(0, json!([{"text": "➕ 추가", "callback_data": "gd:n"}, {"text": "✏️ 수정", "callback_data": format!("gd:m:e:{page}")}, {"text": "🗑 삭제", "callback_data": format!("gd:m:d:{page}")}]));
+        kb.insert(0, json!([{"text": "🎲 하나 보기", "callback_data": "gd:r"}, {"text": "⏰ 간격 · 개수", "callback_data": "gd:a"}, {"text": "⚙️ 상황 규칙", "callback_data": "gd:g"}]));
+    } else {
+        kb.insert(0, json!([{"text": "↩ 중요도 화면으로", "callback_data": format!("gd:p:{page}")}]));
+    }
     let mut nav = vec![];
     if page > 0 {
-        nav.push(json!({"text": "◀", "callback_data": format!("gd:p:{}", page - 1)}));
+        nav.push(json!({"text": "◀", "callback_data": navcb(page - 1)}));
     }
     if page < pages - 1 {
-        nav.push(json!({"text": "▶", "callback_data": format!("gd:p:{}", page + 1)}));
+        nav.push(json!({"text": "▶", "callback_data": navcb(page + 1)}));
     }
     if !nav.is_empty() {
         kb.push(Value::Array(nav));
@@ -195,7 +215,7 @@ pub fn cmd(data: &Path, arg: &str) -> Option<(String, Value)> {
         "" => list_view(&st, 0),
         "무작위" | "간격" | "개수" | "random" => rand_view(&st),
         "규칙" | "rule" | "rules" => rules_view(&st),
-        _ => None,
+        _ => crate::tgguidew::cmd(data, a),
     }
 }
 
@@ -205,6 +225,7 @@ pub fn button(data: &Path, d: &str) -> Option<(String, Value)> {
     let p: Vec<&str> = d.split(':').collect();
     match p.as_slice() {
         ["gd", "p", n] => list_view(&st, n.trim().parse::<i64>().ok()?),
+        ["gd", "m", m, n] if ["e", "d", "t"].contains(m) => list_mode(&st, n.trim().parse::<i64>().ok()?, m),
         ["gd", "g"] | ["gd", "g", ..] => rules_view(&st),
         ["gd", "a"] => rand_view(&st),
         ["gd", "r"] | ["gd", "r", ..] => random_view(&st),
