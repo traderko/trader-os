@@ -269,7 +269,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 let cid = cb.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
                 let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
                 let mut ad_done = false;
-                if cid == main_chat && d.starts_with("ad:") && alert_ok {
+                if crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("ad:") && alert_ok {
                     // ➕ 첫 진입 추가 리밋 버튼 (src/ad.rs) - Rust 가 만든 제안만 (모르면 Python)
                     if let Some(ans) = crate::ad::button(&data, &http, &py, d, &cid, &mid).await {
                         let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
@@ -280,7 +280,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         ad_done = true;
                     }
                 }
-                if cid == main_chat && !ad_done {
+                if crate::tgtag::trusted(&data, &main_chat, &cid) && !ad_done {
                     if let Some(b) = crate::tgbtn::handle(&data, &http, &py, d, alert_ok).await {
                         if let Some((t, kb)) = b.edit {
                             let mut eb = json!({"chat_id": cid, "message_id": mid, "text": t, "parse_mode": "HTML", "reply_markup": kb});
@@ -360,7 +360,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 if let Some(cb) = u.get("callback_query") {
                     let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("");
                     let cid = cb.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
-                    if cid == main_chat && d.starts_with("pos:") && crate::tpos::enabled(&data) {
+                    if crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("pos:") && crate::tpos::enabled(&data) {
                         // 🛑🎯 포지션 SL/TP 버튼 (src/tpos.rs)
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
                         let pc = crate::tpos::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
@@ -369,7 +369,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": ans})).send().await;
                         did = true;
                     }
-                    if !did && cid == main_chat && d.starts_with("gw:") && crate::tgrid::enabled(&data) {
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("gw:") && crate::tgrid::enabled(&data) {
                         // 🧱 구간매매 단계별 설정 (src/tgrid.rs wiz_button) - Rust 가 모르는 설정이면 Python
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
                         let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
@@ -380,7 +380,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
-                    if !did && cid == main_chat && d.starts_with("m120:") && crate::tgrid::enabled(&data) {
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("m120:") && crate::tgrid::enabled(&data) {
                         // 🧱 120이평 터치 알림의 [이대로 구간 주문] → 미리보기 (src/tgrid.rs ma120_button)
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
                         let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
@@ -404,7 +404,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
-                    if !did && cid == main_chat && (d.starts_with("grid:") || d.starts_with("ktr:")) && crate::tgrid::enabled(&data) {
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && (d.starts_with("grid:") || d.starts_with("ktr:")) && crate::tgrid::enabled(&data) {
                         // 🧱 구간매매 버튼 (src/tgrid.rs) - Rust 가 모르는 미리보기 번호 · OANDA 표는 Python
                         let st = crate::settings::get(&data).unwrap_or(Value::Null);
                         let gc = crate::tgrid::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, st: &st };
@@ -415,7 +415,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
-                    if !did && cid == main_chat && d.starts_with("ph:") && crate::tgphr::on(&data) {
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && d.starts_with("ph:") && crate::tgphr::on(&data) {
                         // 📝 /문구 추가 · 수정 · 지우기 · ★ (src/tgphr.rs) - 꺼진 채 (data/rust_phrase.on)
                         let tc = crate::tgtag::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token };
                         let mid = cb.get("message").and_then(|m| m.get("message_id")).cloned().unwrap_or(Value::Null);
@@ -435,7 +435,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
-                    if !did && cid == main_chat && crate::tgp::ready() {
+                    if !did && crate::tgtag::trusted(&data, &main_chat, &cid) && crate::tgp::ready() {
                         if let Some(Ok(aid)) = d.strip_prefix("unlock:").map(|x| x.parse::<i64>()) {
                             let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
                                 .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": "문구를 보냈습니다"})).send().await;
@@ -643,6 +643,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             }
                             let _ = send(&tg, &base, &token, &cid, "⚠️ 지금은 이 명령을 처리할 수 없어요 (서버 일부가 꺼져 있어요). 잠시 뒤 다시 해 주세요.", None).await;
                         }
+                    }
+                    // 버튼 - 아무도 답하지 않으면 텔레그램이 계속 '불러오는 중' → 그렇다고 답하고 기록 (🐍)
+                    if let Some(cb) = u.get("callback_query") {
+                        let d = cb.get("data").and_then(|x| x.as_str()).unwrap_or("");
+                        let pre = d.split(':').next().unwrap_or("").to_string();
+                        if crate::nopy() && crate::front::MISSING.lock().map(|mut m| m.insert(format!("BTN {pre}: {d}"))).unwrap_or(false) {
+                            println!("[rs tg] 🐍 Python 없이는 아직 안 되는 버튼: {d}");
+                        }
+                        let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
+                            .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": "⚠️ 이 버튼은 지금 처리할 수 없어요 (아직 Rust 로 옮기지 않았어요)"})).send().await;
                     }
                 }
                 ok = true;

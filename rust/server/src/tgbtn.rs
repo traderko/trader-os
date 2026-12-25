@@ -35,6 +35,10 @@ fn settings(data: &std::path::Path) -> Option<Value> {
 
 /// (대화방, 버튼 data) → 처리했으면 Some
 pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d: &str, alert_ok: bool) -> Option<Btn> {
+    if d == "live:refresh" && crate::lvl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
+        crate::lvl::force();                             // 🔄 실시간 현황 새로고침 (telegram_live self.force.set())
+        return Some(Btn { answer: "갱신합니다".into(), edit: None, help: false, send: None });
+    }
     if let Some(rest) = d.strip_prefix("fx:") {
         let (key, on, msg) = match rest {
             "s1" => ("krw_sltp", true, "예상 SL·TP 원화를 켰습니다"),
