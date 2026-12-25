@@ -1876,18 +1876,23 @@ pub async fn status(State(s): State<Shared>) -> Response {
         "telegram_enabled": rt["telegram_enabled"], "version": rt["version"]})).into_response()
 }
 
-/// GET /symbols (services/symbols.py groups) - settings.json 의 symbols 가 제대로면 그것, 아니면 기본
-pub async fn symbols(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+/// symbols.groups() - settings.json 의 symbols 가 제대로면 그것, 아니면 기본 (None = 설정을 못 읽음)
+pub(crate) fn symbol_groups(data: &std::path::Path) -> Option<Value> {
+    let st = crate::settings::get(data).ok()?;
     if let Some(Value::Array(c)) = st.get("symbols") {
         if !c.is_empty() && c.iter().all(|g| g.is_object() && crate::pyfmt::truthy(g.get("key")) && crate::pyfmt::truthy(g.get("names"))) {
-            return Json(Value::Array(c.clone())).into_response();
+            return Some(Value::Array(c.clone()));
         }
     }
-    Json(json!([
+    Some(json!([
         {"key": "gold", "label": "골드", "icon": "🧈", "point": 100, "names": ["XAUUSD", "GOLD"]},
         {"key": "nasdaq", "label": "나스닥", "icon": "🗽", "point": 1, "names": ["NAS100", "US100", "USTEC", "USTECH", "NDX100", "NQ100"]},
         {"key": "oil", "label": "오일", "icon": "🛢️", "point": 100, "names": ["USOIL", "USOUSD", "XTIUSD", "WTI", "CRUDE"]},
         {"key": "btc", "label": "비트", "icon": "₿", "point": 1, "names": ["BTCUSD", "BITCOIN", "BTC"]},
-    ])).into_response()
+    ]))
+}
+
+/// GET /symbols (services/symbols.py groups)
+pub async fn symbols(State(s): State<Shared>) -> Response {
+    match symbol_groups(&s.data) { Some(v) => Json(v).into_response(), None => no(StatusCode::CONFLICT) }
 }

@@ -17,6 +17,7 @@ const AUTO_MAX_FAIL: i64 = 2;
 const NOW_WAIT: f64 = 20.0 * 60.0;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 pub fn on(data: &Path) -> bool {
     data.join("rust_update.on").exists()
@@ -436,6 +437,7 @@ async fn update_now(data: &Path, http: &reqwest::Client, py: &str) {
 
 /// updater.loop 의 확인 부분 (Python 은 rust_update.on 이면 이 부분을 쉼)
 pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
+    let _ = START.set(std::time::Instant::now());
     tokio::time::sleep(Duration::from_secs(30)).await;
     let (mut last, mut now_last) = (0.0f64, 0.0f64);
     loop {
@@ -458,4 +460,91 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
 pub fn offer_debug(data: &Path, current: &str, latest: &Value) -> Value {
     let (t, b, kb) = offer(data, current, latest);
     json!([t, b, kb])
+}
+
+
+fn h(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
+}
+
+/// 🦀 상태 줄 - Python 이 켜져 있으면 그쪽 것 (Python 이 세는 것들까지) · 아니면 Rust 것만
+async fn status_line(http: &reqwest::Client, py: &str) -> String {
+    if let Ok(r) = http.post(format!("{py}/internal/status-line")).timeout(Duration::from_secs(8)).send().await {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                if let Some(t) = v["text"].as_str() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    let up = START.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
+    let t = if up >= 3600 { format!("{}시간 {}분", up / 3600, up % 3600 / 60) } else { format!("{}분", up / 60) };
+    format!("🦀 Rust 서버 v{} 켜짐 · {t}째 · Python 본 서버에 묻지 못함", env!("CARGO_PKG_VERSION"))
+}
+
+/// 텔레그램 /update (telegram_live.show_update) - None = Python 에게
+pub async fn tg_view(data: &Path, http: &reqwest::Client, py: &str) -> Option<(String, Option<Value>)> {
+    if !on(data) {
+        return None;
+    }
+    if release_info(data).is_none() {
+        return Some(("이 설치본은 자동 업데이트를 쓰지 않습니다. (git 으로 받은 폴더 등)".into(), None));
+    }
+    let (cur, latest) = match check(data, http, py, false).await {
+        Ok(v) => v,
+        Err(e) => return Some((h(&format!("업데이트 확인 실패: {e}")), None)),
+    };
+    let lv = latest["version"].as_str().unwrap_or("").to_string();
+    if lv.is_empty() || ver(&lv) <= ver(&cur) {
+        let auto = if crate::pyfmt::truthy(read_state(data).get("auto")) { "켜짐 - 새 버전이 나오면 2분 안에 알아서 업데이트" } else { "꺼짐 - 알림의 [업데이트] 버튼으로" };
+        let rs = h(&status_line(http, py).await);
+        return Some((format!("✅ 최신 버전입니다 ({})\n자동 업데이트: {auto}\n{rs}", h(&cur)), Some(json!({"inline_keyboard": [[auto_button(data)]]}))));
+    }
+    let (t, b, kb) = offer(data, &cur, &latest);
+    Some((format!("<b>{}</b>\n{}", h(&t), h(&b)), Some(json!({"inline_keyboard": kb}))))
+}
+
+pub struct UBtn {
+    pub answer: String,
+    pub send: Option<(String, Value)>,
+    pub edit: Option<String>,
+}
+
+/// upd: 버튼 (telegram_live.update_button) - None = Python 에게
+pub fn tg_button(data: &Path, http: &reqwest::Client, py: &str, d: &str) -> Option<UBtn> {
+    if !on(data) {
+        return None;
+    }
+    let parts: Vec<&str> = d.split(':').collect();
+    let action = parts.get(1).copied().unwrap_or("");
+    if action == "auto" {
+        let on = parts.get(2).copied().unwrap_or("") == "on";
+        let mut st = read_state(data);
+        st.insert("auto".into(), json!(on));
+        write_state(data, &st);
+        let t = if on { "▶️ 자동 업데이트를 켰습니다. 새 버전이 나오면 2분 안에 받아서 서버를 다시 켭니다 (1~2분 동안 잠금 감시가 멈춤)." } else { "⏸ 자동 업데이트를 껐습니다. 새 버전이 나오면 [업데이트] 버튼 알림만 보냅니다." };
+        return Some(UBtn { answer: (if on { "켰습니다" } else { "껐습니다" }).into(), send: Some((t.into(), json!({"inline_keyboard": [[auto_button(data)]]}))), edit: None });
+    }
+    if action == "no" {
+        return Some(UBtn { answer: "취소했습니다".into(), send: None, edit: Some("업데이트를 취소했습니다.".into()) });
+    }
+    let Some((cur, _)) = release_info(data) else { return Some(UBtn { answer: "이 설치본은 자동 업데이트를 쓰지 않습니다".into(), send: None, edit: None }) };
+    let downloading = BUSY.load(Ordering::SeqCst) || read_json(&udir(data).join("rust_status.json")).map(|v| crate::pyfmt::truthy(v.get("downloading"))).unwrap_or(false);
+    if downloading || udir(data).join("apply.flag").exists() {
+        return Some(UBtn { answer: "이미 업데이트 중입니다".into(), send: None, edit: None });
+    }
+    let latest = read_state(data).get("latest").cloned().unwrap_or(Value::Null);
+    let lv = latest["version"].as_str().unwrap_or("").to_string();
+    if lv.is_empty() || ver(&lv) <= ver(&cur) {
+        return Some(UBtn { answer: format!("이미 최신 버전입니다 ({cur})"), send: None, edit: None });
+    }
+    if action == "ask" || (action == "go" && parts.get(2).copied().unwrap_or("") != lv) {
+        let t = format!("<b>{} → {} 업데이트할까요?</b>\n• 서버가 1~2분 꺼졌다 켜집니다. 그동안 <b>잠금 감시·강제 청산·손실 한도가 멈춥니다</b>.\n• 열린 포지션이 있으면 SL이 걸려 있는지 먼저 확인하세요.\n• 설정·DB·사진은 그대로 남습니다.", h(&cur), h(&lv));
+        return Some(UBtn { answer: "확인 메시지를 보냈습니다".into(), send: Some((t, json!({"inline_keyboard": [[{"text": "✅ 지금 업데이트", "callback_data": format!("upd:go:{lv}")}, {"text": "취소", "callback_data": "upd:no"}]]}))), edit: None });
+    }
+    if let Err(e) = start_apply(data, http, py, "텔레그램") {
+        return Some(UBtn { answer: e.chars().take(190).collect(), send: None, edit: None });
+    }
+    Some(UBtn { answer: "업데이트를 시작합니다".into(), send: None, edit: Some(format!("⬆️ {cur} → {lv} 업데이트를 시작했습니다.")) })
 }

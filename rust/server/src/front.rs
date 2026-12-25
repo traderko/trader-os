@@ -169,16 +169,23 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
     // 🧾 체결 보고를 Rust 가 받아 저장 (data/rust_trades.on 일 때만) → EA 에 바로 답 · 기록한 뒤 할 일은 Python 에게 (없으면 모아 뒀다가)
     if parts.method == axum::http::Method::POST && parts.uri.path() == "/trades" && crate::tshadow::enabled(&f.data) {
         if let Some(d) = crate::tshadow::parse(&bytes) {
+            let t0 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs_f64()).unwrap_or(0.0);
+            let t1 = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs_f64()).unwrap_or(0.0);
             let (dd, d2) = (f.data.clone(), d.clone());
             match tokio::task::spawn_blocking(move || crate::tshadow::record(&dd, &d2)).await {
-                Ok(crate::tshadow::Rec::Dup) => return axum::Json(serde_json::json!({"ok": true, "duplicate": true})).into_response(),
+                Ok(crate::tshadow::Rec::Dup) => {
+                    crate::blog::request(t0, t1(), 200);
+                    return axum::Json(serde_json::json!({"ok": true, "duplicate": true})).into_response();
+                }
                 Ok(crate::tshadow::Rec::Saved(id)) => {
                     let (dd, http, py) = (f.data.clone(), f.http.clone(), f.to.clone());
                     tokio::spawn(async move { crate::tshadow::tell_python(&dd, &http, &py, &d, id).await });
+                    crate::blog::request(t0, t1(), 200);
                     return axum::Json(serde_json::json!({"ok": true})).into_response();
                 }
                 Ok(crate::tshadow::Rec::Fail(e)) => {
                     eprintln!("[rs trades] 저장 못 함 (EA 가 다시 보냄): {e}");
+                    crate::blog::request(t0, t1(), 500);
                     return (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(serde_json::json!({"detail": e}))).into_response();
                 }
                 Err(_) => {}

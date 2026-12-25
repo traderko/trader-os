@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 pub struct Btn {
     pub answer: String,
     pub edit: Option<(String, Value)>,
+    pub send: Option<(String, Value)>,   // 새 메시지로 보낼 것 (lv:menu)
     pub help: bool,          // 📖 도움말: 링크 미리보기 끔 · 못 고치면 새로 보냄 (telegram_help.button)
 }
 
@@ -45,35 +46,35 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
             _ => ("krw", false, "원화 표시를 껐습니다"),
         };
         save(data, http, py, json!({"mod": "fx", "patch": {key: on}})).await?;
-        return Some(Btn { answer: msg.into(), edit: None, help: false });
+        return Some(Btn { answer: msg.into(), edit: None, help: false, send: None });
     }
     if d.starts_with("ph:") {
         // 📝 /문구 종류 · 목록 보기 (src/tgguide.rs) - 바꾸는 버튼은 Python (잠금 중 막기 포함)
         let e = crate::tgguide::ph_button(data, d)?;
-        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true, send: None });
     }
     if d.starts_with("gd:") {
         // 📌 /지침 목록 쪽 넘기기 · 규칙 · 무작위 설정 화면 · 🎲 (src/tgguide.rs) - 바꾸는 버튼은 Python
         let e = crate::tgguide::button(data, d)?;
-        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true, send: None });
     }
     if d.starts_with("rp:") {
         // 📅 /손익 · /통계 기간 · 계좌 · 화면 바꾸기 (src/rp.rs)
         let (v, c, acc) = crate::rp::parse_btn(d);
         let now = crate::tgev::now_s().floor() as i64;
         let e = crate::rp::view(data, http, &v, &c, acc, now).await?;
-        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true, send: None });
     }
     if d.starts_with("ow:") {
         // 📏 /원웨이 지난 날짜 ◀ ▶ · 새로고침 (src/ow.rs) - 시간봉 · 알림 켜기 끄기는 Python
         let e = crate::ow::button(data, http, d, crate::ow::btn_now()).await?;
-        return Some(Btn { answer: String::new(), edit: Some(e), help: true });
+        return Some(Btn { answer: String::new(), edit: Some(e), help: true, send: None });
     }
     if d.starts_with("ev:") {
         // 📅 /지표 주요만 · 전체 · 새로고침 (src/tgev.rs)
         let key_only = d == "ev:key";
         let v = crate::tgev::view(data, key_only, crate::tgev::now_s())?;
-        return Some(Btn { answer: (if key_only { "주요 지표만" } else { "전체" }).into(), edit: Some(v), help: true });
+        return Some(Btn { answer: (if key_only { "주요 지표만" } else { "전체" }).into(), edit: Some(v), help: true, send: None });
     }
     if let Some(rest) = d.strip_prefix("al:") {
         if !alert_ok {
@@ -89,12 +90,12 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
             let nxt = crate::alerts::next_level(&cur);
             save(data, http, py, json!({"mod": "alerts", "patch": {"levels": {k: nxt}}})).await?;
             let v = crate::alerts::view_page(&settings(data)?, page)?;
-            return Some(Btn { answer: crate::alerts::level_label(nxt).into(), edit: Some(v), help: false });
+            return Some(Btn { answer: crate::alerts::level_label(nxt).into(), edit: Some(v), help: false, send: None });
         }
         if parts[0] == "p" && parts.len() >= 2 {
             let page = pint(parts[1])?;
             let v = crate::alerts::view_page(&settings(data)?, page)?;
-            return Some(Btn { answer: String::new(), edit: Some(v), help: false });
+            return Some(Btn { answer: String::new(), edit: Some(v), help: false, send: None });
         }
         return None;
     }
@@ -118,11 +119,29 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
         }
         let t = crate::bob::status_text(data, http).await?;
         let kb = crate::bob::markup(&crate::bob::view_cfg(data));
-        return Some(Btn { answer: ans, edit: Some((t, kb)), help: true });
+        return Some(Btn { answer: ans, edit: Some((t, kb)), help: true, send: None });
     }
     if let Some(name) = d.strip_prefix("hp:") {
         let v = if name == "README" { crate::tgcmd::help_index() } else { crate::help::view(name) };
-        return Some(Btn { answer: String::new(), edit: Some(v), help: true });
+        return Some(Btn { answer: String::new(), edit: Some(v), help: true, send: None });
+    }
+    if d.starts_with("upd:") {
+        // ⬆️ 업데이트 버튼 (src/rupdate.rs) - data/rust_update.on 일 때만
+        let b = crate::rupdate::tg_button(data, http, py, d)?;
+        return Some(Btn { answer: b.answer, edit: b.edit.map(|t| (h(&t), json!({"inline_keyboard": []}))), help: false, send: b.send });
+    }
+    if d == "lv:menu" && crate::tgset::lv_rust(data) {
+        return Some(Btn { answer: String::new(), edit: None, help: false, send: Some(crate::tgset::live_menu(&settings(data)?)) });
+    }
+    if d.starts_with("lv:") && d != "lv:menu" && crate::tgset::lv_rust(data) {
+        // ⚙️ 실시간 현황에 보일 것 켜고 끄기 · 위치 (telegram_live.show_button) - 현황은 Rust 가 고치는 중
+        let (ans, edit) = crate::tgset::lv_button(data, d).await?;
+        return Some(Btn { answer: ans, edit, help: false, send: None });
+    }
+    if d == "simoff" && !data.join("rust_sim.off").exists() {
+        // 🙈 체결 알림의 [배수 시뮬레이션 끄기] - 버튼 줄 빼기는 src/tg.rs
+        crate::tgset::direct(data, &json!({"telegram": {"trade_sim": false}}))?.ok()?;
+        return Some(Btn { answer: "🙈 배수 시뮬레이션을 껐어요 - 다시 켜려면 /sim 켜기".into(), edit: None, help: false, send: None });
     }
     if let Some(rest) = d.strip_prefix("ar:") {
         let parts: Vec<&str> = rest.split(':').collect();
@@ -132,14 +151,18 @@ pub async fn handle(data: &std::path::Path, http: &reqwest::Client, py: &str, d:
             let (k, val, label) = crate::alerts::rooms_cycle(&settings(data)?, i)?;
             save(data, http, py, json!({"mod": "room_route", "patch": {k: val}})).await?;
             let v = crate::alerts::rooms_view_page(&settings(data)?, page)?;
-            return Some(Btn { answer: label, edit: Some(v), help: false });
+            return Some(Btn { answer: label, edit: Some(v), help: false, send: None });
         }
         if parts[0] == "p" && parts.len() >= 2 {
             let page = pint(parts[1])?;
             let v = crate::alerts::rooms_view_page(&settings(data)?, page)?;
-            return Some(Btn { answer: String::new(), edit: Some(v), help: false });
+            return Some(Btn { answer: String::new(), edit: Some(v), help: false, send: None });
         }
         return None;
     }
     None
+}
+
+fn h(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }

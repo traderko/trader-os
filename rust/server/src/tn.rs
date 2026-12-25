@@ -625,8 +625,10 @@ pub async fn notify_trade(data: std::path::PathBuf, http: reqwest::Client, py: S
     let rid = format!("rs{}-{}", item.0, now_s());
     let rec = json!({"id": rid, "arrive": now_s(), "deal": item.2 as f64 / 1e6, "symbol": item.1.symbol, "kind": item.1.entry,
                      "side": item.1.position, "vol": item.1.volume, "sent": Value::Null});
+    crate::blog::arrive(&rec);
     let _ = http.post(format!("{py}/internal/arrival")).json(&rec).timeout(std::time::Duration::from_secs(3)).send().await;
     let Some(items) = gather(aid, item, wait).await else { return };
+    crate::blog::sent(&rid, items.len());
     let _ = http.post(format!("{py}/internal/arrival")).json(&json!({"id": rid, "sent": items.len()})).timeout(std::time::Duration::from_secs(3)).send().await;
     let (tid, d, kst) = items.last().cloned().unwrap();
     let mut payload = json!({"trade_id": items[0].0});

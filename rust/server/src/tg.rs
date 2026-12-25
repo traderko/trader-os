@@ -176,6 +176,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                                 send(&tg, &base, &token, &cid, &t, Some(kb.clone())).await;
                             }
                         }
+                        if let Some((t, kb)) = b.send {
+                            send(&tg, &base, &token, &cid, &t, Some(kb)).await;
+                        }
+                        if d == "simoff" {
+                            // 체결 알림에서 [🙈 배수 시뮬레이션 끄기] 줄만 빼기
+                            let rows: Vec<Value> = cb.get("message").and_then(|m| m.get("reply_markup")).and_then(|r| r.get("inline_keyboard")).and_then(|k| k.as_array()).cloned().unwrap_or_default()
+                                .into_iter().filter(|r| !r.as_array().map(|bs| bs.iter().any(|b| b.get("callback_data").and_then(|x| x.as_str()) == Some("simoff"))).unwrap_or(false)).collect();
+                            let _ = tg.post(format!("{base}/bot{token}/editMessageReplyMarkup"))
+                                .json(&json!({"chat_id": cid, "message_id": mid, "reply_markup": {"inline_keyboard": rows}})).send().await;
+                        }
                         let _ = tg.post(format!("{base}/bot{token}/answerCallbackQuery"))
                             .json(&json!({"callback_query_id": cb.get("id").cloned().unwrap_or(Value::Null), "text": b.answer})).send().await;
                         body["handled"] = json!(true);
@@ -317,6 +327,16 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     }
                 }
                 if hit.is_none() {
+                    // 📦 /봉 · /bars - 과거 봉 zip (src/bars.rs) - 뒤에서 모아 파일로
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                        if (text.starts_with("/봉") || text.starts_with("/bars")) && !crate::bars::off(&data) {
+                            if let Some(t) = crate::bars::cmd(&data, &http, &tg, &base, &token, &cid, &arg).await {
+                                hit = Some((cid, t, None));
+                            }
+                        }
+                    }
+                }
+                if hit.is_none() {
                     // 시세를 물어 계산하는 보기 명령 (src/tgx.rs) - 여러 메시지
                     if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
                         if let Some(msgs) = crate::tgx::handle(&data, &http, &text, &arg, None).await {
@@ -423,4 +443,15 @@ fn start_id(u: &Value) -> Option<(String, String)> {
         return None;                                       // 도움말 등 - Python
     }
     Some((cid.clone(), format!("이 대화의 chat id: {cid}\n관리 화면 텔레그램 탭의 chat id 칸에 넣으세요.")))
+}
+
+/// telegram_live.command_error_text - 명령 처리 실패 답장 (빈 글 = 연결 · 시간 초과)
+pub(crate) fn command_error_text(detail: &str) -> String {
+    let h = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+    if detail.is_empty() || detail.starts_with("503:") || detail.contains("워커") || detail.contains("MT5 연결") {
+        let d: String = detail.chars().take(150).collect();
+        return format!("⚠️ <b>MT5가 꺼져 있거나 다시 켜지는 중이에요</b>\n<i>{}</i>\n1~2분 뒤 다시 보내 주세요. (서버 업데이트 · MT5 재시작 직후면 보통 금방 돌아와요)", h(&d));
+    }
+    let d: String = detail.chars().take(200).collect();
+    format!("⚠️ 명령을 처리하지 못했어요: <i>{}</i>", h(&d))
 }

@@ -92,6 +92,75 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         return None;                                   // 다른 나라 숫자 글자 - Python 이 (숫자로 읽는 방식이 다를 수 있음)
     }
     let starts = |a: &str, b: &str| text.starts_with(a) || text.starts_with(b);
+    if text.starts_with("/sim") && !c.data.join("rust_sim.off").exists() {
+        // 🧪 /sim 끄기 · 켜기 · 배수 (telegram_live.sim 앞부분) - 시뮬레이션은 src/tgx.rs
+        let a = arg.replace(',', "");
+        let w = split(&a);
+        let w0 = w.first().map(|x| x.as_str()).unwrap_or("");
+        if ["끄기", "꺼", "off", "켜기", "켜", "on", "배수"].contains(&w0) {
+            let patch = if w0 == "배수" {
+                let mut m: Vec<f64> = vec![];
+                let mut bad = false;
+                for x in &w[1..] {
+                    match crate::pyfmt::float(&json!(x.trim_end_matches(['배', 'x'])))? {
+                        Ok(v) => m.push(v),
+                        Err(()) => { bad = true; break; }
+                    }
+                }
+                let m: Vec<Value> = if bad { vec![] } else { m.into_iter().filter(|x| *x > 0.0 && *x <= 1000.0).map(|x| if x == x.trunc() && x.abs() < 1e15 { json!(x as i64) } else { json!(x) }).collect() };
+                if m.is_empty() {
+                    return Some(("예: <code>/sim 배수 5 10</code>".into(), None));
+                }
+                json!({"telegram": {"trade_sim": true, "trade_sim_mult": m}})
+            } else {
+                { let on = ["켜기", "켜", "on"].contains(&w0); json!({"telegram": {"trade_sim": on}}) }
+            };
+            let st = match direct(c.data, &patch)? {
+                Ok(v) => v,
+                Err(m) => {
+                    if w0 == "배수" {
+                        return Some((format!("⚠️ {}", h(&m)), None));
+                    }
+                    return None;
+                }
+            };
+            let tg = &st["telegram"];
+            let on = tg.get("trade_sim").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+            let ms: Vec<String> = tg.get("trade_sim_mult").and_then(|v| v.as_array()).map(|a| a.iter().filter(|x| x.is_number()).map(|x| format!("{}배", crate::pyfmt::g(x.as_f64().unwrap_or(0.0)))).collect()).unwrap_or_default();
+            return Some((if on { format!("🧪 체결 알림 아래 배수 시뮬레이션: <b>켜짐</b> ({})", ms.join(", ")) } else { "🙈 체결 알림 아래 배수 시뮬레이션: <b>꺼짐</b> (다시 켜기: /sim 켜기)".into() }, None));
+        }
+        return None;
+    }
+    if (text.starts_with("/묶기") || text.starts_with("/batch")) && !c.data.join("rust_batch.off").exists() {
+        // 📦 나눠 체결 알림 묶기 시간 · 최근 체결 기록 (services/telegram_batch.py · 기록은 src/blog.rs)
+        let a = arg.trim_matches(py_space).replace('초', "");
+        if !a.is_empty() && a.chars().all(|ch| ch.is_ascii_digit()) {
+            let t = a.trim_start_matches('0');
+            let v = if t.is_empty() { 0 } else { t.parse::<i64>().unwrap_or(i64::MAX) }.clamp(0, 30);
+            direct(c.data, &json!({"telegram": {"trade_batch_sec": v}}))?.ok()?;
+        } else if a.chars().any(|ch| ch.is_numeric()) && a.chars().all(|ch| ch.is_numeric()) {
+            return None;
+        }
+        return Some((crate::blog::report(&settings(c.data)?)?, None));
+    }
+    if text.starts_with("/update") {
+        // ⬆️ 새 버전 확인 · 상태 (src/rupdate.rs) - data/rust_update.on 일 때만
+        return crate::rupdate::tg_view(c.data, c.http, c.py).await;
+    }
+    if (text.starts_with("/표시") || text.starts_with("/show")) && lv_rust(c.data) {
+        // ⚙️ 실시간 현황에 보일 것 (telegram_live._show_menu · show_button) - 현황은 Rust 가 고치는 중 (src/lvl.rs)
+        let a = arg.trim_matches(py_space);
+        if ["위", "위로", "고정", "top"].contains(&a) {
+            lv_button(c.data, "lv:pos:top").await?;
+            return Some(("📌 실시간 현황을 <b>맨 위에 고정</b>합니다.".into(), None));
+        }
+        if ["아래", "아래로", "bottom"].contains(&a) {
+            lv_button(c.data, "lv:pos:bottom").await?;
+            return Some(("⬇️ 실시간 현황을 <b>맨 아래</b>로 유지합니다 (다른 메시지가 오면 다시 맨 아래로).".into(), None));
+        }
+        let (t, kb) = live_menu(&settings(c.data)?);
+        return Some((t, Some(kb)));
+    }
     if starts("/출금", "/withdraw") {
         // 큰수익 · 알림 바꾸기만 (보기 · 출금 가능액은 src/tgx.rs → withdraw::cmd)
         let (p, big) = crate::withdraw::change_patch(arg)?;
@@ -649,6 +718,7 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         else if starts("/흐름방", "/flowroom") { Some("flow") }
         else if starts("/일지방", "/journalroom") { Some("journal") }
         else if starts("/근거방", "/reasonroom") { Some("reason") }
+        else if starts("/현황방", "/liveroom") && lv_rust(c.data) { Some("live") }
         else { None };
     if let Some(name) = room {
         const NAMES: [(&str, &str, &str); 5] = [
@@ -659,11 +729,14 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
             ("flow", "📈 흐름방", "원웨이 · 장 성격 · 우위표 · 쌍봉 · 120이평 터치 · 되돌림 · 시나리오 · 예측 · KTR 브리핑 · 지표 예정"),
         ];
         let (_, label, desc) = NAMES.iter().find(|x| x.0 == name).unwrap();
-        let cmd = match name { "reason" => "/근거방", "tv" => "/매물대방", "journal" => "/일지방", _ => "/흐름방" };
+        let cmd = match name { "reason" => "/근거방", "tv" => "/매물대방", "journal" => "/일지방", "live" => "/현황방", _ => "/흐름방" };
         let w = split(arg);
         let v = w.first().cloned().unwrap_or_default();
         if v == "끄기" || v == "off" {
             save(c, json!({"mod": "room_chat", "name": name, "chat": ""})).await?;
+            if name == "live" {
+                crate::lvl::force();
+            }
             return Some((format!("{label}을 껐어요. 이 알림은 다시 메인방으로 와요."), None));
         }
         if !v.is_empty() {
@@ -675,6 +748,9 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
                 return Some((format!("❌ {v} 로 보내지 못했어요. 봇을 그 그룹에 넣었는지, 그 그룹에서 /id 로 받은 숫자(보통 -100…)인지 확인해 주세요."), None));
             }
             save(c, json!({"mod": "room_chat", "name": name, "chat": v})).await?;
+            if name == "live" {
+                crate::lvl::force();
+            }
             return Some((format!("✅ {label} 설정 완료 ({v})"), None));
         }
         let st = settings(c.data)?;
@@ -828,4 +904,90 @@ fn no_avg_gkey(st: &Value, word: &str) -> Option<Option<String>> {
     let w = word.trim_matches(py_space).to_lowercase();
     let gl = crate::alerts::symbol_groups(st)?;
     Some(gl.into_iter().find(|(k, l)| w == k.to_lowercase() || w == l.to_lowercase()).map(|(k, _)| k))
+}
+
+
+fn h(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
+}
+
+/// update_settings(patch) 를 Rust 가 바로 (rust_save.off 면 None = Python) → Ok(저장된 전체) · Err(확인 규칙 글)
+pub(crate) fn direct(data: &Path, patch: &Value) -> Option<Result<Value, String>> {
+    if data.join("rust_save.off").exists() {
+        return None;
+    }
+    match crate::settings::update(data, patch, false, None) {
+        Ok(v) => Some(Ok(v)),
+        Err(crate::settings::E::Bad(m)) => Some(Err(m)),
+        Err(_) => None,
+    }
+}
+
+/// 실시간 현황을 Rust 가 고치는 중 (src/lvl.rs) - 아니면 /표시 · /현황방 · lv: 버튼은 Python
+pub(crate) fn lv_rust(data: &Path) -> bool {
+    crate::lvl::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && crate::notify::ALERT_FP_OK.load(std::sync::atomic::Ordering::SeqCst)
+        && !data.join("rust_show.off").exists()
+}
+
+const LIVE_PARTS: [(&str, &str); 11] = [
+    ("oneway", "원웨이"), ("bob", "돌파캔들(BOB)"), ("ea", "EA 경고"), ("equity", "평가금·손익"), ("margin", "증거금"),
+    ("withdraw", "출금 가능"), ("liq", "강제청산까지"), ("positions", "포지션"),
+    ("split", "구간매매·직접 나눠 보기"), ("sltp", "SL·TP시 예상 손익"), ("buttons", "SL·TP 버튼"),
+];
+
+fn live_show(st: &Value) -> Vec<(&'static str, bool)> {
+    let saved = st.get("live_show").filter(|v| crate::pyfmt::truthy(Some(v)));
+    LIVE_PARTS.iter().map(|(k, _)| (*k, match saved.and_then(|m| m.get(*k)) { None => true, Some(v) => crate::pyfmt::truthy(Some(v)) })).collect()
+}
+
+/// telegram_live._show_menu
+pub(crate) fn live_menu(st: &Value) -> (String, Value) {
+    let sh = live_show(st);
+    let mut kb: Vec<Value> = vec![];
+    let mut row: Vec<Value> = vec![];
+    for (i, (k, label)) in LIVE_PARTS.iter().enumerate() {
+        row.push(json!({"text": format!("{}{label}", if sh[i].1 { "✅ " } else { "▫️ " }), "callback_data": format!("lv:t:{k}")}));
+        if row.len() == 2 {
+            kb.push(Value::Array(std::mem::take(&mut row)));
+        }
+    }
+    if !row.is_empty() {
+        kb.push(Value::Array(row));
+    }
+    kb.push(json!([{"text": "모두 켜기", "callback_data": "lv:all:1"}, {"text": "모두 끄기", "callback_data": "lv:all:0"}]));
+    let pos = if st["telegram"].get("live_position").and_then(|v| v.as_str()) == Some("bottom") { "bottom" } else { "top" };
+    kb.push(json!([{"text": format!("{}📌 맨 위 고정", if pos == "top" { "✅ " } else { "" }), "callback_data": "lv:pos:top"},
+                   {"text": format!("{}⬇️ 맨 아래 유지", if pos == "bottom" { "✅ " } else { "" }), "callback_data": "lv:pos:bottom"}]));
+    ("⚙️ <b>실시간 현황에 보일 것</b>\n누르면 켜고 끕니다. 현황에 바로 반영됩니다. (잠금 줄은 항상 보임)\n<b>위치</b> 📌 맨 위 고정: 대화방 위에 고정 · ⬇️ 맨 아래 유지: 다른 메시지가 오면 현황을 맨 아래로 다시 보냄".into(), json!({"inline_keyboard": kb}))
+}
+
+/// telegram_live.show_button (lv:t · lv:all · lv:pos) → (답, 고친 메뉴) · None = Python
+pub(crate) async fn lv_button(data: &Path, d: &str) -> Option<(String, Option<(String, Value)>)> {
+    let st = settings(data)?;
+    let mut cur = match st.get("live_show") { Some(Value::Object(m)) => m.clone(), Some(v) if !crate::pyfmt::truthy(Some(v)) => serde_json::Map::new(), None => serde_json::Map::new(), _ => return None };
+    let ans;
+    let mut patch = None;
+    if let Some(k) = d.strip_prefix("lv:t:") {
+        let Some(i) = LIVE_PARTS.iter().position(|(x, _)| *x == k) else { return Some(("잘못된 버튼".into(), None)) };
+        let on = !live_show(&st)[i].1;
+        cur.insert(k.into(), json!(on));
+        ans = format!("{} {}", LIVE_PARTS[i].1, if on { "켬" } else { "끔" });
+        patch = Some(json!({"live_show": cur}));
+    } else if d.starts_with("lv:all:") {
+        let on = d.ends_with(":1");
+        let m: serde_json::Map<String, Value> = LIVE_PARTS.iter().map(|(k, _)| (k.to_string(), json!(on))).collect();
+        ans = (if on { "모두 켬" } else { "모두 끔" }).to_string();
+        patch = Some(json!({"live_show": m}));
+    } else if d.starts_with("lv:pos:") {
+        let pos = if d.ends_with("bottom") { "bottom" } else { "top" };
+        direct(data, &json!({"telegram": {"live_position": pos}}))?.ok()?;
+        ans = (if pos == "top" { "📌 맨 위 고정" } else { "⬇️ 맨 아래 유지" }).to_string();
+    } else {
+        return Some((String::new(), None));
+    }
+    if let Some(p) = patch {
+        direct(data, &p)?.ok()?;
+    }
+    crate::lvl::force();
+    Some((ans, Some(live_menu(&settings(data)?))))
 }

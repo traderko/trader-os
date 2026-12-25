@@ -441,6 +441,14 @@ async def tg_pending(body: dict, request: Request):
 
 
 # 📦 Rust 가 체결 알림을 받을 때 · 묶어 보낼 때 - /묶기 기록에 넣음 (api/trade.py _arrivals · rust/server/src/tn.rs notify_trade)
+# ⬆️ 텔레그램 /update 를 Rust 가 답할 때 - Python 이 세는 것까지 넣은 🦀 상태 줄 (services/rust_server.py status_line)
+@router.post("/internal/status-line")
+async def status_line(request: Request):
+    _local(request)
+    from services import rust_server
+    return {"text": await rust_server.status_line()}
+
+
 @router.post("/internal/arrival")
 async def arrival(body: dict, request: Request):
     _local(request)

@@ -151,6 +151,15 @@ pub async fn handle_media(data: &Path, http: &reqwest::Client, text: &str, arg: 
 
 /// (소문자 명령 글, 인자) → 보낼 메시지들
 pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, at: Option<f64>) -> Option<Msgs> {
+    if text.starts_with("/sim") && !data.join("rust_sim.off").exists() {
+        // 🧪 /sim 방향 진입가 청산가 랏 [종목] - 이 가격에 청산하면 오는 알림 미리 보기 (src/simu.rs) · 켜기 · 끄기 · 배수 는 Python
+        return Some(vec![(sim(data, http, arg, at.unwrap_or_else(now_s)).await?, None)]);
+    }
+    if (text.starts_with("/컨디션") || text.starts_with("/condition")) && !data.join("rust_cond.off").exists() {
+        // 🩺 컨디션 기록 · 컨디션별 손익 보기 (src/cond.rs) - 인자는 Python 도 안 봄
+        let (t, kb) = crate::cond::view(data)?;
+        return Some(vec![(t, Some(kb))]);
+    }
     if text.starts_with("/장성격") || text.starts_with("/regime") {
         if !split(arg).is_empty() {
             return None;                               // 내 판단 · 켜기 · 끄기 · 방식 · 민감도 · 기록은 Python
@@ -253,4 +262,67 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         return edge(data, http, arg, at).await;
     }
     None
+}
+
+const SIM_HELP: &str = "<b>/sim 사용법</b> - 이 가격에 청산하면 오는 알림을 미리 봅니다\n• <code>/sim sell 30673 30589 0.2</code> - 방향 진입가 청산가 랏\n• <code>/sim buy 2650 2670 0.5 골드</code> - 종목을 정해서 (안 정하면 가격이 비슷한 보유 종목, 없으면 골드)\n증거금·여유 증거금·최대 랏도 같이 보여 줍니다.\n\n<b>체결 알림 아래 'N배였다면' 줄</b>\n• <code>/sim 끄기</code> · <code>/sim 켜기</code> - 끄고 켜기 (알림의 [🙈 배수 시뮬레이션 끄기] 버튼도 같음)\n• <code>/sim 배수 5 10</code> - 몇 배로 볼지";
+
+fn h(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
+}
+
+/// telegram_live.sim (시뮬레이션 부분) - None = Python 에게
+async fn sim(data: &Path, http: &reqwest::Client, arg: &str, now: f64) -> Option<String> {
+    let a = arg.replace(',', "");
+    let ps: Vec<String> = split(&a);
+    let parts: Vec<&str> = ps.iter().map(|x| x.as_str()).collect();
+    if let Some(p0) = parts.first() {
+        if ["끄기", "꺼", "off", "켜기", "켜", "on", "배수"].contains(p0) {
+            return None;                                   // 설정 바꾸기 - Python
+        }
+    }
+    let sides = ["buy", "sell", "b", "s", "매수", "매도", "롱", "숏", "long", "short"];
+    if parts.len() < 4 || !sides.contains(&parts[0].to_lowercase().as_str()) {
+        return Some(SIM_HELP.into());
+    }
+    let side = if ["buy", "b", "매수", "롱", "long"].contains(&parts[0].to_lowercase().as_str()) { "BUY" } else { "SELL" };
+    let mut nums = vec![];
+    if parts[1..4].iter().any(|x| !x.is_ascii()) {
+        return None;                                       // 유니코드 숫자 - Python 이
+    }
+    for x in &parts[1..4] {
+        match crate::pyfmt::float(&serde_json::json!(x))? {
+            Ok(v) => nums.push(v),
+            Err(()) => return Some(SIM_HELP.into()),
+        }
+    }
+    let (entry, close, lot) = (nums[0], nums[1], nums[2]);
+    if !(entry > 0.0 && close > 0.0 && lot > 0.0) {
+        return None;                                       // 0 · 음수 - Python 이 (워커 답 그대로)
+    }
+    let want = parts[4..].join(" ").trim_matches(crate::tgset::py_space).to_lowercase();
+    let d = data.to_path_buf();
+    let acc: Option<(i64, String)> = tokio::task::spawn_blocking(move || -> Option<Option<(i64, String)>> {
+        let c = rusqlite::Connection::open_with_flags(d.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        Some(c.query_row("SELECT id, account_number FROM accounts WHERE lock_enabled = 1 ORDER BY is_default DESC, id LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).ok())
+    }).await.ok()??;
+    let Some((aid, num)) = acc else { return Some("MT5 가 켜진 계좌가 없습니다.".into()) };
+    let symbol = if !want.is_empty() {
+        let gs = crate::admin::symbol_groups(data)?;
+        let hit = gs.as_array()?.iter().find(|g| {
+            g["key"].as_str() == Some(want.as_str()) || g.get("label").and_then(|x| x.as_str()).unwrap_or("").to_lowercase() == want
+                || g["names"].as_array().map(|ns| ns.iter().any(|n| n.as_str().map(|n| n.to_lowercase().contains(&want)).unwrap_or(false))).unwrap_or(false)
+        });
+        match hit { Some(g) => g["key"].as_str()?.to_string(), None => want.to_uppercase() }
+    } else {
+        let rows = crate::gd::wget(http, aid, "/positions-all", 5).await.and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let near = rows.iter().find(|p| match p.get("price_current").and_then(|x| x.as_f64()) { Some(pc) if pc != 0.0 => ((entry - pc).abs() / pc) < 0.25, _ => false });
+        match near { Some(p) => p["symbol"].as_str()?.to_string(), None => "gold".into() }
+    };
+    let q = crate::simu::Q { symbol, side: side.into(), volume: lot, price_open: entry, price_close: close, hold_min: None };
+    let r = crate::simu::run(data, http, aid, &num, &q, now).await?;
+    let body: Vec<String> = r["lines"].as_array()?.iter().map(|x| x.as_str().map(h)).collect::<Option<_>>()?;
+    let extra: Vec<String> = r["extra"].as_array()?.iter().map(|x| x.as_str().map(h)).collect::<Option<_>>()?;
+    let extra = extra.join("\n");
+    Some(format!("🧪 <i>시뮬레이션</i>\n<b>{}</b>\n{}{}\n<i>수수료는 최근 평균(랏당 {}) 추정 · 스왑·스프레드 제외</i>",
+                 h(r["title"].as_str()?), body.join("\n"), if extra.is_empty() { String::new() } else { format!("\n\n{extra}") }, crate::live::fc(r["fee_per_lot"].as_f64()?, 2, true)))
 }

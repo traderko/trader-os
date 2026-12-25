@@ -74,6 +74,8 @@ mod lk;
 mod en;
 mod tn;
 mod simu;
+mod bars;
+mod blog;
 mod lsnap;
 mod ck;
 mod sq;
@@ -100,6 +102,7 @@ mod srvinfo;
 mod ea;
 mod webfiles;
 mod rupdate;
+mod cond;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -2478,6 +2481,45 @@ fn app(state: Shared) -> Router {
             };
             Json(json!({"r": r})).into_response()
         }))
+        .route("/rs/debug/bars", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let st = settings::get(&s.data).unwrap_or(Value::Null);
+            let Some((days, groups, fine)) = bars::parse(&st, v["arg"].as_str().unwrap_or("")) else { return Json(Value::Null).into_response() };
+            let mut out = vec![];
+            if v["build"].as_bool() == Some(true) {
+                let sets: Vec<Vec<String>> = if fine { groups.iter().map(|g| vec![g.clone()]).collect() } else { vec![groups.clone()] };
+                for gs in sets {
+                    out.push(match bars::build(&s.data, &s.http, days, &gs, if fine { &bars::FINE_P } else { &bars::TFS_P }).await {
+                        Ok((z, l)) => json!({"zip": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, z), "lines": l}),
+                        Err(e) => json!({"err": crate::tg::command_error_text(&e)}),
+                    });
+                }
+            }
+            Json(json!({"days": days, "groups": groups, "fine": fine, "out": out})).into_response()
+        }))
+        .route("/rs/debug/batch", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            blog::debug_set(&v);
+            Json(json!(blog::report(&settings::get(&s.data).unwrap_or(Value::Null)))).into_response()
+        }))
+        .route("/rs/debug/lvmenu", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            let d = v["data"].as_str().unwrap_or("");
+            if d.is_empty() { return Json(json!(tgset::live_menu(&settings::get(&s.data).unwrap_or(Value::Null)))).into_response(); }
+            Json(json!(tgset::lv_button(&s.data, d).await)).into_response()
+        }))
+        .route("/rs/debug/tgset", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            if v["lv"].as_bool() == Some(true) { lvl::RUNNING.store(true, std::sync::atomic::Ordering::SeqCst); notify::ALERT_FP_OK.store(true, std::sync::atomic::Ordering::SeqCst); }
+            let tg = reqwest::Client::new();
+            let py = py_base();
+            let ctx = tgset::Ctx { data: &s.data, http: &s.http, py: &py, tg: &tg, base: v["base"].as_str().unwrap_or(""), token: "T", chat: "555" };
+            Json(json!(tgset::handle(&ctx, v["text"].as_str().unwrap_or(""), v["arg"].as_str().unwrap_or(""), true).await)).into_response()
+        }))
+        .route("/rs/debug/cond", get(|State(s): State<Shared>| async move {
+            if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
+            Json(json!(cond::view(&s.data))).into_response()
+        }))
         .route("/rs/debug/offer", axum::routing::post(|State(s): State<Shared>, Json(v): Json<Value>| async move {
             if std::env::var("TRADEROS_DEBUG").ok().as_deref() != Some("1") { return err(StatusCode::NOT_FOUND, "debug 아님"); }
             Json(rupdate::offer_debug(&s.data, v["current"].as_str().unwrap_or(""), &v["latest"])).into_response()
@@ -2936,6 +2978,7 @@ async fn main() {
         tokio::spawn(backup::run_loop(data.clone()));
         // ⬆️ 업데이트 확인 · 받기 · 적용 (src/rupdate.rs) - data/rust_update.on 일 때만 일함
         tokio::spawn(rupdate::run(data.clone(), http.clone(), py.clone()));
+        tokio::spawn(blog::lag_watch());
         // 📈 평가금 1분 기록 (src/equity.rs) - data/rust_equity.off 가 있으면 안 함
         tokio::spawn(equity::run(data.clone(), http.clone(), py.clone()));
         // 📈 돌파캔들(BOB) (src/bob.rs) - data/rust_bob.off 가 있으면 안 함
