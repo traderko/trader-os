@@ -244,6 +244,21 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
                             let ct = r.headers().get("content-type").cloned().unwrap_or_else(|| HeaderValue::from_static("application/json"));
                             let cc = r.headers().get("cache-control").cloned();
                             let b = r.bytes().await.unwrap_or_default();
+                            if crate::nopy() && st == 409 && !(200..300).contains(&st) {
+                                // 🐍 Rust 가 'Python 이' 라며 넘긴 것 - Python 을 한 번만 띄워 예전 코드로 (주문 주소는 '아직 안 함' 일 때만)
+                                let d = String::from_utf8_lossy(&b).to_string();
+                                if d.contains("Python") && (!once || d.contains("아직")) {
+                                    let mut hs = HeaderMap::new();
+                                    for (k, v) in parts.headers.iter() {
+                                        if !HOP.contains(&k.as_str()) {
+                                            hs.append(k.clone(), v.clone());
+                                        }
+                                    }
+                                    if let Some(r2) = crate::pyhttp::run(&f.data, "main", m, np, parts.uri.query().unwrap_or(""), &hs, &bytes).await {
+                                        return r2;
+                                    }
+                                }
+                            }
                             let mut out = Response::builder().status(st).header("content-type", ct).header("x-served-by", "rust");
                             if let Some(c) = cc {
                                 out = out.header("cache-control", c);
@@ -278,7 +293,7 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
     if let Err(e) = &sent {
         let d = format!("{e:?}");
         if !e.is_timeout() && !e.is_connect() && ["ConnectionReset", "IncompleteMessage", "ConnectionAborted", "BrokenPipe", "ChannelClosed"].iter().any(|k| d.contains(k)) {
-            sent = f.http.request(parts.method.clone(), &url).headers(headers).body(bytes).send().await;
+            sent = f.http.request(parts.method.clone(), &url).headers(headers.clone()).body(bytes.clone()).send().await;
         }
     }
     let r = match sent {
@@ -298,6 +313,11 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
                 // 🦀 Python 없이 켠 상태 - 아직 Rust 로 안 옮긴 주소 (처음 한 번만 기록 → 다음에 옮길 것)
                 let key = format!("{} {}", parts.method, parts.uri.path());
                 let first = MISSING.lock().map(|mut m| m.insert(key.clone())).unwrap_or(false);
+                let np = parts.uri.path();
+                let np = np.strip_prefix("/trading-api").filter(|x| x.starts_with('/')).unwrap_or(np);
+                if let Some(r) = crate::pyhttp::run(&f.data, "main", parts.method.as_str(), np, parts.uri.query().unwrap_or(""), &headers, &bytes).await {
+                    return r;                      // 🐍 Python 을 한 번만 띄워 예전 코드로 답함 (src/pyhttp.rs)
+                }
                 if first {
                     println!("[rs front] 🐍 Python 없이는 아직 안 되는 주소: {key}");
                 }

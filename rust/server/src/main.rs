@@ -42,6 +42,7 @@ mod live;
 mod tgbtn;
 mod tgmt5;
 mod tgmore;
+mod pyhttp;
 mod help;
 mod margin;
 mod equity;
@@ -660,7 +661,7 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 134] = [
+const ROUTES: [&str; 135] = [
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
     "GET /trades/collect",
@@ -679,7 +680,7 @@ const ROUTES: [&str; 134] = [
     "PUT /live/forecast/cfg",
     "PATCH /accounts/{account_number}/label",
     "POST /trade-notes/copy", "POST /trade-tags",
-    "POST /donations", "PUT /donations/{did}", "DELETE /donations/{did}",
+    "POST /donations", "PUT /donations/{did}", "DELETE /donations/{did}", "DELETE /trade-images/{image_id}",
     "PUT /fx", "PUT /accounts/{account_number}/grid/ma120",
     "PUT /backtest/{key}/tags",
     "GET /admin/api/events",
@@ -2665,6 +2666,32 @@ async fn notes_img_post(State(s): State<Shared>, mut mp: axum::extract::Multipar
     Json(json!({"name": name, "md": format!("![사진](img:{name})")})).into_response()
 }
 
+/// 🖼 DELETE /rs/trade-images/{id} - 거래 사진 하나 지우기 (api/trade_image.py 는 오류로 못 지웠음 - 기록 · 파일 같이)
+async fn trade_image_del(State(s): State<Shared>, Path(id): Path<i64>) -> Response {
+    let data = s.data.clone();
+    let r = tokio::task::spawn_blocking(move || -> Option<Option<Value>> {
+        let c = rusqlite::Connection::open(data.join("traderos.db")).ok()?;
+        c.busy_timeout(std::time::Duration::from_secs(10)).ok()?;
+        let row = c.query_row("SELECT id, trade_id, file_path FROM trade_images WHERE id = ?", [id],
+                              |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<String>>(2)?))).ok();
+        let Some((iid, tid, fp)) = row else { return Some(None) };
+        c.execute("DELETE FROM trade_images WHERE id = ?", [iid]).ok()?;
+        if let Some(f) = &fp {
+            let root = data.parent().unwrap_or(&data).to_path_buf();
+            let p = root.join(f);
+            if p.starts_with(root.join("uploads")) && !f.contains("..") {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        Some(Some(json!({"id": iid, "trade_id": tid, "file_path": fp})))
+    }).await.ok().flatten();
+    match r {
+        Some(Some(v)) => Json(v).into_response(),
+        Some(None) => err(StatusCode::NOT_FOUND, "Note not found"),
+        None => err(StatusCode::INTERNAL_SERVER_ERROR, "지우지 못했어요"),
+    }
+}
+
 /// 🖼 POST /rs/trade-images/images (trade_id, files…) - 거래 사진 (api/trade_image.py upload_images)
 async fn trade_images_post(State(s): State<Shared>, mut mp: axum::extract::Multipart) -> Response {
     let mut tid: Option<String> = None;
@@ -3050,6 +3077,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-images/images", axum::routing::post(trade_images_post).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
         .route("/rs/accounts/{account_number}/label", axum::routing::patch(account_label))
         .route("/rs/donations/{did}", axum::routing::put(donation_edit).delete(donation_del))
+        .route("/rs/trade-images/{id}", axum::routing::delete(trade_image_del))
         .route("/rs/accounts/balance", get(account_balance))
         .route("/rs/accounts/{number}/withdraw-rule", get(withdraw_rule_route))
         .route("/rs/accounts", get(accounts_list))

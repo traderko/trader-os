@@ -53,7 +53,11 @@ async fn proxy(State(s): State<Arc<St>>, ConnectInfo(addr): ConnectInfo<SocketAd
         Ok(r) => r,
         Err(e) if e.is_connect() && crate::nopy() => {
             // 🦀 Python 관리 앱이 없으면 (Python 없이 켬) 화면 · 로그인 · 로그아웃은 Rust 가
-            if let Some(r) = page_fallback(&s.data, &parts, hcopy, &bytes, &ip).await {
+            if let Some(r) = page_fallback(&s.data, &parts, hcopy.clone(), &bytes, &ip).await {
+                return r;
+            }
+            // 🐍 Python 관리 앱을 한 번만 띄워 예전 코드로 (src/pyhttp.rs) - 관리 앱 규칙(admin_guard)도 예전 그대로
+            if let Some(r) = crate::pyhttp::run(&s.data, "admin", parts.method.as_str(), parts.uri.path(), parts.uri.query().unwrap_or(""), &hcopy, &bytes).await {
                 return r;
             }
             return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"detail": "이 기능은 아직 Rust 로 옮기지 않았어요 (지금은 Python 없이 켠 상태예요)."}))).into_response();
