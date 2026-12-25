@@ -1011,7 +1011,12 @@ fn py_split_join(t: &str) -> String {
 
 /// guidelines.add_texts_to_items - 지침 목록 끝에 (이미 있으면 건너뜀 · 100개까지)
 fn add_texts_to_items(s: &Shared, texts: &[(String, Option<i64>)]) -> Result<Value, ()> {
-    let st = crate::settings::get(&s.data).map_err(|_| ())?;
+    add_texts_data(&s.data, texts)
+}
+
+/// guidelines.add_texts_to_items - 문구들을 지침 목록 끝에 (텔레그램 /문구 추가 때도 · src/tgphr.rs)
+pub(crate) fn add_texts_data(data: &std::path::Path, texts: &[(String, Option<i64>)]) -> Result<Value, ()> {
+    let st = crate::settings::get(data).map_err(|_| ())?;
     let mut items: Vec<Value> = match st["guidelines"].get("items") { Some(Value::Array(a)) => a.clone(), Some(v) if crate::pyfmt::truthy(Some(v)) => return Err(()), _ => vec![] };
     let mut new_w = serde_json::Map::new();
     let (mut added, mut skipped) = (0, 0);
@@ -1032,7 +1037,7 @@ fn add_texts_to_items(s: &Shared, texts: &[(String, Option<i64>)]) -> Result<Val
         if !new_w.is_empty() {
             g["item_weights"] = Value::Object(new_w);
         }
-        crate::settings::update(&s.data, &json!({"guidelines": g}), false, None).map_err(|_| ())?;
+        crate::settings::update(data, &json!({"guidelines": g}), false, None).map_err(|_| ())?;
     }
     Ok(json!({"added": added, "skipped": skipped}))
 }

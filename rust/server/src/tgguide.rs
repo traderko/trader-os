@@ -213,7 +213,7 @@ pub fn button(data: &Path, d: &str) -> Option<(String, Value)> {
 }
 
 // ── /문구 (services/telegram_phrases.py _menu · _type_view) - 보기만 · 바꾸는 버튼은 Python ──
-fn ph_types(st: &Value) -> Option<Vec<(String, String)>> {
+pub(crate) fn ph_types(st: &Value) -> Option<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = vec![("checkin".into(), "정기 재확인".into()), ("consec_loss".into(), "연속 손절".into()), ("session".into(), "집중 구간 공통".into())];
     if let Some(a) = st["lock"].get("sessions").filter(|v| crate::pyfmt::truthy(Some(v))) {
         for s in a.as_array()? {
@@ -226,7 +226,7 @@ fn ph_types(st: &Value) -> Option<Vec<(String, String)>> {
     Some(out)
 }
 
-fn cut64(s: &str) -> String {
+pub(crate) fn cut64(s: &str) -> String {
     s.chars().take(64).collect()
 }
 

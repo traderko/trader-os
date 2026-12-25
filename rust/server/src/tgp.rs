@@ -71,6 +71,7 @@ fn mine(data: &Path, cid: &str) -> Option<Value> {
         "pos" if crate::tpos::enabled(data) => Some(p),
         "grid" if crate::tgrid::enabled(data) => Some(p),
         "tag" if crate::tgtag::enabled(data) => Some(p),
+        "phr" if crate::tgphr::on(data) => Some(p),
         _ => None,
     }
 }
@@ -139,7 +140,7 @@ fn lock_cfg() -> Option<(Value, Vec<String>)> {
 }
 
 /// 계좌들 잠금 상태 (lock_enabled 인 것) - (id, 번호, 이름, 상태)
-fn states(data: &Path, only: Option<i64>) -> Option<Vec<(i64, String, Option<String>, Value)>> {
+pub(crate) fn states(data: &Path, only: Option<i64>) -> Option<Vec<(i64, String, Option<String>, Value)>> {
     let (cfg, hl) = lock_cfg()?;
     let c = rusqlite::Connection::open(data.join("traderos.db")).ok()?;
     c.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
@@ -369,6 +370,10 @@ pub async fn on_text(t: &Tg<'_>, cid: &str, raw: &str, sent_at: i64) -> bool {
         let st = crate::settings::get(t.data).unwrap_or(Value::Null);
         let c = crate::tgrid::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token, st: &st };
         return crate::tgrid::wiz_text(&c, cid, &p, raw).await;
+    }
+    if p.get("type").and_then(|v| v.as_str()) == Some("phr") {
+        let c = crate::tgtag::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token };
+        return crate::tgphr::text(&c, cid, &p, raw).await;
     }
     if p.get("type").and_then(|v| v.as_str()) == Some("tag") {
         let c = crate::tgtag::Ctx { data: t.data, http: t.http, py: t.py, tg: t.tg, base: t.base, token: t.token };
