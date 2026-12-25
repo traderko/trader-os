@@ -509,7 +509,7 @@ async def status() -> dict:
         r = await shared_client().get(BASE + "/rs/health", timeout=2)
         j = r.json()
         return {"on": True, "version": j.get("version"), "uptime_s": j.get("uptime_s"), "jobs": j.get("jobs") or [],
-                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "trades_shadow": j.get("trades_shadow"), "notify_sent": j.get("notify_sent"), "chart_font": j.get("chart_font"), "starts": _starts}
+                "tg_handled": j.get("tg_handled"), "lock_fallbacks": j.get("lock_fallbacks"), "lock_direct": j.get("lock_direct"), "lock_direct_off": j.get("lock_direct_off"), "access": j.get("access"), "trades_shadow": j.get("trades_shadow"), "notify_sent": j.get("notify_sent"), "chart_font": j.get("chart_font"), "starts": _starts}
     except Exception as e:
         return {"on": False, "why": f"응답 없음 ({type(e).__name__})", "starts": _starts}
 
