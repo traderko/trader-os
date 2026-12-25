@@ -160,7 +160,7 @@ fn query_where(c: &Connection, where_sql: &str, args: Vec<rusqlite::types::Value
 ///   그 달(진입 기준) 청산 거래가 없으면 {"balances": {}, "source": null}
 ///   모두 저장돼 있으면 {"balances": {id: 잔고}, "source": "stored"}
 ///   빈 게 하나라도 있으면 Ok(None) → Python 이 (MT5 로 채우기 시작 · 평가금 기록) 답함
-pub fn balance_before(c: &Connection, year: i64, month: i64, number: i64) -> rusqlite::Result<Result<Option<Value>, String>> {
+pub fn balance_before(c: &Connection, year: i64, month: i64, number: i64, partial: bool) -> rusqlite::Result<Result<Option<Value>, String>> {
     if !(1..=12).contains(&month) || !(1..=9998).contains(&year) {
         return Ok(Err("year · month 가 이상해요".into()));
     }
@@ -179,11 +179,15 @@ pub fn balance_before(c: &Connection, year: i64, month: i64, number: i64) -> rus
         .query_map(rusqlite::params![aid, month_start_utc(year, month)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut want = 0usize;
+    let mut missing = 0usize;
     let mut stored = serde_json::Map::new();
     for (id, ot, bal) in rows {
         // 진입 시각을 Python 처럼 시각으로 비교 (글자 모양이 달라도) - 못 읽으면 Python 에게
         let Some(ot) = ot else { continue };
-        let Some(t) = crate::lock::parse_kst(&ot).map(|x| x + 9 * 3_600_000_000) else { return Ok(Ok(None)) };
+        let Some(t) = crate::lock::parse_kst(&ot).map(|x| x + 9 * 3_600_000_000) else {
+            if partial { missing += 1; continue; }
+            return Ok(Ok(None));
+        };
         if !(start <= t && t < end) {
             continue;
         }
@@ -192,11 +196,16 @@ pub fn balance_before(c: &Connection, year: i64, month: i64, number: i64) -> rus
             Some(b) if b != 0.0 => {
                 stored.insert(id.to_string(), json!(b));
             }
+            _ if partial => missing += 1,
             _ => return Ok(Ok(None)),
         }
     }
     if want == 0 {
         return Ok(Ok(Some(json!({"balances": {}, "source": null}))));
+    }
+    if partial && missing > 0 {
+        // 🦀 Python 없이 - 빈 것은 뒤에서 채우는 중 (src/tb.rs kick) · 웹이 잠시 뒤 다시 물어봄
+        return Ok(Ok(Some(json!({"balances": stored, "source": if stored.is_empty() { Value::Null } else { json!("stored") }, "pending": true, "account_id": aid}))));
     }
     Ok(Ok(Some(json!({"balances": stored, "source": "stored"}))))
 }

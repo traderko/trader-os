@@ -2973,8 +2973,14 @@ async fn trades_balance(State(s): State<Shared>, axum::extract::Query(q): axum::
     let (Some(y), Some(m), Some(n)) = (g("year"), g("month"), g("account_number")) else {
         return err(StatusCode::UNPROCESSABLE_ENTITY, "year · month · account_number 가 필요해요");
     };
-    match with_db(&s, move |c| trades::balance_before(c, y, m, n)).await {
-        Ok(Ok(Some(v))) => Json(v).into_response(),
+    let partial = nopy();
+    match with_db(&s, move |c| trades::balance_before(c, y, m, n, partial)).await {
+        Ok(Ok(Some(mut v))) => {
+            if let Some(aid) = v.as_object_mut().and_then(|o| o.remove("account_id")).and_then(|x| x.as_i64()) {
+                tb::kick(&s.data, &s.http, aid);
+            }
+            Json(v).into_response()
+        }
         Ok(Ok(None)) => err(StatusCode::CONFLICT, "저장 안 된 잔고가 있어요 - Python 이 채움"),
         Ok(Err(e)) => err(StatusCode::NOT_FOUND, &e),
         Err(r) => r,

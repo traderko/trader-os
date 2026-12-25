@@ -202,6 +202,32 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
         let np = parts.uri.path();
         let np = if np == "/trading-api" { "/" } else { np.strip_prefix("/trading-api").filter(|x| x.starts_with('/')).unwrap_or(np) };
         let m = parts.method.as_str();
+        // 🦀 Python 없이 켬 - 웹이 부르는 /rs/… (api/rs_router.py 가 하던 것) · 웹의 잠금 상태 (/lock/status) 는 Rust 가 바로
+        if crate::nopy() && np.starts_with("/rs/") && (m == "GET" || m == "PUT") {
+            let qs = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+            let url = format!("http://127.0.0.1:{}{np}{qs}", RS_PORT.load(Ordering::SeqCst));
+            let mut rq = f.http.request(parts.method.clone(), &url).timeout(std::time::Duration::from_secs(15));
+            if m == "PUT" {
+                rq = rq.header("content-type", "application/json").body(bytes.clone());
+            }
+            return match rq.send().await {
+                Ok(r) => {
+                    let st = r.status().as_u16();
+                    let ct = r.headers().get("content-type").cloned().unwrap_or_else(|| HeaderValue::from_static("application/json"));
+                    let b = r.bytes().await.unwrap_or_default();
+                    Response::builder().status(st).header("content-type", ct).header("x-served-by", "rust").body(Body::from(b)).unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+                }
+                Err(_) => (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"detail": "Rust 서버가 꺼져 있어요"}))).into_response(),
+            };
+        }
+        if crate::nopy() && m == "GET" && np == "/lock/status" {
+            if let Some(num) = account_number(pq) {
+                let ua = parts.headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                if let Some(v) = crate::lockx::lock_status(&f.data, &f.http, &f.to, &num, pq, &ua).await {
+                    return axum::Json(v).into_response();
+                }
+            }
+        }
         if ["GET", "PUT", "POST", "DELETE", "PATCH"].contains(&m) && !np.starts_with("/admin") {
             if let Some(once) = crate::route_kind(m, np) {
                 let qs = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
@@ -214,7 +240,7 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
                 match rq.send().await {
                     Ok(r) => {
                         let st = r.status().as_u16();
-                        if (once && st != 409) || (200..300).contains(&st) {
+                        if (once && st != 409) || (200..300).contains(&st) || crate::nopy() {     // Python 없이 켰으면 Rust 답을 그대로 (넘길 곳이 없음)
                             let ct = r.headers().get("content-type").cloned().unwrap_or_else(|| HeaderValue::from_static("application/json"));
                             let cc = r.headers().get("cache-control").cloned();
                             let b = r.bytes().await.unwrap_or_default();
