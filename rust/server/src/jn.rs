@@ -1764,7 +1764,8 @@ async fn ranked(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, n: 
     ranked_for(data, http, d_from, d_to, None, n, money, now).await
 }
 
-async fn ranked_for(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, aid: Option<i64>, n: usize, money: bool, now: f64) -> Option<Ranked> {
+/// 기간 안 묶음 전부 (journal.ranked 앞부분) - (묶음, R 이 없어 뺀 수, 시작일)
+fn collect_items(data: &Path, d_from: i64, d_to: i64, aid: Option<i64>, money: bool) -> Option<(Vec<RItem>, usize, i64)> {
     let st = crate::settings::get(data).ok()?;
     let d_from = if d_to - d_from > RANK_MAX_DAYS { d_to - RANK_MAX_DAYS } else { d_from };
     let mut items: Vec<RItem> = vec![];
@@ -1792,6 +1793,11 @@ async fn ranked_for(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64,
             }
         }
     }
+    Some((items, skipped, d_from))
+}
+
+async fn ranked_for(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, aid: Option<i64>, n: usize, money: bool, now: f64) -> Option<Ranked> {
+    let (mut items, skipped, d_from) = collect_items(data, d_from, d_to, aid, money)?;
     items.sort_by(|a, b| b.val.partial_cmp(&a.val).unwrap());
     let count = items.len();
     let pos_sum = crate::settings::py_round(fsum(items.iter().filter(|x| x.val > 0.0).map(|x| x.val)), 2);
@@ -2093,6 +2099,251 @@ pub async fn rank_json(data: &Path, http: &reqwest::Client, days: i64, aid: Opti
                 "best": res.best.iter().map(|x| ritem_json(x, false)).collect::<Vec<_>>(),
                 "worst": res.worst.iter().map(|x| ritem_json(x, wc)).collect::<Vec<_>>(),
                 "share": {"best_sum": sum(&res.best), "pos_sum": res.pos_sum, "worst_sum": sum(&res.worst), "neg_sum": res.neg_sum}}))
+}
+
+// ══ 📈 잘한 시기 · 못한 시기 - 날마다 R(금액 보기면 금액)을 더한 누적 곡선에서 크게 오른 구간 · 크게 내린 구간 ══
+//   작은 흔들림은 무시 (지그재그: 누적 곡선의 높낮이 폭의 12% · 하루 크기 가운데값 중 큰 것 이상 되돌아와야 방향이 바뀜)
+//   쓰는 곳: 웹 GET /journal/periods (일지 탭 📈 시기) · 텔레그램 /시기
+
+pub(crate) struct Leg {
+    pub good: bool,
+    pub a: usize,           // 시작 (누적 점 번호 - 이 날 다음날부터)
+    pub b: usize,           // 끝 (이 날까지)
+    pub ongoing: bool,
+}
+
+/// 누적 곡선 c (c[0] = 0 = 첫날 전) → 오름 · 내림 구간
+pub(crate) fn zigzag(c: &[f64], thr: f64) -> Vec<Leg> {
+    let n = c.len();
+    let mut out = vec![];
+    if n < 2 || !(thr > 0.0) {
+        return out;
+    }
+    let (mut last, mut dir, mut hi, mut lo) = (0usize, 0i8, 0usize, 0usize);
+    for k in 1..n {
+        if c[k] > c[hi] {
+            hi = k;
+        }
+        if c[k] < c[lo] {
+            lo = k;
+        }
+        match dir {
+            0 => {
+                let (up, dn) = (c[hi] - c[last], c[last] - c[lo]);
+                if up >= thr && (dn < thr || hi < lo) {
+                    dir = 1;
+                } else if dn >= thr {
+                    dir = -1;
+                }
+                // 처음 방향이 정해질 때 반대쪽 끝이 먼저 있었으면 그 구간부터
+                if dir == 1 && lo > last && c[last] - c[lo] >= thr && lo < hi {
+                    out.push(Leg { good: false, a: last, b: lo, ongoing: false });
+                    last = lo;
+                } else if dir == -1 && hi > last && c[hi] - c[last] >= thr && hi < lo {
+                    out.push(Leg { good: true, a: last, b: hi, ongoing: false });
+                    last = hi;
+                }
+            }
+            1 => {
+                if c[hi] - c[k] >= thr {
+                    out.push(Leg { good: true, a: last, b: hi, ongoing: false });
+                    last = hi;
+                    dir = -1;
+                    lo = k;
+                }
+            }
+            _ => {
+                if c[k] - c[lo] >= thr {
+                    out.push(Leg { good: false, a: last, b: lo, ongoing: false });
+                    last = lo;
+                    dir = 1;
+                    hi = k;
+                }
+            }
+        }
+    }
+    // 마지막 - 지금 가는 방향의 끝까지 · 그 뒤 꼬리가 크면 진행 중으로
+    let ext = match dir { 1 => hi, -1 => lo, _ => if (c[hi] - c[last]).abs() >= (c[last] - c[lo]).abs() { hi } else { lo } };
+    if ext > last && (c[ext] - c[last]).abs() >= thr * 0.5 {
+        out.push(Leg { good: c[ext] > c[last], a: last, b: ext, ongoing: ext == n - 1 });
+        last = ext;
+    }
+    if n - 1 > last && (c[n - 1] - c[last]).abs() >= thr * 0.5 {
+        out.push(Leg { good: c[n - 1] > c[last], a: last, b: n - 1, ongoing: true });
+    }
+    out
+}
+
+/// 한 덩어리(시기 하나 또는 잘한 시기 전부)의 모습
+#[derive(Default)]
+struct Agg {
+    days: usize,
+    groups: usize,
+    trades: usize,
+    win: usize,
+    loss: usize,
+    val: f64,
+    vol: f64,
+    vol_max: f64,
+    buy: usize,
+    sell: usize,
+    hold_min: f64,
+    hours: [usize; 3],                       // 아시아(07~16) · 유럽(16~22) · 미국(22~07) - 묶음 시작 시각 (한국 시간)
+    tags: std::collections::BTreeMap<String, usize>,
+}
+
+impl Agg {
+    fn add(&mut self, x: &RItem) {
+        self.groups += 1;
+        self.trades += x.n;
+        self.win += x.win;
+        self.loss += x.loss;
+        self.val += x.val;
+        self.vol += x.vol;
+        self.vol_max = self.vol_max.max(x.vol);
+        if x.side == "매수" { self.buy += 1 } else if x.side == "매도" { self.sell += 1 }
+        self.hold_min += ((x.t1 - x.t0) / 60.0).max(0.0);
+        let h = ((x.t0 as i64 + 9 * 3600).rem_euclid(86400) / 3600) as usize;
+        self.hours[if (7..16).contains(&h) { 0 } else if (16..22).contains(&h) { 1 } else { 2 }] += 1;
+        for t in &x.tags {
+            *self.tags.entry(t.trim_end_matches('❔').to_string()).or_insert(0) += 1;
+        }
+    }
+    fn json(&self, money: bool) -> Value {
+        let r2 = |v: f64| crate::settings::py_round(v, 2);
+        let per = |v: f64, d: usize| if d > 0 { r2(v / d as f64) } else { 0.0 };
+        let mut tags: Vec<(&String, &usize)> = self.tags.iter().collect();
+        tags.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        json!({"days": self.days, "groups": self.groups, "trades": self.trades, "win": self.win, "loss": self.loss,
+               "val": r2(self.val), "money": money,
+               "win_rate": if self.win + self.loss > 0 { r2(self.win as f64 / (self.win + self.loss) as f64 * 100.0) } else { 0.0 },
+               "groups_per_day": per(self.groups as f64, self.days), "trades_per_group": per(self.trades as f64, self.groups),
+               "val_per_day": per(self.val, self.days), "vol_avg": per(self.vol, self.groups), "vol_max": r2(self.vol_max),
+               "buy": self.buy, "sell": self.sell, "hold_avg": per(self.hold_min, self.groups),
+               "hours": {"asia": self.hours[0], "europe": self.hours[1], "us": self.hours[2]},
+               "tags": tags.iter().take(6).map(|(t, c)| json!([t, c])).collect::<Vec<_>>()})
+    }
+}
+
+/// 📈 잘한 시기 · 못한 시기 (웹 GET /journal/periods · 텔레그램 /시기)
+pub fn periods_json(data: &Path, days: i64, aid: Option<i64>, money: bool, now: f64) -> Option<Value> {
+    let to = trading_day(now);
+    let days = days.clamp(7, RANK_MAX_DAYS);
+    let (mut items, skipped, d_from) = collect_items(data, to - (days - 1), to, aid, money)?;
+    {
+        let mut all: Vec<&mut RItem> = items.iter_mut().collect();
+        rank_tags(data, &mut all)?;
+    }
+    // 거래한 날만 (쉬는 날은 곡선에 넣지 않음)
+    let mut by_day: std::collections::BTreeMap<i64, Vec<&RItem>> = std::collections::BTreeMap::new();
+    for x in &items {
+        by_day.entry(x.day).or_default().push(x);
+    }
+    let dlist: Vec<i64> = by_day.keys().copied().collect();
+    let dv: Vec<f64> = dlist.iter().map(|d| fsum(by_day[d].iter().map(|x| x.val))).collect();
+    let mut c = vec![0.0];
+    for v in &dv {
+        c.push(c.last().unwrap() + v);
+    }
+    let range = c.iter().cloned().fold(f64::NEG_INFINITY, f64::max) - c.iter().cloned().fold(f64::INFINITY, f64::min);
+    let mut absd: Vec<f64> = dv.iter().map(|v| v.abs()).collect();
+    absd.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let med = if absd.is_empty() { 0.0 } else { absd[absd.len() / 2] };
+    let thr = (range * 0.12).max(med);
+    let legs = zigzag(&c, thr);
+    let r2 = |v: f64| crate::settings::py_round(v, 2);
+    let (mut good, mut bad) = (Agg::default(), Agg::default());
+    let mut periods = vec![];
+    for g in &legs {
+        let mut a = Agg::default();
+        for k in g.a + 1..=g.b {
+            a.days += 1;
+            for x in &by_day[&dlist[k - 1]] {
+                a.add(x);
+            }
+        }
+        let tot = if g.good { &mut good } else { &mut bad };
+        tot.days += a.days;
+        for k in g.a + 1..=g.b {
+            for x in &by_day[&dlist[k - 1]] {
+                tot.add(x);
+            }
+        }
+        let mut j = a.json(money);
+        j["kind"] = json!(if g.good { "good" } else { "bad" });
+        // 누적 점 a → b = 거래일 dlist[a] ~ dlist[b-1] (점 k = dlist[k-1] 이 끝난 뒤)
+        j["from"] = json!(iso_day(dlist[g.a]));
+        j["to"] = json!(iso_day(dlist[g.b - 1]));
+        j["ongoing"] = json!(g.ongoing);
+        periods.push(j);
+    }
+    let total_days = dlist.len();
+    Some(json!({"from": iso_day(d_from), "to": iso_day(to), "money": money, "skipped": skipped, "thr": r2(thr),
+                "trading_days": total_days,
+                "days": dlist.iter().zip(dv.iter()).zip(c.iter().skip(1)).map(|((d, v), cc)| json!({"d": iso_day(*d), "v": r2(*v), "c": r2(*cc)})).collect::<Vec<_>>(),
+                "periods": periods,
+                "cmp": {"good": good.json(money), "bad": bad.json(money)}}))
+}
+
+/// 텔레그램 /시기 [일수] [금액] - 기본 90일
+pub fn periods_cmd(data: &Path, arg: &str, now: f64) -> Option<String> {
+    let (mut days, mut money) = (90i64, false);
+    for x in arg.split(crate::tgset::py_space).filter(|x| !x.is_empty()) {
+        if ["금액", "돈", "$", "money"].contains(&x) {
+            money = true;
+        } else if let Some(h) = x.strip_suffix('일').filter(|h| all_digits(h)).or(Some(x).filter(|h| all_digits(h))) {
+            days = big_int(h);
+        }
+    }
+    let v = periods_json(data, days, None, money, now)?;
+    let u = |x: f64| if money { format!("{}$", crate::live::fc(x, 2, true)) } else { format!("{x:+.1}R") };
+    let md = |d: &str| d.get(5..).unwrap_or(d).replace('-', "/");
+    let f = |j: &Value, k: &str| j.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let ps = v["periods"].as_array().cloned().unwrap_or_default();
+    let mut l = vec![format!("📈 <b>잘한 시기 · 못한 시기</b> · {} ~ {} · 거래한 날 {}일", md(v["from"].as_str()?), md(v["to"].as_str()?), v["trading_days"])];
+    if ps.is_empty() {
+        l.push(String::new());
+        l.push("아직 시기를 나눌 만큼 거래가 쌓이지 않았어요. 기간을 늘려 보세요 (예: /시기 180)".into());
+        return Some(l.join("\n"));
+    }
+    let tags = |j: &Value, k: usize| -> String {
+        let t: Vec<String> = j["tags"].as_array().map(|a| a.iter().take(k).filter_map(|x| x[0].as_str().map(|s| crate::et::esc(s))).collect()).unwrap_or_default();
+        if t.is_empty() { "근거 없음".into() } else { t.join(", ") }
+    };
+    for (good, title) in [(true, "👍 잘한 시기"), (false, "👎 못한 시기")] {
+        let mut g: Vec<&Value> = ps.iter().filter(|p| (p["kind"] == "good") == good).collect();
+        g.sort_by(|a, b| if good { f(b, "val").partial_cmp(&f(a, "val")) } else { f(a, "val").partial_cmp(&f(b, "val")) }.unwrap());
+        l.push(String::new());
+        l.push(format!("<b>{title}</b>"));
+        if g.is_empty() {
+            l.push("없음".into());
+        }
+        for (i, p) in g.iter().take(4).enumerate() {
+            l.push(format!("{}. <b>{}</b> {} ~ {}{} · {}일 · 묶음 {}개 · 승률 {:.0}% · {}", i + 1, u(f(p, "val")), md(p["from"].as_str()?), md(p["to"].as_str()?),
+                           if p["ongoing"] == true { " (지금)" } else { "" }, p["days"], p["groups"], f(p, "win_rate"), tags(p, 3)));
+        }
+    }
+    let (gd, bd) = (&v["cmp"]["good"], &v["cmp"]["bad"]);
+    if f(gd, "days") > 0.0 && f(bd, "days") > 0.0 {
+        let pct = |j: &Value, k: &str| { let n = f(j, "groups"); if n > 0.0 { f(&j["hours"], k) / n * 100.0 } else { 0.0 } };
+        let side = |j: &Value| { let (b, s) = (f(j, "buy"), f(j, "sell")); if b + s > 0.0 { format!("매수 {:.0}%", b / (b + s) * 100.0) } else { "-".into() } };
+        l.push(String::new());
+        l.push("<b>⚖️ 비교 (잘한 시기 · 못한 시기)</b>".into());
+        l.push(format!("하루 묶음 수 · {:.1} · {:.1}", f(gd, "groups_per_day"), f(bd, "groups_per_day")));
+        l.push(format!("묶음당 거래 수 · {:.1} · {:.1}", f(gd, "trades_per_group"), f(bd, "trades_per_group")));
+        l.push(format!("승률 · {:.0}% · {:.0}%", f(gd, "win_rate"), f(bd, "win_rate")));
+        l.push(format!("묶음 평균 랏 · {:.2} · {:.2} (최대 {:.2} · {:.2})", f(gd, "vol_avg"), f(bd, "vol_avg"), f(gd, "vol_max"), f(bd, "vol_max")));
+        l.push(format!("묶음 평균 시간 · {:.0}분 · {:.0}분", f(gd, "hold_avg"), f(bd, "hold_avg")));
+        l.push(format!("방향 · {} · {}", side(gd), side(bd)));
+        l.push(format!("시간대 아시아/유럽/미국 · {:.0}/{:.0}/{:.0}% · {:.0}/{:.0}/{:.0}%", pct(gd, "asia"), pct(gd, "europe"), pct(gd, "us"), pct(bd, "asia"), pct(bd, "europe"), pct(bd, "us")));
+        l.push(format!("많이 쓴 근거 · 잘한: {} · 못한: {}", tags(gd, 3), tags(bd, 3)));
+    }
+    if v["skipped"].as_u64().unwrap_or(0) > 0 {
+        l.push(format!("<i>잔고가 작아(${} 미만) R 이 없는 묶음 {}개는 뺌</i>", crate::pyfmt::g(R_MIN_BAL), v["skipped"]));
+    }
+    l.push(String::new());
+    l.push("<i>/시기 [일수] [금액] - 예: /시기 180 · 날마다 더한 누적에서 크게 오른 · 내린 구간 (작은 흔들림은 무시) · 웹 일지 탭 📈 시기에서 그래프로</i>".into());
+    Some(crate::rp::cut(&l.join("\n")))
 }
 
 const STYLE: i64 = 10;      // journal.STYLE - 그림 모양 판 (그려 둔 그림 파일 이름에 들어감)
@@ -2481,5 +2732,40 @@ pub async fn send_key(data: &Path, http: &reqwest::Client, tg: &reqwest::Client,
         }
         Ok((None, msg, _)) => say(msg).await,
         Err(e) => say(format!("⚠️ 그림을 그리지 못했어요: {}", e.chars().take(200).collect::<String>())).await,
+    }
+}
+
+#[cfg(test)]
+mod period_tests {
+    use super::zigzag;
+
+    fn legs(c: &[f64], thr: f64) -> Vec<(bool, usize, usize, bool)> {
+        zigzag(c, thr).iter().map(|l| (l.good, l.a, l.b, l.ongoing)).collect()
+    }
+
+    #[test]
+    fn up_down_up() {
+        // 0 → 15 오름 · 15 → 3 내림 · 3 → 20 오름 (지금도 오르는 중)
+        let c = [0.0, 5.0, 10.0, 15.0, 8.0, 3.0, 6.0, 12.0, 20.0];
+        assert_eq!(legs(&c, 6.0), vec![(true, 0, 3, false), (false, 3, 5, false), (true, 5, 8, true)]);
+    }
+
+    #[test]
+    fn small_wiggles_ignored() {
+        // 작은 흔들림(2)은 무시 - 크게 한 번 내림
+        let c = [0.0, 1.0, -1.0, 0.5, -1.5, -10.0, -9.0, -12.0];
+        assert_eq!(legs(&c, 5.0), vec![(false, 0, 7, true)]);
+    }
+
+    #[test]
+    fn down_first_then_up() {
+        let c = [0.0, -8.0, -4.0, 6.0, 4.0];
+        assert_eq!(legs(&c, 5.0), vec![(false, 0, 1, false), (true, 1, 3, false)]);
+    }
+
+    #[test]
+    fn empty_and_flat() {
+        assert!(legs(&[0.0], 1.0).is_empty());
+        assert!(legs(&[0.0, 0.0, 0.0], 1.0).is_empty());
     }
 }

@@ -367,6 +367,11 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
     if text.starts_with("/손절원인") || text.starts_with("/losscause") {
         return Some(crate::jn::losscause_cmd(data, http, arg, at.unwrap_or_else(now_s)).await?.into_iter().map(|t| (t, None)).collect());
     }
+    if text.starts_with("/시기") || text.starts_with("/periods") {
+        let (d, a, t) = (data.to_path_buf(), arg.to_string(), at.unwrap_or_else(now_s));
+        let out = tokio::task::spawn_blocking(move || crate::jn::periods_cmd(&d, &a, t)).await.ok()??;
+        return Some(vec![(out, None)]);
+    }
     if text.starts_with("/베스트") || text.starts_with("/best") {
         return Some(vec![(crate::jn::best_cmd(data, http, arg, at.unwrap_or_else(now_s)).await?, None)]);
     }

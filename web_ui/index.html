@@ -260,6 +260,18 @@
   .rkin { display: inline-flex; align-items: center; gap: 4px; font-size: 16px; }
   .rkin input { width: 72px; font-size: 16px; padding: 6px 8px; min-height: 36px; }
   .rkg { color: var(--up, #26a69a); } .rkb { color: var(--down, #ef5350); }
+  /* 📈 잘한 시기 · 못한 시기 (GET /journal/periods) - 글자 크게 */
+  .pd .pdsum { font-size: 17px; margin: 4px 0 10px; line-height: 1.6; }
+  .pd .pdchart { width: 100%; margin: 4px 0 12px; }
+  .pd .pdchart svg { width: 100%; height: auto; display: block; }
+  .pd .pdtbl { width: 100%; border-collapse: collapse; font-size: 17px; margin: 0 0 14px; }
+  .pd .pdtbl th, .pd .pdtbl td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }
+  .pd .pdtbl td.num, .pd .pdtbl th.num { text-align: right; }
+  .pd .pdit { border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 16px; line-height: 1.55; background: var(--card); cursor: pointer; }
+  .pd .pdit:hover { outline: 2px solid var(--accent); }
+  .pd .pdit.good { border-left-color: var(--up, #26a69a); } .pd .pdit.bad { border-left-color: var(--down, #ef5350); }
+  .pd .pdit .v { font-size: 20px; font-weight: 800; margin-right: 8px; }
+  .pd .pdit .m { color: var(--muted); font-size: 15px; }
   /* 실시간 차트 (⚡) */
   .lvtop { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 8px; }
   .lvtop .seg { margin: 0; }
@@ -1270,6 +1282,7 @@
     <button class="btn small ghost" id="jrAll" title="이 날 그림을 모두 지우고 차례로 다시 그림 (카페 글을 열어 둔 상태에서는 카페 글의 그림 전부)">🔄 전부 다시 그리기</button>
     <button class="btn small" id="jrPost" title="기간을 정해 네이버 카페에 올릴 글 (날짜별 사진 · 설명 · 일일 결과(승패 · R) · 분석)">✍ 카페 글</button>
     <button class="btn small ghost" id="jrRank" title="기간 안 묶음 중 가장 잘한 · 가장 잘못한 거래만 모아 보기 (R 순 · 금액 보기면 금액 순)">🏆 잘한 · 잘못한</button>
+    <button class="btn small ghost" id="jrPeriod" title="날마다 더한 누적에서 크게 오른 시기 · 크게 내린 시기를 모아 보고, 두 시기에 무엇이 달랐는지 비교">📈 잘한 · 못한 시기</button>
   </div>
   <section class="panel rk" id="rk" hidden>
     <div class="jrnav"><b style="font-size:18px">🏆 잘한 거래 · 잘못한 거래</b>
@@ -1279,6 +1292,12 @@
       <label class="rkin"><input type="number" id="rkNIn" min="1" max="30" inputmode="numeric">개씩</label>
       <button class="btn small ghost" id="rkClose">닫기</button></div>
     <div id="rkBody"><div class="empty">불러오는 중…</div></div>
+  </section>
+  <section class="panel rk pd" id="pd" hidden>
+    <div class="jrnav"><b style="font-size:18px">📈 잘한 시기 · 못한 시기</b>
+      <div class="seg mini" id="pdDays"><button data-v="30">30일</button><button data-v="90">90일</button><button data-v="180">180일</button><button data-v="365">1년</button></div>
+      <button class="btn small ghost" id="pdClose">닫기</button></div>
+    <div id="pdBody"><div class="empty">불러오는 중…</div></div>
   </section>
   <div id="cp" hidden>
     <div class="jrnav">
@@ -5627,7 +5646,7 @@ let jrDay = ss.get('jrDay', null), jrToken = 0, jrToday = null;
 let jrMoney = !!store.get('jrMoney', false);
 function jrMoneyBtn() { const b = $('jrMoney'); b.textContent = jrMoney ? '📐 R로 보기' : '💵 금액 보기'; b.classList.toggle('ghost', !jrMoney); }
 jrMoneyBtn();
-$('jrMoney').onclick = () => { jrMoney = !jrMoney; store.set('jrMoney', jrMoney); jrMoneyBtn(); loadJournal(); if (!$('rk').hidden) rkLoad(); };
+$('jrMoney').onclick = () => { jrMoney = !jrMoney; store.set('jrMoney', jrMoney); jrMoneyBtn(); loadJournal(); if (!$('rk').hidden) rkLoad(); if (!$('pd').hidden) pdLoad(); };
 function jrPngUrl(key, redraw, money) { const q = new URLSearchParams(); if (redraw) q.set('redraw', '1'); if (money) q.set('money', '1'); const s = q.toString(); return BASE + '/journal/png/' + key + (s ? '?' + s : ''); }
 /* R 그림 받기 (금액 보기 중 복사할 때) - 아직이면 null */
 async function jrRBlob(key) { const r = await fetch(jrPngUrl(key, false, false), { cache: 'no-store' }); return r.status === 200 ? r.blob() : null; }
@@ -7543,6 +7562,67 @@ $('rkClose').onclick = () => { $('rk').hidden = true; };
 $('rkDays').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; rkDays = +b.dataset.v; store.set('rkDays', rkDays); rkLoad(); };
 $('rkN').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; rkN = +b.dataset.v; store.set('rkN', rkN); rkLoad(); };
 $('rkBody').onclick = (e) => { const it = e.target.closest('.rkit'); if (it) jvOpen(it.dataset.key, it.dataset.title); };
+/* ── 📈 잘한 시기 · 못한 시기 (GET /journal/periods) - 날마다 더한 누적에서 크게 오른 · 내린 구간 (작은 흔들림은 무시) · 누르면 그 시기 첫날 일지 ── */
+let pdDays = store.get('pdDays', 90), pdTok = 0;
+function pdChart(d) {
+  const days = d.days, n = days.length; if (n < 2) return '';
+  const W = 900, H = 240, L = 8, R = 8, T = 14, B = 26;
+  const cs = [0, ...days.map((x) => x.c)], lo = Math.min(...cs), hi = Math.max(...cs), span = hi - lo || 1;
+  const X = (k) => L + (W - L - R) * k / n, Y = (v) => T + (H - T - B) * (1 - (v - lo) / span);
+  const idx = {}; days.forEach((x, i) => { idx[x.d] = i; });
+  let bg = '';
+  for (const p of d.periods) {
+    const a = idx[p.from], b = idx[p.to]; if (a == null || b == null) continue;
+    bg += `<rect x="${X(a).toFixed(1)}" y="${T}" width="${(X(b + 1) - X(a)).toFixed(1)}" height="${H - T - B}" style="fill: ${p.kind === 'good' ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}; fill-opacity: .15"/>`;
+  }
+  const pts = cs.map((v, k) => `${X(k).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+  const zero = Y(0).toFixed(1), md = (s) => s.slice(5).replace('-', '/');
+  const lab = (k, s, anchor) => `<text x="${X(k).toFixed(1)}" y="${H - 6}" font-size="15" fill="currentColor" opacity=".7" text-anchor="${anchor}">${md(s)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="날마다 더한 누적">${bg}`
+    + `<line x1="${L}" x2="${W - R}" y1="${zero}" y2="${zero}" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="4 4"/>`
+    + `<polyline points="${pts}" fill="none" stroke="var(--accent, #3D8BFD)" stroke-width="2.5"/>`
+    + lab(0, days[0].d, 'start') + lab(n, days[n - 1].d, 'end') + `</svg>`;
+}
+async function pdLoad() {
+  const tok = ++pdTok;
+  document.querySelectorAll('#pdDays button').forEach((b) => b.classList.toggle('on', +b.dataset.v === pdDays));
+  $('pdBody').innerHTML = '<div class="empty">모으는 중… (기간이 길면 몇 초)</div>';
+  const q = new URLSearchParams({ days: pdDays }); if (acc) q.set('account_number', acc.account_number); if (jrMoney) q.set('money', '1');
+  let d; try { d = await api('/journal/periods?' + q); } catch (e) { if (tok === pdTok) $('pdBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (tok !== pdTok) return;
+  const u = (v) => `${v >= 0 ? '+' : ''}${d.money ? v.toFixed(2) + '$' : v.toFixed(1) + 'R'}`;
+  const md = (s) => s.slice(5).replace('-', '/');
+  if (!d.periods.length) { $('pdBody').innerHTML = `<div class="empty">아직 시기를 나눌 만큼 거래가 쌓이지 않았어요 (${d.from} ~ ${d.to} · 거래한 날 ${d.trading_days}일). 기간을 늘려 보세요.</div>`; return; }
+  const goods = d.periods.filter((p) => p.kind === 'good'), bads = d.periods.filter((p) => p.kind === 'bad');
+  const g = d.cmp.good, b = d.cmp.bad;
+  const tg = (x, k) => (x.tags && x.tags.length ? x.tags.slice(0, k).map((t) => esc(t[0])).join(', ') : '근거 없음');
+  const side = (x) => (x.buy + x.sell ? `매수 ${Math.round(x.buy / (x.buy + x.sell) * 100)}% · 매도 ${Math.round(x.sell / (x.buy + x.sell) * 100)}%` : '-');
+  const hr = (x) => { const t = x.hours.asia + x.hours.europe + x.hours.us || 1; return `아시아 ${Math.round(x.hours.asia / t * 100)}% · 유럽 ${Math.round(x.hours.europe / t * 100)}% · 미국 ${Math.round(x.hours.us / t * 100)}%`; };
+  const row = (name, a, c) => `<tr><th>${name}</th><td class="num rkg">${a}</td><td class="num rkb">${c}</td></tr>`;
+  const tbl = `<table class="pdtbl"><tr><th></th><th class="num rkg">👍 잘한 시기</th><th class="num rkb">👎 못한 시기</th></tr>`
+    + row('시기 · 거래한 날', `${goods.length}번 · ${g.days}일`, `${bads.length}번 · ${b.days}일`)
+    + row('합계', u(g.val), u(b.val))
+    + row('승률', `${Math.round(g.win_rate)}%`, `${Math.round(b.win_rate)}%`)
+    + row('하루 묶음 수', g.groups_per_day.toFixed(1), b.groups_per_day.toFixed(1))
+    + row('묶음당 거래 수', g.trades_per_group.toFixed(1), b.trades_per_group.toFixed(1))
+    + row('묶음 평균 랏 (최대)', `${g.vol_avg.toFixed(2)} (${g.vol_max.toFixed(2)})`, `${b.vol_avg.toFixed(2)} (${b.vol_max.toFixed(2)})`)
+    + row('묶음 평균 시간', `${Math.round(g.hold_avg)}분`, `${Math.round(b.hold_avg)}분`)
+    + row('방향', side(g), side(b))
+    + row('시간대', hr(g), hr(b))
+    + row('많이 쓴 근거', tg(g, 4), tg(b, 4)) + `</table>`;
+  const card = (p) => `<div class="pdit ${p.kind}" data-day="${esc(p.from)}"><span class="v ${p.kind === 'good' ? 'rkg' : 'rkb'}">${p.kind === 'good' ? '👍' : '👎'} ${u(p.val)}</span>`
+    + `<b>${md(p.from)} ~ ${md(p.to)}</b>${p.ongoing ? ' (지금)' : ''} · 거래한 날 ${p.days}일<br>`
+    + `<span class="m">묶음 ${p.groups}개 · ${p.trades}건 · 승률 ${Math.round(p.win_rate)}% · 묶음 평균 랏 ${p.vol_avg.toFixed(2)} · ${side(p)} · ${p.tags && p.tags.length ? '근거 ' + tg(p, 3) : '근거 없음'}</span></div>`;
+  $('pdBody').innerHTML = `<div class="pdsum">${d.from} ~ ${d.to} · 거래한 날 ${d.trading_days}일 · 👍 잘한 시기 ${goods.length}번 · 👎 못한 시기 ${bads.length}번</div>`
+    + `<div class="pdchart">${pdChart(d)}</div>` + tbl
+    + `<h3>시기 (최근 것이 위)</h3>${d.periods.slice().reverse().map(card).join('')}`
+    + `<div class="rksum">날마다 더한 누적(${d.money ? '금액' : 'R'})에서 크게 오른 구간 = 잘한 시기 · 크게 내린 구간 = 못한 시기 (작은 흔들림 ${u(d.thr).replace('+', '')} 미만은 무시) · 쉬는 날은 빼고 거래한 날만`
+    + `${d.skipped ? ` · 잔고가 작아 R 이 없는 묶음 ${d.skipped}개 뺌` : ''}<br>시기를 누르면 그 시기 첫날 일지로 가요</div>`;
+}
+$('jrPeriod').onclick = () => { const p = $('pd'); p.hidden = !p.hidden; if (!p.hidden) pdLoad(); };
+$('pdClose').onclick = () => { $('pd').hidden = true; };
+$('pdDays').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; pdDays = +b.dataset.v; store.set('pdDays', pdDays); pdLoad(); };
+$('pdBody').onclick = (e) => { const it = e.target.closest('.pdit'); if (!it) return; jrDay = it.dataset.day; loadJournal(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
 $('cpClose').onclick = cpHide;
 $('cpMake').onclick = cpMake;
 $('cpPhoto').checked = !!store.get('cpPhoto', false);
