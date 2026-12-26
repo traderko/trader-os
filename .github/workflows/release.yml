@@ -23,20 +23,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           clean: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Build traderos_rs
         shell: powershell      # 서버 PC 에 bash 가 없어서 Windows PowerShell 로
+        env:
+          # setup-python 은 서버 PC 에서 설치가 안 돼서 빼고, 서버의 Python 을 씀 (pyo3 abi3-py38 이라 3.8 이상이면 됨)
+          PYO3_PYTHON: C:\deploy\trader-os\venv\Scripts\python.exe
         run: |
-          $ErrorActionPreference = "Stop"
+          # cargo 는 진행 글을 stderr 로 써서 Stop 으로 두면 Windows PowerShell 이 오류로 봄 - 끝 코드로만 판단
+          $ErrorActionPreference = "Continue"
           New-Item -ItemType Directory -Force out | Out-Null
           cargo build --release --manifest-path rust/native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Copy-Item rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd -Force
+          Copy-Item rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd -Force -ErrorAction Stop
           cargo build --release --manifest-path rust/server/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          Copy-Item rust/server/target/release/traderos_server.exe out/traderos_server.exe -Force
+          Copy-Item rust/server/target/release/traderos_server.exe out/traderos_server.exe -Force -ErrorAction Stop
           Get-ChildItem out
       - uses: actions/upload-artifact@v4
         with:
