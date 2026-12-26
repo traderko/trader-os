@@ -292,6 +292,10 @@ impl Job {
         if crate::notify::simple_html(&nc, "retrace", text).await {      // 🔔 Rust 가 바로 (못 하면 예전처럼 Python)
             return;
         }
+        if crate::nopy() {
+            eprintln!("[rs retrace] 알림 보내기 실패 (텔레그램)");
+            return;
+        }
         let r = self.http.post(format!("{}/internal/notify", self.py)).json(&json!({"kind": "retrace", "text": text}))
             .timeout(Duration::from_secs(20)).send().await;
         match r {

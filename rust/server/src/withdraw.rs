@@ -278,7 +278,7 @@ async fn send(data: &Path, http: &reqwest::Client, py: &str, kind: &str, text: &
     if crate::notify::html(&nc, Some(kind), text, &markup).await {
         return;
     }
-    let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": kind, "text": text, "markup": markup})).timeout(std::time::Duration::from_secs(30)).send().await;
+    if !crate::nopy() { let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": kind, "text": text, "markup": markup})).timeout(std::time::Duration::from_secs(30)).send().await; }
 }
 
 fn accounts(data: &Path) -> Vec<(i64, String)> {

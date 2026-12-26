@@ -741,6 +741,9 @@ pub async fn build(data: &std::path::Path, http: &reqwest::Client, py: &str) -> 
     }
     let ids: Vec<i64> = accs.iter().map(|a| a.0).collect();
     let py_ex: Result<Value, String> = async {
+        if crate::nopy() {
+            return Err("Python 없이 켬".to_string());       // 바로 Rust 것으로 (아래 extras_local)
+        }
         http.post(format!("{py}/internal/live-extras")).json(&json!({"accounts": ids, "connected": connected, "positions": allpos, "by_account": by_acc}))
             .timeout(std::time::Duration::from_secs(15)).send().await.map_err(|e| e.to_string())?
             .error_for_status().map_err(|e| e.to_string())?.json::<Value>().await.map_err(|e| e.to_string())

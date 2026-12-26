@@ -242,7 +242,7 @@ async fn send_msg(c: &Ctx<'_>, token: &str, body: &Value) -> (bool, Option<i64>)
 async fn note(c: &Ctx<'_>, chat: &str, id: Option<i64>) {
     if let Some(id) = id {
         crate::tg::note_message(&chat.to_string(), id);
-        let _ = c.http.post(format!("{}/internal/note-message", c.py)).json(&json!({"chat_id": chat, "message_id": id})).timeout(Duration::from_secs(5)).send().await;
+        if !crate::nopy() { let _ = c.http.post(format!("{}/internal/note-message", c.py)).json(&json!({"chat_id": chat, "message_id": id})).timeout(Duration::from_secs(5)).send().await; }
     }
 }
 
@@ -404,7 +404,7 @@ async fn push_inner(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, butto
             crate::fcm::Sent::Ok => {}
             crate::fcm::Sent::After(e) => eprintln!("[fcm] 앱 푸시 실패 (텔레그램은 보냄): {e}"),
             crate::fcm::Sent::Before(_) => {
-                let _ = c.http.post(format!("{}/internal/fcm", c.py)).json(&json!({"title": title, "body": body, "payload": payload.to_string()})).timeout(Duration::from_secs(20)).send().await;
+                if !crate::nopy() { let _ = c.http.post(format!("{}/internal/fcm", c.py)).json(&json!({"title": title, "body": body, "payload": payload.to_string()})).timeout(Duration::from_secs(20)).send().await; }
             }
         }
     }
@@ -647,7 +647,7 @@ pub async fn push_json(http: &reqwest::Client, py: &str, b: &Value, secs: u64) -
         return false;      // Python 도 422 (안 보냄)
     }
     let to_py = || async {
-        matches!(http.post(format!("{py}/internal/push")).json(b).timeout(Duration::from_secs(secs)).send().await, Ok(r) if r.status().is_success())
+        !crate::nopy() && matches!(http.post(format!("{py}/internal/push")).json(b).timeout(Duration::from_secs(secs)).send().await, Ok(r) if r.status().is_success())
     };
     let chart = b.get("chart").map(|c| !c.is_null()).unwrap_or(false);
     if chart && to_py().await {

@@ -626,10 +626,10 @@ pub async fn notify_trade(data: std::path::PathBuf, http: reqwest::Client, py: S
     let rec = json!({"id": rid, "arrive": now_s(), "deal": item.2 as f64 / 1e6, "symbol": item.1.symbol, "kind": item.1.entry,
                      "side": item.1.position, "vol": item.1.volume, "sent": Value::Null});
     crate::blog::arrive(&rec);
-    let _ = http.post(format!("{py}/internal/arrival")).json(&rec).timeout(std::time::Duration::from_secs(3)).send().await;
+    if !crate::nopy() { let _ = http.post(format!("{py}/internal/arrival")).json(&rec).timeout(std::time::Duration::from_secs(3)).send().await; }
     let Some(items) = gather(aid, item, wait).await else { return };
     crate::blog::sent(&rid, items.len());
-    let _ = http.post(format!("{py}/internal/arrival")).json(&json!({"id": rid, "sent": items.len()})).timeout(std::time::Duration::from_secs(3)).send().await;
+    if !crate::nopy() { let _ = http.post(format!("{py}/internal/arrival")).json(&json!({"id": rid, "sent": items.len()})).timeout(std::time::Duration::from_secs(3)).send().await; }
     let (tid, d, kst) = items.last().cloned().unwrap();
     let mut payload = json!({"trade_id": items[0].0});
     let built = if items.len() == 1 {
@@ -713,8 +713,8 @@ pub async fn notify_trade(data: std::path::PathBuf, http: reqwest::Client, py: S
         crate::rc::post(data.clone(), http.clone(), py.clone(), aid, items.clone(), title.clone(), body.clone(), buttons.clone(), notes.clone()).await;
     } else if manual {
         let its: Vec<Value> = items.iter().map(|(id, x, _)| json!({"trade_id": id, "data": crate::tshadow::data_json(x)})).collect();
-        let _ = http.post(format!("{py}/internal/reason-chart")).json(&json!({"account_id": aid, "items": its, "title": title, "body": body, "buttons": buttons, "notes": notes}))
-            .timeout(std::time::Duration::from_secs(60)).send().await;
+        if !crate::nopy() { let _ = http.post(format!("{py}/internal/reason-chart")).json(&json!({"account_id": aid, "items": its, "title": title, "body": body, "buttons": buttons, "notes": notes}))
+            .timeout(std::time::Duration::from_secs(60)).send().await; }
     }
 }
 

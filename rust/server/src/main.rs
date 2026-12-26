@@ -3045,7 +3045,7 @@ async fn hook_bank(State(s): State<Shared>, axum::extract::Query(q): Q, body: ax
     match tokio::task::spawn_blocking(move || bankhook::hook(&data, &q, &b)).await {
         Ok(bankhook::Out::Ok(v)) => {
             if v["ok"] == json!(true) {
-                let _ = s.http.post(format!("{}/internal/wallet-cache-clear", py_base())).timeout(std::time::Duration::from_secs(3)).send().await;
+                if !crate::nopy() { let _ = s.http.post(format!("{}/internal/wallet-cache-clear", py_base())).timeout(std::time::Duration::from_secs(3)).send().await; }
             }
             Json(v).into_response()
         }

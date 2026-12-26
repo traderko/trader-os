@@ -22,6 +22,9 @@ async fn save(data: &std::path::Path, http: &reqwest::Client, py: &str, body: Va
         Ok(crate::saves::Saved::Bad(_)) => return None,
         _ => {}
     }
+    if crate::nopy() {
+        return None;
+    }
     let r = http.post(format!("{py}/internal/save")).json(&body).timeout(std::time::Duration::from_secs(15)).send().await.ok()?;
     r.status().is_success().then_some(())
 }

@@ -1123,7 +1123,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
         }
         let nc = crate::notify::Ctx { data, http, py };
         if !crate::notify::simple_html(&nc, "edge_table", &text).await {
-            let _ = http.post(format!("{py}/internal/send-html")).json(&serde_json::json!({"text": text, "kind": "edge_table"})).send().await;
+            if !crate::nopy() { let _ = http.post(format!("{py}/internal/send-html")).json(&serde_json::json!({"text": text, "kind": "edge_table"})).send().await; }
         }
     }
 }

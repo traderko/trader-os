@@ -589,7 +589,7 @@ pub async fn check_at(data: &Path, http: &reqwest::Client, py: &str, now: f64) -
         let nc = crate::notify::Ctx { data, http, py };
         let markup = match &btn { Some(b) => json!({"inline_keyboard": b}), None => json!({}) };
         if !crate::notify::html(&nc, Some("ma_touch"), &msg, &markup).await {
-            let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": "ma_touch", "text": msg, "markup": markup})).send().await;
+            if !crate::nopy() { let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": "ma_touch", "text": msg, "markup": markup})).send().await; }
         }
         n += 1;
     }

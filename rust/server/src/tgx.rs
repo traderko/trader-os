@@ -33,7 +33,7 @@ pub(crate) fn gkey(st: &Value, word: &str) -> Option<String> {
 
 const EDGE_HELP: &str = "<i>/우위표 - 지금 표 (설정한 종목)\n/우위표 골드 2h - 그 종목 · 시간봉으로 한 번\n/우위표 켜기 · 끄기 - 봉이 마감할 때마다 자동으로\n/우위표 주기 1h | 2h\n/우위표 종목 나스닥 골드\n/우위표 강할때만 · 다보내기 - 합계 ±5 이상일 때만 자동으로 보낼지\n/우위표 검증 [일수] - 지난 1년(기본) 표가 맞았는지 · 칸별 · 내 거래와 비교\n/우위표 경고 - 표와 강하게 반대로 진입하면 ⚠️ (기본 나스닥만 · 켜기 · 끄기 · 기준 4 · 종목)</i>";
 
-fn lock_aid(data: &Path) -> Option<Option<i64>> {
+pub(crate) fn lock_aid(data: &Path) -> Option<Option<i64>> {
     let c = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let _ = c.busy_timeout(std::time::Duration::from_secs(10));
     match c.query_row("SELECT id FROM accounts WHERE lock_enabled = 1 ORDER BY id LIMIT 1", [], |r| r.get::<_, i64>(0)) {

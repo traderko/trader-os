@@ -70,6 +70,9 @@ async fn save(c: &Ctx<'_>, body: Value) -> Option<Value> {
         Ok(crate::saves::Saved::Bad(_)) => return None,         // Python 이어도 저장 실패 (500)
         _ => {}
     }
+    if crate::nopy() {
+        return None;
+    }
     let r = c.http.post(format!("{}/internal/save", c.py)).json(&body).timeout(std::time::Duration::from_secs(15)).send().await.ok()?;
     if !r.status().is_success() {
         return None;

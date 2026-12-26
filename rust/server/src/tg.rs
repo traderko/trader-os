@@ -96,6 +96,9 @@ fn mask(e: &str, token: &str) -> String {
 }
 
 async fn takeover(http: &reqwest::Client, py: &str) -> Option<(String, i64, String, String)> {
+    if crate::nopy() {
+        return None;                                   // Python 없이 켬 - self_takeover 가 함
+    }
     let r = http.post(format!("{py}/internal/tg-takeover")).timeout(Duration::from_secs(60)).send().await.ok()?;
     if !r.status().is_success() {
         return None;
@@ -685,10 +688,10 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     HANDLED.fetch_add(1, Ordering::SeqCst);
                 }
             }
-            let mut ok = match http.post(format!("{py}/internal/tg-update")).json(&body).timeout(Duration::from_secs(if self_mode { 20 } else { 180 })).send().await {
+            let mut ok = if crate::nopy() { false } else { match http.post(format!("{py}/internal/tg-update")).json(&body).timeout(Duration::from_secs(if self_mode { 20 } else { 180 })).send().await {
                 Ok(r) => r.status().is_success(),
                 Err(_) => false,
-            };
+            } };
             if !ok && self_mode && body.get("handled").is_none() && crate::nopy() && oneshot_wanted(&u, &mc) && !data.join("rust_oneshot.off").exists() {
                 // 🐍 Rust 가 아직 못 하는 명령 · 버튼 - Python 을 한 번만 띄워 예전 코드로 처리 (services/tg_oneshot.py) · 뒤에서
                 let (d2, u2, tg2, b2, t2) = (data.clone(), u.clone(), tg.clone(), base.clone(), token.clone());
@@ -849,6 +852,11 @@ async fn bg_view(data: std::path::PathBuf, http: reqwest::Client, tg: reqwest::C
         send(&tg, &base, &token, &cid, "⚠️ 수렴 검증을 못 했어요 - MT5 봉을 받지 못했어요 (MT5 가 켜져 있어야 해요)", None).await;
         return;
     }
+    // 시세가 필요한 명령인데 MT5 워커가 꺼져 있으면 - Python 을 띄워도 같은 오류라 Rust 가 바로 알려 줌
+    if !worker_up(&data).await {
+        send(&tg, &base, &token, &cid, "⚠️ MT5 워커가 답하지 않아요 - 시세를 받을 수 없어요.\nMT5 · 워커가 켜져 있는지 확인하고 잠시 뒤 다시 해 주세요. (/서버 · 관리 화면 계좌 탭)", None).await;
+        return;
+    }
     if oneshot_wanted(&u, &mc) && !data.join("rust_oneshot.off").exists() {
         drop(_permit);
         oneshot_run(&data, &u, &tg, &base, &token).await;
@@ -862,6 +870,13 @@ async fn bg_view(data: std::path::PathBuf, http: reqwest::Client, tg: reqwest::C
         }
         send(&tg, &base, &token, &cid, "⚠️ 지금은 이 명령을 처리할 수 없어요 (서버 일부가 꺼져 있어요). 잠시 뒤 다시 해 주세요.", None).await;
     }
+}
+
+/// 잠금을 켠 계좌의 워커가 받고 있나 (포트 9000 + 계좌 id 에 붙어 봄 · 1초)
+async fn worker_up(data: &std::path::Path) -> bool {
+    let Some(Some(aid)) = crate::tgx::lock_aid(data) else { return false };
+    let addr = format!("127.0.0.1:{}", crate::WORKER_PORT_BASE + aid);
+    matches!(tokio::time::timeout(Duration::from_secs(1), tokio::net::TcpStream::connect(addr)).await, Ok(Ok(_)))
 }
 
 /// python -m services.tg_oneshot (update 를 stdin 으로) - 실패하면 '처리할 수 없어요'

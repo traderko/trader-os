@@ -288,7 +288,7 @@ pub async fn lock_status(data: &Path, http: &reqwest::Client, py: &str, num: &st
         let body = json!({"account_id": aid, "ea": ea, "account_number": num, "notify": lock_enabled, "ip": "127.0.0.1"});
         let (http, py) = (http.clone(), py.to_string());
         tokio::spawn(async move {
-            let _ = http.post(format!("{py}/internal/ea-mark")).json(&body).timeout(std::time::Duration::from_secs(10)).send().await;
+            if !crate::nopy() { let _ = http.post(format!("{py}/internal/ea-mark")).json(&body).timeout(std::time::Duration::from_secs(10)).send().await; }
         });
     }
     DIRECT.fetch_add(1, Ordering::Relaxed);

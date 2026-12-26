@@ -277,7 +277,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64)
         if cid == main {
             if let Some(m) = r["result"]["message_id"].as_i64() {
                 crate::tg::note_message(&cid.to_string(), m);
-                let _ = http.post(format!("{py}/internal/note-message")).json(&json!({"chat_id": cid, "message_id": m})).timeout(std::time::Duration::from_secs(5)).send().await;
+                if !crate::nopy() { let _ = http.post(format!("{py}/internal/note-message")).json(&json!({"chat_id": cid, "message_id": m})).timeout(std::time::Duration::from_secs(5)).send().await; }
             }
         }
     }

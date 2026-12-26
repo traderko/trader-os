@@ -476,7 +476,7 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str) {
     for m in msgs {
         let nc = crate::notify::Ctx { data, http, py };
         if !crate::notify::html(&nc, Some("wallet"), &m, &json!({})).await {
-            let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": "wallet", "text": m, "markup": {}})).timeout(Duration::from_secs(30)).send().await;
+            if !crate::nopy() { let _ = http.post(format!("{py}/internal/send-html")).json(&json!({"kind": "wallet", "text": m, "markup": {}})).timeout(Duration::from_secs(30)).send().await; }
         }
     }
 }

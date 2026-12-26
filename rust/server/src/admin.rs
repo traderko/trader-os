@@ -928,6 +928,9 @@ async fn runtime_state(s: &Shared) -> Option<Value> {
     if crate::acct::on(&s.data) {
         return runtime_local(s).await;
     }
+    if crate::nopy() {
+        return None;                                   // Python 없이 켬 - 물어볼 곳이 없음
+    }
     let r = s.http.get(format!("{}/internal/admin-runtime-state", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await.ok()?;
     if !r.status().is_success() {
         return None;
@@ -1068,7 +1071,7 @@ pub async fn admin_remote_put(State(s): State<Shared>, Json(body): Json<Value>) 
         Ok(Err(r)) => return r,
         Err(_) => return no(StatusCode::CONFLICT),
     }
-    let _ = s.http.post(format!("{}/internal/admin-rebind", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await;
+    if !crate::nopy() { let _ = s.http.post(format!("{}/internal/admin-rebind", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await; }
     let Ok(mut out) = admin_remote_out(&s).await else { return Json(json!({"ok": true})).into_response() };
     out["listening"] = if out["enabled"].as_bool() == Some(true) { json!("0.0.0.0") } else { json!("127.0.0.1") };
     Json(out).into_response()
@@ -1313,6 +1316,9 @@ async fn runtime(s: &Shared, aid: i64, action: &str) -> bool {
     if crate::acct::on(&s.data) {
         crate::acct::bg(&s.data, &s.http, aid, action);          // 🧭 Rust 가 직접 (src/acct.rs)
         return true;
+    }
+    if crate::nopy() {
+        return false;
     }
     match s.http.post(format!("{}/internal/admin-runtime", crate::py_base())).json(&json!({"account_id": aid, "action": action})).timeout(std::time::Duration::from_secs(10)).send().await {
         Ok(r) => r.status().is_success(),
@@ -1737,7 +1743,7 @@ pub async fn wallets_put(State(s): State<Shared>, Json(body): Json<Value>) -> Re
     let d = s.data.clone();
     let r = tokio::task::spawn_blocking(move || crate::wallets::admin_put(&d, &b)).await;
     let Ok(Some(c)) = r else { return no(StatusCode::CONFLICT) };
-    let _ = s.http.post(format!("{}/internal/wallet-cache-clear", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await;
+    if !crate::nopy() { let _ = s.http.post(format!("{}/internal/wallet-cache-clear", crate::py_base())).timeout(std::time::Duration::from_secs(5)).send().await; }
     Json(json!({"config": c})).into_response()
 }
 
@@ -2013,7 +2019,7 @@ pub async fn telegram_test(State(s): State<Shared>) -> Response {
     if code == 200 {
         if let Some(mid) = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["result"]["message_id"].as_i64()) {
             crate::tg::note_message(&cid.to_string(), mid);
-            let _ = s.http.post(format!("{}/internal/note-message", crate::py_base())).json(&json!({"chat_id": cid, "message_id": mid})).timeout(std::time::Duration::from_secs(3)).send().await;
+            if !crate::nopy() { let _ = s.http.post(format!("{}/internal/note-message", crate::py_base())).json(&json!({"chat_id": cid, "message_id": mid})).timeout(std::time::Duration::from_secs(3)).send().await; }
         }
         return Json(json!({"ok": true, "message": "전송 성공"})).into_response();
     }
@@ -2125,6 +2131,6 @@ pub async fn wallets_bank(State(s): State<Shared>, Json(body): Json<Value>) -> R
         }
     }
     crate::wallets::cache_clear();
-    let _ = s.http.post(format!("{}/internal/wallet-cache-clear", crate::py_base())).timeout(std::time::Duration::from_secs(3)).send().await;
+    if !crate::nopy() { let _ = s.http.post(format!("{}/internal/wallet-cache-clear", crate::py_base())).timeout(std::time::Duration::from_secs(3)).send().await; }
     Json(json!({"ok": true})).into_response()
 }

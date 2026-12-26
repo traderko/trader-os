@@ -115,7 +115,12 @@ fn arr(v: &Value, k: &str) -> Vec<Value> {
 
 pub async fn text(data: &Path, http: &reqwest::Client) -> Option<String> {
     let root = data.parent().unwrap_or(data).to_path_buf();
-    let j = ps(&root).await?;
+    // PC 정보(PowerShell)를 못 읽어도 아는 것만으로 답함 (예전엔 Python 에게 넘김)
+    let (j, ps_ok) = match ps(&root).await {
+        Some(j) => (j, true),
+        None => (serde_json::json!({"host": std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "?".into()),
+                                    "os": std::env::consts::OS, "arch": std::env::consts::ARCH}), false),
+    };
     let pubip = match http.get("https://api.ipify.org").timeout(std::time::Duration::from_secs(4)).send().await {
         Ok(r) => r.text().await.map(|t| t.trim().chars().take(45).collect::<String>()).unwrap_or_else(|_| "확인 못 함".into()),
         Err(_) => "확인 못 함".into(),
@@ -182,6 +187,10 @@ pub async fn text(data: &Path, http: &reqwest::Client) -> Option<String> {
         format!("TraderOS 메모리 Rust {} · Python {} · Rust 서버 {}{}", gb(rmem), gb(pmem), env!("CARGO_PKG_VERSION"),
                 j["mt5"].as_i64().map(|n| format!(" · MT5 {n}개 실행 중")).unwrap_or_default()),
     ];
+    if !ps_ok {
+        l.push("⚠️ PC 정보(CPU · 램 · 저장공간)를 읽지 못했어요 - 잠시 뒤 다시 해 보세요".into());
+        return Some(l.join("\n"));
+    }
     if dfree < 5.0 * 1024f64.powi(3) {
         l.push("⚠️ 저장공간이 5GB 아래입니다".into());
     }

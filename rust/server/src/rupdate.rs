@@ -382,7 +382,7 @@ pub fn start_apply(data: &Path, http: &reqwest::Client, py: &str, src: &str) -> 
                 write_state(&data, &st);
                 println!("[update] {cur} → {lv} 준비 완료 - 서버를 껐다가 업데이트 후 다시 켭니다 (Rust)");
                 tell(&data, &http, &py, "🔄 서버를 다시 켭니다", "새 버전으로 바꾸는 중입니다. 1~2분 뒤 완료 메시지가 옵니다.\n(10분이 지나도 안 오면 PC의 start.bat 창을 확인하세요)", None).await;
-                let _ = http.post(format!("{py}/internal/update-shutdown")).timeout(Duration::from_secs(10)).send().await;
+                if !crate::nopy() { let _ = http.post(format!("{py}/internal/update-shutdown")).timeout(Duration::from_secs(10)).send().await; }
             }
             Err(e) => {
                 status(&data, "downloading", json!(false));
@@ -508,7 +508,9 @@ fn h(s: &str) -> String {
 
 /// 🦀 상태 줄 - Python 이 켜져 있으면 그쪽 것 (Python 이 세는 것들까지) · 아니면 Rust 것만
 async fn status_line(http: &reqwest::Client, py: &str) -> String {
-    if let Ok(r) = http.post(format!("{py}/internal/status-line")).timeout(Duration::from_secs(8)).send().await {
+    if crate::nopy() {
+        // Python 없이 켬 - Rust 것만 (아래)
+    } else if let Ok(r) = http.post(format!("{py}/internal/status-line")).timeout(Duration::from_secs(8)).send().await {
         if r.status().is_success() {
             if let Ok(v) = r.json::<Value>().await {
                 if let Some(t) = v["text"].as_str() {

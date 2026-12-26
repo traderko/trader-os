@@ -37,8 +37,8 @@ pub fn dump() -> Value {
 }
 
 async fn tell_py(http: &reqwest::Client, py: &str, cid: &str, entry: &Value) {
-    let _ = http.post(format!("{py}/internal/tg-pending")).json(&json!({"cid": cid, "entry": entry}))
-        .timeout(std::time::Duration::from_secs(5)).send().await;
+    if !crate::nopy() { let _ = http.post(format!("{py}/internal/tg-pending")).json(&json!({"cid": cid, "entry": entry}))
+        .timeout(std::time::Duration::from_secs(5)).send().await; }
 }
 
 async fn set(http: &reqwest::Client, py: &str, cid: &str, mut entry: Value) {
