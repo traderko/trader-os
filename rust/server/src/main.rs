@@ -44,6 +44,7 @@ mod tgmt5;
 mod tgmore;
 mod pyhttp;
 mod tgcfg;
+mod etc;
 mod help;
 mod margin;
 mod equity;
@@ -662,10 +663,10 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 135] = [
+const ROUTES: [&str; 136] = [
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
-    "GET /trades/collect",
+    "GET /trades/collect", "GET /mt5/positions/all",
     "POST /accounts/{account_number}/simulate-trades",
     "POST /market/sessions",
     "GET /trade-lock/phrases/random", "POST /trade-lock/phrases", "DELETE /trade-lock/phrases/{phrase_id}",
@@ -2051,6 +2052,35 @@ async fn ma120_put(State(s): State<Shared>, Path(n): Path<String>, body: axum::b
     }
 }
 
+/// 📊 GET /rs/mt5/positions/all - 워커마다 /positions (api/mt5_gateway_router.py positions_all) · {계좌id: 포지션 | {error}}
+async fn mt5_positions_all(State(s): State<Shared>) -> Response {
+    let d = s.data.clone();
+    let ids: Vec<i64> = tokio::task::spawn_blocking(move || -> Vec<i64> {
+        let Ok(c) = rusqlite::Connection::open_with_flags(d.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
+        let Ok(mut q) = c.prepare("SELECT id FROM accounts WHERE lock_enabled = 1 ORDER BY id") else { return vec![] };
+        q.query_map([], |r| r.get(0)).map(|it| it.filter_map(|x| x.ok()).collect()).unwrap_or_default()
+    }).await.unwrap_or_default();
+    let futs: Vec<_> = ids.iter().map(|aid| {
+        let http = s.http.clone();
+        let aid = *aid;
+        tokio::spawn(async move {
+            let url = format!("http://127.0.0.1:{}/positions", WORKER_PORT_BASE + aid);
+            let v = match http.get(&url).timeout(std::time::Duration::from_secs(5)).send().await {
+                Ok(r) => r.json::<Value>().await.unwrap_or_else(|e| json!({"error": e.to_string()})),
+                Err(e) => json!({"error": e.to_string()}),
+            };
+            (aid.to_string(), v)
+        })
+    }).collect();
+    let mut o = serde_json::Map::new();
+    for f in futs {
+        if let Ok((k, v)) = f.await {
+            o.insert(k, v);
+        }
+    }
+    Json(Value::Object(o)).into_response()
+}
+
 /// 📊 GET /rs/mt5/{account_id}/positions - 워커에게 그대로 (api/mt5_gateway_router.py positions) · 워커가 안 되면 409 → Python
 async fn mt5_positions(State(s): State<Shared>, Path(id): Path<String>) -> Response {
     let Some(id) = Some(id.as_str()).filter(|x| !x.is_empty() && x.len() < 10 && x.bytes().all(|b| b.is_ascii_digit())).and_then(|x| x.parse::<i64>().ok()) else {
@@ -3101,6 +3131,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-notes/copy", axum::routing::post(note_copy))
         .route("/rs/fx", get(fx_get).put(fx_put))
         .route("/rs/mt5/{account_id}/positions", get(mt5_positions))
+        .route("/rs/mt5/positions/all", get(mt5_positions_all))
         .route("/rs/live/forecast", get(live_forecast))
         .route("/rs/journal/rank", get(journal_rank))
         .route("/rs/live/retrace", get(live_retrace))

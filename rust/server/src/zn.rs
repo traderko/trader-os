@@ -935,7 +935,35 @@ fn settings_cmd(data: &Path, a: &str) -> Option<String> {
         return Some(format!("📊 매물대 기본 기간: <b>최근 {d}거래일</b> (알림도 이 기간으로)"));
     }
     if a.starts_with("알림원") || a.starts_with("웹훅") {
-        return None;
+        let w: Vec<&str> = if a.starts_with("알림원") { a.split_whitespace().skip(1).collect() } else { vec![] };
+        let m = [("서버", "server"), ("server", "server"), ("트뷰", "tv"), ("트레이딩뷰", "tv"), ("tv", "tv"), ("웹훅", "tv"), ("둘다", "both"), ("both", "both")];
+        if let Some(v) = w.first().and_then(|x| m.iter().find(|y| y.0 == *x)) {
+            st.insert("source".into(), json!(v.1));
+            save(data, &st);
+        }
+        if !crate::pyfmt::truthy(st.get("tv_secret")) {
+            // secrets.token_urlsafe(18)
+            use base64::Engine;
+            let mut b = [0u8; 18];
+            getrandom::getrandom(&mut b).ok()?;
+            st.insert("tv_secret".into(), json!(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)));
+            save(data, &st);
+        }
+        let sec = crate::settings::py_str(st.get("tv_secret")?);
+        let url = format!("https://starxtrading.com/trading-api/hook/tv?token={sec}");
+        let src = st.get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into());
+        let srck = [("server", "서버 계산"), ("tv", "트레이딩뷰 웹훅"), ("both", "둘 다")].iter().find(|x| x.0 == src).map(|x| x.1.to_string()).unwrap_or(src.clone());
+        let e = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
+        return Some(format!("📡 매물대 알림원: <b>{srck}</b>\n\
+• 서버 계산 = 서버가 MT5 봉으로 트뷰 지표와 같은 규칙(박스 · 횡보 구간 · AM · BOB · 전일/저번주 고저 · 오늘 시가 · 120이평)으로 계산. 데이터 출처 차이로 몇 달러 다를 수 있음\n\
+• 트레이딩뷰 웹훅 = 트뷰 지표 alert() 를 그대로 받음 - 트뷰 화면과 똑같은 자리 (유료 플랜)\n\
+• 둘 다 = 둘 다 받음 (같은 자리면 두 번 올 수 있음)\n\n\
+<b>트뷰 웹훅 설정</b>\n\
+1) 지표 설정 → 알림 → '알림 내용을 웹훅용 JSON 으로' 켜기\n\
+2) 알림 만들기 → 조건: TOS 박스 · 'alert() 함수 호출만' → 알림 탭 '웹훅 URL' 에 아래 주소\n\
+<code>{}</code>\n\
+3) /매물대 알림원 트뷰 (또는 둘다)\n\
+<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 서버 · 트뷰 · 둘다</i>", e(&url)));
     }
     for (pre, key) in [("진입알림", "entry_note"), ("익절알림", "tp_alert")] {
         let a2 = a.replace(if key == "entry_note" { "진입 알림" } else { "익절 알림" }, pre);

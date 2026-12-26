@@ -672,8 +672,8 @@ pub async fn handle(c: &Ctx<'_>, text: &str, arg: &str, alert_ok: bool) -> Optio
         // services/margin_alert.py cmd
         let a2 = arg.replace(',', " ").replace('%', " ");
         let mut words: Vec<String> = split(&a2);
-        if words.iter().any(|w| !w.is_ascii()) && words.first().map(|w| w != "잠금" && w != "알림").unwrap_or(false) {
-            return None;
+        if !matches!(words.first().map(|x| x.as_str()), Some("잠금") | Some("lock") | Some("알림") | Some("alert")) {
+            words.clear();                             // 모르는 말 - 지금 설정만 보여 줌 (Python 과 같음)
         }
         let pf = |w: &str| -> Option<Option<f64>> {
             if !w.is_ascii() {

@@ -889,6 +889,31 @@ fn evaluate_pb(cs: &[C], h1: &[C], c: &Cfg, zones: &[(String, f64, f64)], zatr: 
     ]
 }
 
+/// edge_check.table_rows 의 E.evaluate(win, h1, _bdate, c, [], None) - 매물대 없이 · 봉마다 그 날의 브로커 시간
+pub(crate) fn evaluate_pub(cs: &[C], h1: &[C], c: &Cfg) -> Vec<Row> {
+    evaluate_pb(cs, h1, c, &[], None)
+}
+
+/// edge_table.bb_kind → [sq_v, brk, basic, rev, old]
+pub(crate) fn bb_kind5(cs: &[C], fast: usize, typ: &str) -> [i64; 5] {
+    let Some(x) = cs.last() else { return [0; 5] };
+    let cl: Vec<f64> = cs.iter().map(|y| y.c).collect();
+    let op: Vec<f64> = cs.iter().map(|y| y.o).collect();
+    let (Some((_, u20, l20)), Some((_, u4, l4))) = (bb(&cl, 20, 2.0), bb(&op, 4, 4.0)) else { return [0; 5] };
+    let brk = if x.c > u20 && x.c > u4 { 1 } else if x.c < l20 && x.c < l4 { -1 } else { 0 };
+    let rev = if x.h > u20 && x.h > u4 && x.c <= u20 && x.c <= u4 { -1 } else if x.l < l20 && x.l < l4 && x.c >= l20 && x.c >= l4 { 1 } else { 0 };
+    let ms = ma_series(&cl, fast, typ);
+    let slope = if ms.len() >= 4 && ms[ms.len() - 4].is_some() && ms[ms.len() - 1].is_some() { sgn(ms[ms.len() - 1].unwrap() - ms[ms.len() - 4].unwrap()) } else { 0 };
+    let basic = if slope > 0 && x.l < l20.max(l4) { 1 } else if slope < 0 && x.h > u20.min(u4) { -1 } else { 0 };
+    let old = sgni(bb_state(&cl, 20, 2.0, x) + bb_state(&op, 4, 4.0, x));
+    let (sq_v, _) = squeeze_bb(cs);
+    [sq_v, brk, basic, rev, old]
+}
+
+pub(crate) fn clean_pub(cs: &[crate::zn::Bar], sec: i64, now: f64) -> Vec<C> {
+    clean(cs, sec, now)
+}
+
 /// 웹 GET /live/{계좌}/edge (api/live_router.edge) - (상태, JSON) · None = Python 이
 pub async fn web(data: &Path, http: &reqwest::Client, aid: i64, group: &str, tf: &str, now: f64) -> Option<(u16, Value)> {
     let sec = crate::lsnap::TF.iter().find(|x| x.0 == tf)?.2;

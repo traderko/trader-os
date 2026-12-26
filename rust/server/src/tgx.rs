@@ -49,8 +49,32 @@ async fn edge(data: &Path, http: &reqwest::Client, arg: &str, at: Option<f64>) -
     if w.first().map(|x| SET.contains(&x.as_str()) || x == "groups").unwrap_or(false) {
         // 설정 바꾸기 (edge_table.cmd · save_cfg) - 검증 · 경고는 Python
         let w0 = w[0].as_str();
-        if ["경고", "warn", "검증", "check", "backtest"].contains(&w0) {
-            return None;
+        if ["경고", "warn"].contains(&w0) {
+            return Some(vec![(crate::etc::warn_cmd(data, &w[1..]), None)]);     // ⚠️ 경고 설정 (src/etc.rs)
+        }
+        if ["검증", "check", "backtest"].contains(&w0) {
+            // 🔬 지난 N일 다시 매겨 보기 (src/etc.rs) - 오래 걸리니 따로 돌리고 끝나면 보냄
+            let rest = w[1..].join(" ");
+            let now = at.unwrap_or_else(now_s);
+            let creds = crate::backup::CREDS.lock().unwrap().clone();
+            if let Some((token, chat, base)) = creds {
+                let (d2, h2) = (data.to_path_buf(), http.clone());
+                let mut days = 365i64;
+                for x in rest.split_whitespace() {
+                    let x = x.trim_end_matches('일');
+                    if !x.is_empty() && x.chars().all(|c| c.is_ascii_digit()) {
+                        days = x.parse::<i64>().unwrap_or(365).clamp(60, 730);
+                    }
+                }
+                tokio::spawn(async move {
+                    let out = crate::etc::cmd(&d2, &h2, &rest, now).await;
+                    for t in out.into_iter().skip(1) {
+                        crate::tg::send(&h2, &base, &token, &chat, &t, None).await;
+                    }
+                });
+                return Some(vec![(format!("🔬 지난 {days}일 우위표를 다시 매겨 보고 있어요 (1~3분)…"), None)]);
+            }
+            return Some(crate::etc::cmd(data, http, &rest, now).await.into_iter().map(|t| (t, None)).collect());
         }
         let st = crate::settings::get(data).ok()?;
         let tfk = |t: &str| if t == "2h" { "2시간" } else { "1시간" };
@@ -220,11 +244,43 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
                 "방식" | "민감도" => Some(serde_json::json!({})),
                 _ => None,
             };
-            let Some(patch) = patch else { return None };      // 내 판단 · 기록 · 모르는 말 → Python
-            let looks_group = gkey(&crate::settings::get(data).ok()?, &w[0]).is_some();
-            if looks_group {
-                return None;
+            let st0 = crate::settings::get(data).ok()?;
+            const MW: [(&str, &str); 18] = [("상승", "up"), ("위", "up"), ("up", "up"), ("하락", "down"), ("아래", "down"), ("down", "down"), ("횡보", "range"),
+                ("박스", "range"), ("range", "range"), ("확대", "vol"), ("변동성", "vol"), ("vol", "vol"), ("응축", "quiet"), ("조용", "quiet"), ("quiet", "quiet"),
+                ("지우기", "none"), ("없음", "none"), ("none", "none")];
+            const MS: [(&str, &str); 6] = [("up", "↗ 상승 추세"), ("down", "↘ 하락 추세"), ("range", "↔ 횡보"), ("vol", "⚡ 변동성 확대"), ("quiet", "💤 응축"), ("none", "판단 지우기")];
+            let ms = |k: &str| MS.iter().find(|x| x.0 == k).map(|x| x.1.to_string()).unwrap_or_else(|| k.to_string());
+            let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            if let Some(g) = gkey(&st0, &w[0]) {
+                if let Some(stt) = w.get(1).and_then(|x| MW.iter().find(|m| m.0 == x.to_lowercase()).map(|m| m.1)) {
+                    // ✍️ 내 판단 (regime.manual_set)
+                    let now = at.unwrap_or_else(now_s);
+                    let body = serde_json::json!({"group": g, "state": stt, "note": w[2..].join(" ")});
+                    let note = match crate::rg::manual_put(data, http, &body, now).await {
+                        crate::rg::Manual::Py => return None,
+                        crate::rg::Manual::Bad => return None,
+                        _ => format!("✍️ {} 내 판단: <b>{}</b> 저장했어요\n\n", esc(&crate::rg::glabel(&st0, &g)), esc(&ms(stt))),
+                    };
+                    return Some(vec![(format!("{note}{}", crate::rg::cmd_view(data, http, now).await?), None)]);
+                }
             }
+            if a == "기록" {
+                let d: Value = std::fs::read(data.join("regime_manual.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::json!({}));
+                let log = d.get("log").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                let mut lines = vec!["✍️ <b>내 판단 기록</b> (최근 15개)".to_string()];
+                for x in log.iter().rev().take(15) {
+                    let t = x.get("t").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64 + 9 * 3600;
+                    let (_, mo, dd) = crate::lock::civil_from_days(t.div_euclid(86400));
+                    let s = t.rem_euclid(86400);
+                    let note = x.get("note").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(|v| format!(" - {}", esc(v))).unwrap_or_default();
+                    lines.push(format!("· {mo:02}/{dd:02} {:02}:{:02} {} {}{note}", s / 3600, s % 3600 / 60,
+                                       esc(&crate::rg::glabel(&st0, x.get("group").and_then(|v| v.as_str()).unwrap_or(""))), esc(&ms(x.get("state").and_then(|v| v.as_str()).unwrap_or("")))));
+                }
+                return Some(vec![(lines.join("\n"), None)]);
+            }
+            let Some(patch) = patch else {
+                return Some(vec![(crate::rg::cmd_view(data, http, at.unwrap_or_else(now_s)).await?, None)]);     // 모르는 말 - 상태판만 (Python 과 같음)
+            };
             if patch.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
                 crate::settings::update(data, &serde_json::json!({"regime": patch}), false, None).ok()?;
             }

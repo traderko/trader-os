@@ -270,15 +270,12 @@ fn donation_board(data: &Path) -> Option<String> {
         Ok(b) => serde_json::from_slice(&b).ok()?,
         Err(_) => Value::Null,
     };
-    match st.get("pnl").and_then(|p| p.get("donate_enabled")) {
-        None | Some(Value::Bool(false)) | Some(Value::Null) => {}
-        _ => return None,
-    }
+    let due = crate::tgcfg::due_txt(data);                      // 기부 몫을 켰으면 그 줄 (donation._due_txt)
     let v = crate::donations_value(data)?;
     let rows = v["rows"].as_array()?;
     let t = &v["total"];
     let mut l = vec![
-        "🤝 <b>기부 기록</b>".to_string(),
+        format!("{due}🤝 <b>기부 기록</b>"),
         format!("이번 달 <b>{}</b> · 올해 <b>{}</b> · 전체 <b>{}</b> ({}번)", sum_txt(&t["month"]), sum_txt(&t["year"]), sum_txt(&t["all"]), rows.len()),
     ];
     if rows.is_empty() {
@@ -497,10 +494,10 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str, alert_ok: bool) -> Option
         if w.len() != 1 {
             // 넣기 · 지우기 (src/tgcfg.rs) · 기부 몫은 Python
             let arg = match raw.find(py_space) { Some(i) => raw[i..].trim_start_matches(py_space).to_string(), None => String::new() };
-            let board = donation_board(data)?;
             return match crate::tgcfg::donation(data, &arg)? {
-                Ok(head) => Some((cid, format!("{head}{}", donation_board(data).unwrap_or(board)), None)),
-                Err(m) if m.starts_with("몇 번") => Some((cid, format!("{m}{board}"), None)),
+                Err(m) if m.starts_with('\u{0}') => Some((cid, m[1..].to_string(), None)),
+                Ok(head) => Some((cid, format!("{head}{}", donation_board(data)?), None)),
+                Err(m) if m.starts_with("몇 번") => Some((cid, format!("{m}{}", donation_board(data)?), None)),
                 Err(m) => Some((cid, m, None)),
             };
         }

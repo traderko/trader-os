@@ -402,7 +402,7 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }
 
-fn glabel(st: &Value, g: &str) -> String {
+pub(crate) fn glabel(st: &Value, g: &str) -> String {
     crate::views::glabel_pub(st, g).map(|v| crate::settings::py_str(&v)).unwrap_or_else(|| g.to_string())
 }
 

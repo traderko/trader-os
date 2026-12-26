@@ -249,7 +249,7 @@ pub fn donation(data: &Path, arg: &str) -> Option<Result<String, String>> {
     let w: Vec<&str> = arg.split_whitespace().collect();
     let w0 = *w.first()?;
     if ["했음", "했어", "완료", "done", "켜기", "on", "끄기", "off", "비율", "pct"].contains(&w0.trim_end_matches('%')) {
-        return None;
+        return Some(Err(format!("\u{0}{}", donate_due(data, arg))));      // 기부 몫 (앞 \0 = 이 글만 보냄)
     }
     let _g = crate::DON_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut rows = crate::donation_rows(data);
@@ -409,4 +409,103 @@ pub async fn forecast(data: &Path, http: &reqwest::Client, arg: &str) -> Option<
     }
     let (t, kb) = crate::fc::cmd_view(data, http).await?;
     Some((format!("{msg}{t}"), Some(kb)))
+}
+
+// ── 🤲 기부 몫 (services/donate.py) - /기부 했음 · 켜기 · 끄기 · 비율 ──
+fn dn_cfg(data: &Path) -> (bool, f64) {
+    let s = st(data);
+    let pn = s.get("pnl").cloned().unwrap_or(Value::Null);
+    let pct = match pn.get("donate_pct").filter(|v| crate::pyfmt::truthy(Some(v))).and_then(|v| crate::pyfmt::float(v)) { Some(Ok(x)) if x != 0.0 => x, _ => 10.0 };
+    (crate::pyfmt::truthy(pn.get("donate_enabled")), pct)
+}
+
+fn dn_load(data: &Path) -> Value {
+    std::fs::read(data.join("donate.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|v: &Value| v.is_object()).unwrap_or(json!({"items": []}))
+}
+
+fn dn_save(data: &Path, d: &Value) -> bool {
+    let tmp = data.join("donate.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(d).unwrap_or_default()).is_ok() && std::fs::rename(&tmp, data.join("donate.json")).is_ok()
+}
+
+fn won(v: f64) -> String {
+    match crate::fx::rate().map(|x| x.0) { Some(r) if r != 0.0 => format!(" (≈₩{})", crate::live::fc(crate::fx::py_round(v * r) as f64, 0, false)), _ => String::new() }
+}
+
+fn usd(v: f64) -> String {
+    crate::live::fc(v, 2, false)
+}
+
+fn items(d: &Value) -> Vec<Value> {
+    d.get("items").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+}
+
+fn pend_of(d: &Value) -> f64 {
+    items(d).iter().filter(|x| !crate::pyfmt::truthy(x.get("done"))).filter_map(|x| x.get("due").and_then(|v| v.as_f64())).fold(0.0, |a, b| a + b)
+}
+
+/// donation._due_txt - 기부 몫을 켰을 때 기록판 위에 붙는 줄
+pub fn due_txt(data: &Path) -> String {
+    let (on, pct) = dn_cfg(data);
+    if !on {
+        return String::new();
+    }
+    let pend = pend_of(&dn_load(data));
+    format!("🤲 기부 몫 (출금의 {}%) 아직 안 한 것 <b>${}</b>{}{}\n\n", crate::pyfmt::g(pct), usd(pend), won(pend), if pend > 0.005 { " · 했으면 <code>/기부 했음</code>" } else { "" })
+}
+
+fn dn_summary(data: &Path) -> String {
+    let (on, pct) = dn_cfg(data);
+    let its = items(&dn_load(data));
+    let (y, m, d, _, _) = now_kst();
+    let kd = |ts: i64| { let x = ts + 9 * 3600; crate::lock::civil_from_days(x.div_euclid(86400)) };
+    let s = |f: &dyn Fn((i64, i64, i64)) -> bool| {
+        let xs: Vec<&Value> = its.iter().filter(|x| f(kd(x.get("ts").and_then(|v| v.as_i64()).unwrap_or(0)))).collect();
+        let due: f64 = xs.iter().filter_map(|x| x.get("due").and_then(|v| v.as_f64())).fold(0.0, |a, b| a + b);
+        let done: f64 = xs.iter().filter(|x| crate::pyfmt::truthy(x.get("done"))).filter_map(|x| x.get("due").and_then(|v| v.as_f64())).fold(0.0, |a, b| a + b);
+        (due, done, xs.len())
+    };
+    let (td, tdone, tn) = s(&|t| t == (y, m, d));
+    let (md, mdone, _) = s(&|t| (t.0, t.1) == (y, m));
+    let pend: f64 = its.iter().filter(|x| !crate::pyfmt::truthy(x.get("done"))).filter_map(|x| x.get("due").and_then(|v| v.as_f64())).fold(0.0, |a, b| a + b);
+    let days: std::collections::HashSet<(i64, i64, i64)> = its.iter().filter(|x| crate::pyfmt::truthy(x.get("done")))
+        .map(|x| kd(x.get("ts").and_then(|v| v.as_i64()).unwrap_or(0))).filter(|t| (t.0, t.1) == (y, m)).collect();
+    format!("🤲 <b>기부 몫 {}</b> · 출금한 돈의 {}%\n오늘 ${}{} (출금 {tn}번 · 한 것 ${})\n이번 달 ${}{} (한 것 ${} · {}일)\n아직 안 한 것 <b>${}</b>{}\n\n<i>/기부 했음 · /기부 켜기 · 끄기 · /기부 비율 10\n출금 규칙(관리 화면 텔레그램 탭)에서도 켜고 끔</i>",
+            if on { "켜짐" } else { "꺼짐" }, crate::pyfmt::g(pct), usd(td), won(td), usd(tdone), usd(md), won(md), usd(mdone), days.len(), usd(pend), won(pend))
+}
+
+/// /기부 했음 · 켜기 · 끄기 · 비율 N (donate.cmd)
+pub fn donate_due(data: &Path, arg: &str) -> String {
+    let a = arg.replace('%', " ");
+    let w: Vec<&str> = a.split_whitespace().collect();
+    let mut head = String::new();
+    match w.first().copied() {
+        Some("했음") | Some("했어") | Some("완료") | Some("done") => {
+            let mut d = dn_load(data);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs() as i64).unwrap_or(0);
+            let mut amt = 0.0;
+            if let Some(arr) = d.get_mut("items").and_then(|x| x.as_array_mut()) {
+                for x in arr.iter_mut() {
+                    if !crate::pyfmt::truthy(x.get("done")) {
+                        x["done"] = json!(true);
+                        x["done_at"] = json!(now);
+                        amt += x.get("due").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    }
+                }
+            }
+            dn_save(data, &d);
+            head = if amt > 0.0 { format!("🙏 기부 ${}{} 했음으로 기록했습니다.\n\n", usd(amt), won(amt)) } else { "남은 기부 몫이 없습니다.\n\n".into() };
+        }
+        Some("켜기") | Some("on") => { let _ = save(data, json!({"pnl": {"donate_enabled": true}})); }
+        Some("끄기") | Some("off") => { let _ = save(data, json!({"pnl": {"donate_enabled": false}})); }
+        Some("비율") | Some("pct") if w.len() > 1 => {
+            if let Ok(v) = w[1].parse::<f64>() {
+                if v > 0.0 && v <= 100.0 {
+                    let _ = save(data, json!({"pnl": {"donate_pct": v}}));
+                }
+            }
+        }
+        _ => {}
+    }
+    format!("{head}{}", dn_summary(data))
 }
