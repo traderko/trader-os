@@ -42,7 +42,12 @@ jobs:
           # cargo 는 진행 글을 stderr 로 써서 Stop 으로 두면 Windows PowerShell 이 오류로 봄 - 끝 코드로만 판단
           $ErrorActionPreference = "Continue"
           # 서버 PC 는 서버의 Python 을 씀 (pyo3 abi3-py38 이라 3.8 이상이면 됨) · GitHub 서버는 setup-python 이 넣은 Python
-          if ($env:GITHUB_REPOSITORY -eq 'traderko/trader-os-private') { $env:PYO3_PYTHON = 'C:\deploy\trader-os\venv\Scripts\python.exe' }
+          if ($env:GITHUB_REPOSITORY -eq 'traderko/trader-os-private') {
+            $env:PYO3_PYTHON = 'C:\deploy\trader-os\venv\Scripts\python.exe'
+            # 고친 부분만 다시 빌드 - 러너 환경의 CARGO_INCREMENTAL=0 이 Cargo.toml 의 incremental = true 보다 앞서서 꺼져 있었음
+            #   (target\release\incremental 폴더가 비어 있고 버전만 바꿔도 5분 43초 - 2026-12-26)
+            $env:CARGO_INCREMENTAL = '1'
+          }
           New-Item -ItemType Directory -Force out | Out-Null
           cargo build --release --manifest-path rust/native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit 1 }
