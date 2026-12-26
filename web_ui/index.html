@@ -5211,9 +5211,11 @@ function bmPack(v, o, ev) {
   for (const [, k, i] of ev) a.push(k, i);
   return a;
 }
+/* buf 가 메모리를 늘리면 그 전 memory.buffer 는 못 씀 - 칸을 먼저 받은 뒤에 배열을 만듦 */
 function bmSimWasm(v, o, ev) {
   const W = ccWasm, a = bmPack(v, o, ev);
-  new Float64Array(W.memory.buffer, W.buf(a.length), a.length).set(a);
+  const at = W.buf(a.length);
+  new Float64Array(W.memory.buffer, at, a.length).set(a);
   const n = W.bm_run(), r = new Float64Array(W.memory.buffer, W.out_ptr(), n);
   if (n < 7) return bmSimJs(v, o, ev);
   const lots = {};
@@ -5233,7 +5235,9 @@ function bmCalc() {
   const ev = [];
   v.forEach((x, i) => { ev.push([x.t, 0, i]); ev.push([x.xt, 1, i]); });
   ev.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
-  const r = ccWasm && ccWasm.bm_run ? bmSimWasm(v, o, ev) : bmSimJs(v, o, ev);
+  let r = null;
+  if (ccWasm && ccWasm.bm_run) { try { r = bmSimWasm(v, o, ev); } catch (e) { r = null; } }
+  if (!r) r = bmSimJs(v, o, ev);
   const { bal, lo, ddp, done, capX, capR } = r, dead = r.deadE >= 0 ? ev[r.deadE][0] : '';
   const mx = { '골드': 0, '나스닥': 0 };
   for (const i of Object.keys(r.lots)) { const x = v[i]; mx[x.s] = Math.max(mx[x.s] || 0, r.lots[i]); }
@@ -6187,7 +6191,10 @@ class TLPrim {
   }
 }
 /* 📈 자동 추세선 - Rust → 웹어셈블리 (rust/compound tl_run) 가 있으면 그걸로, 못 불러오면 tvAutoTLJs (같은 답 - 시험으로 맞춤) */
-function tvAutoTL(cs) { return ccWasm && ccWasm.tl_run ? tvAutoTLWasm(cs) : tvAutoTLJs(cs); }
+function tvAutoTL(cs) {
+  if (ccWasm && ccWasm.tl_run) { try { return tvAutoTLWasm(cs); } catch (e) { /* 아래 JS 로 */ } }
+  return tvAutoTLJs(cs);
+}
 function tlPack(cs) {
   const a = [LV_TL.L, LV_TL.R, LV_TL.max, LV_TL.brk, cs.length];
   for (const c of cs) a.push(c.high, c.low, c.close);
@@ -6195,7 +6202,8 @@ function tlPack(cs) {
 }
 function tvAutoTLWasm(cs) {
   const W = ccWasm, a = tlPack(cs);
-  new Float64Array(W.memory.buffer, W.buf(a.length), a.length).set(a);
+  const at = W.buf(a.length);
+  new Float64Array(W.memory.buffer, at, a.length).set(a);
   const n = W.tl_run(), r = new Float64Array(W.memory.buffer, W.out_ptr(), n), out = [];
   for (let k = 0; k < r[0]; k++) { const b = 1 + k * 5; out.push({ side: r[b], i1: r[b + 1], p1: r[b + 2], i2: r[b + 3], p2: r[b + 4] }); }
   return out;
