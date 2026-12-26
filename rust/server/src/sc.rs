@@ -250,7 +250,7 @@ fn plan(v: &Verdict, near: &Option<Nears>, kan: f64) -> Vec<String> {
     if let Some(i) = ins {
         l.push(format!("지금 <b>{}</b> 안 - 끝자락까지 기다렸다가, 이탈하면 바로 손절", esc(&i.name)));
     } else if up.as_ref().map(|u| u.pt > far).unwrap_or(true) && dn.as_ref().map(|d| d.pt > far).unwrap_or(true) {
-        l.push(format!("위 · 아래 매물대가 다 {:.0}칸({}포인트) 넘게 멀어요 → <b>기다리기</b> (지킬님: 멀면 매수도 매도도 패스)", FAR_KAN, crate::live::fc(far, 0, false)));
+        l.push(format!("위 · 아래 매물대가 다 {:.0}칸({}포인트) 넘게 멀어요 → <b>기다리기</b> (멀면 매수도 매도도 패스)", FAR_KAN, crate::live::fc(far, 0, false)));
     } else if v.side > 0 && dn.is_some() {
         l.push(format!("매수 자리 = 아래 {} 근처 (쌍비 · 장기이평 · 캔들이 겹칠 때) · 그 아래로 이탈하면 손절", esc(&dn.unwrap().name)));
     } else if v.side < 0 && up.is_some() {
@@ -387,7 +387,7 @@ async fn card(data: &Path, http: &reqwest::Client, aid: i64, group: &str, label:
     }
     let kst_wd = crate::lock::weekday((now.floor() as i64 + 9 * 3600).div_euclid(86400));
     if group == "gold" && (kst_wd == 0 || kst_wd == 1) {
-        pl.insert(1, "월 · 화는 짧게 끊어 가기 (지킬님 · 내 데이터도 골드 월화 하루 폭이 수~금보다 작음)".into());
+        pl.insert(1, "월 · 화는 짧게 끊어 가기 (내 데이터도 골드 월화 하루 폭이 수~금보다 작음)".into());
     }
     // text()
     let ic = |v: i64| if v > 0 { "🟢" } else if v < 0 { "🔴" } else { "⚪" };
@@ -596,7 +596,7 @@ pub async fn web(data: &Path, http: &reqwest::Client, aid: i64, group: &str, now
     }
     let kst_wd = crate::lock::weekday((now.floor() as i64 + 9 * 3600).div_euclid(86400));
     if group == "gold" && (kst_wd == 0 || kst_wd == 1) {
-        pl.insert(1, "월 · 화는 짧게 끊어 가기 (지킬님 · 내 데이터도 골드 월화 하루 폭이 수~금보다 작음)".into());
+        pl.insert(1, "월 · 화는 짧게 끊어 가기 (내 데이터도 골드 월화 하루 폭이 수~금보다 작음)".into());
     }
     let nj = |z: &Option<Near>, inside: bool| match z {
         None => Value::Null,

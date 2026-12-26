@@ -17,4 +17,6 @@ pyo3 = { version = "=0.23.5", features = ["extension-module", "abi3-py38", "gene
 
 [profile.release]
 opt-level = 3
-lto = true
+# 빌드 시간: fat LTO(true) → thin LTO + incremental (서버 PC 가 지난 빌드를 이어 씀 · 실행 속도는 거의 같음)
+lto = "thin"
+incremental = true

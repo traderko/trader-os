@@ -852,6 +852,10 @@ async fn bg_view(data: std::path::PathBuf, http: reqwest::Client, tg: reqwest::C
         send(&tg, &base, &token, &cid, "⚠️ 수렴 검증을 못 했어요 - MT5 봉을 받지 못했어요 (MT5 가 켜져 있어야 해요)", None).await;
         return;
     }
+    // 명령(/…)도 아니고 기다리던 입력도 아닌 그냥 글 - 할 일이 없음 (MT5 가 꺼져 있다고 엉뚱하게 답하지 않게)
+    if !text.starts_with('/') && !oneshot_wanted(&u, &mc) {
+        return;
+    }
     // 시세가 필요한 명령인데 MT5 워커가 꺼져 있으면 - Python 을 띄워도 같은 오류라 Rust 가 바로 알려 줌
     if !worker_up(&data).await {
         send(&tg, &base, &token, &cid, "⚠️ MT5 워커가 답하지 않아요 - 시세를 받을 수 없어요.\nMT5 · 워커가 켜져 있는지 확인하고 잠시 뒤 다시 해 주세요. (/서버 · 관리 화면 계좌 탭)", None).await;

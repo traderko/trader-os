@@ -273,7 +273,7 @@ pub fn text(label: &str, tf: &str, kind: &str, st: &State, price: f64, h1: Optio
     if let Some(a) = az {
         l.push(esc(a));
     }
-    l.push("<i>틀리면 손절 · 생각 많이 하지 말고 기계적으로 (지킬님)</i>".into());
+    l.push("<i>틀리면 손절 · 생각 많이 하지 말고 기계적으로</i>".into());
     l.join("\n")
 }
 
@@ -416,7 +416,7 @@ fn avoid_text(flags: &[Flag]) -> Option<String> {
         return None;
     }
     let n_ok = flags.iter().filter(|f| f.ok).count();
-    let mut l = vec![format!("⚠️ 피해야 할 구간 {}개 걸림 (지킬님 체크리스트)", flags.len())];
+    let mut l = vec![format!("⚠️ 피해야 할 구간 {}개 걸림 (체크리스트)", flags.len())];
     for f in flags {
         l.push(format!("{}{}", if f.ok { "✔ " } else { "• " }, f.txt));
     }

@@ -205,7 +205,14 @@ pub async fn text(c: &Ctx<'_>, cid: &str, p: &Value, raw: &str) -> bool {
         return true;
     }
     let (d2, p2, ph) = (c.data.to_path_buf(), p.clone(), phrase.clone());
-    let Ok(Some(r)) = tokio::task::spawn_blocking(move || save(&d2, &p2, &ph)).await else { return false };
+    let Ok(Some(r)) = tokio::task::spawn_blocking(move || save(&d2, &p2, &ph)).await else {
+        if crate::nopy() {
+            // Python 없이 켰을 때는 넘길 곳이 없어서 - 아무 답 없이 끝나지 않게
+            send(c, cid, "⚠️ 문구를 저장하지 못했어요 (DB 를 열지 못함). 잠시 뒤 다시 보내 주세요. (그만두려면 /cancel)", None).await;
+            return true;
+        }
+        return false;
+    };
     match r {
         Done::Say(t, pop) => {
             if pop {

@@ -1283,7 +1283,7 @@ pub async fn wiz_text(c: &Ctx<'_>, cid: &str, p: &Value, raw: &str) -> bool {
     let field = p.get("field").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let t = raw.replace(',', "").replace('%', "").replace('랏', "");
     let v = crate::tgcmd::py_strip_pub(&t).replace('_', "").parse::<f64>().ok();
-    let bad = match v { None => true, Some(x) => x <= 0.0 || x.is_nan() || (field == "n" && !(1.0..=MAX_LEVELS).contains(&x)) };
+    let bad = match v { None => true, Some(x) => x <= 0.0 || !x.is_finite() || (field == "n" && !(1.0..=MAX_LEVELS).contains(&x)) };
     if bad {
         crate::tgp::set_pub(c.http, c.py, cid, p.clone()).await;
         say(c, cid, &format!("0보다 큰 숫자를 보내 주세요.{}", if field == "n" { " (구간 수는 1~30)" } else { "" }), None).await;

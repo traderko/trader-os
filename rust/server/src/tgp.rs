@@ -331,9 +331,22 @@ async fn try_unlock(t: &Tg<'_>, cid: &str, p: &Value, text: &str, sent_at: i64) 
         return true;
     }
     let num = p.get("account_number").map(crate::settings::py_str).unwrap_or_default();
-    let Ok(n) = num.trim().parse::<i64>() else { return false };
+    // Python 없이 켰을 때는 넘길 곳이 없어서 - 아무 답 없이 끝나지 않게 알려 줌
+    const NOT_NOW: &str = "⚠️ 지금은 잠금 풀기를 처리하지 못했어요 (잠금 설정을 아직 못 읽었어요). 잠시 뒤 같은 문구를 다시 보내 주세요. (그만두려면 /cancel)";
+    let Ok(n) = num.trim().parse::<i64>() else {
+        if crate::nopy() {
+            pop(t.http, t.py, cid).await;
+            say(t, cid, "⚠️ 계좌 번호를 읽지 못했어요. [🔓 잠금 풀기] 를 다시 누르거나 /unlock 을 보내 주세요.", None).await;
+            return true;
+        }
+        return false;
+    };
     let body = json!({"account_number": n, "phrase": crate::tgcmd::py_strip_pub(text)});
     match crate::lk::confirm(t.data, t.http, t.py, &body).await {
+        crate::lk::Out::Py if crate::nopy() => {
+            say(t, cid, NOT_NOW, None).await;
+            true
+        }
         crate::lk::Out::Py => false,
         crate::lk::Out::Status(400, _) => {
             say(t, cid, "❌ 문구가 다릅니다. 띄어쓰기까지 똑같이 다시 입력하세요. (그만두려면 /cancel)", None).await;

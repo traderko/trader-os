@@ -463,7 +463,7 @@ fn py_float(t: &str) -> Option<f64> {
     if t.is_empty() || t.starts_with('_') || t.ends_with('_') || t.contains("__") {
         return None;
     }
-    t.replace('_', "").parse::<f64>().ok()
+    t.replace('_', "").parse::<f64>().ok().filter(|x| x.is_finite())     // inf · nan 은 가격 · 금액이 아님
 }
 
 /// _parse_amount - '-200' '+100' '$-200' '-2%' → (값, %인지)
