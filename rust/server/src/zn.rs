@@ -920,12 +920,72 @@ fn grp(st: &Value, word: &str) -> Option<String> {
     None
 }
 
+/// /매물대 설정 (zones.cmd) - 기간 · 진입알림 · 익절알림 · 차트 · 알림 → 답 글 · 그 밖은 None
+fn settings_cmd(data: &Path, a: &str) -> Option<String> {
+    const ON: [&str; 3] = ["켜기", "켜", "on"];
+    const ONOFF: [&str; 6] = ["켜기", "켜", "on", "끄기", "꺼", "off"];
+    let mut st = load(data);
+    let flag = |st: &Map<String, Value>, k: &str| st.get(k).map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true);
+    if let Some(r) = a.strip_prefix("기간") {
+        let t = r.trim_matches(crate::tgset::py_space).trim_end_matches('일');
+        let d = t.parse::<i64>().ok().filter(|d| (5..=120).contains(d) && t.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '+'));
+        let Some(d) = d else { return Some("예: <code>/매물대 기간 30</code> (5 ~ 120거래일)".into()) };
+        st.insert("days".into(), json!(d));
+        save(data, &st);
+        return Some(format!("📊 매물대 기본 기간: <b>최근 {d}거래일</b> (알림도 이 기간으로)"));
+    }
+    if a.starts_with("알림원") || a.starts_with("웹훅") {
+        return None;
+    }
+    for (pre, key) in [("진입알림", "entry_note"), ("익절알림", "tp_alert")] {
+        let a2 = a.replace(if key == "entry_note" { "진입 알림" } else { "익절 알림" }, pre);
+        if a2.starts_with(pre) {
+            let w: Vec<&str> = a2.split_whitespace().skip(1).collect();
+            if let Some(x) = w.first() {
+                if ONOFF.contains(x) {
+                    st.insert(key.into(), json!(ON.contains(x)));
+                    save(data, &st);
+                }
+            }
+            let on = flag(&st, key);
+            return Some(if key == "entry_note" {
+                format!("📏 진입 위치 알림: <b>{}</b>\n진입하면 그 자리가 매물대의 어디인지(끝자락 · 중간), 매물대 너머 손절이면 1시간 ATR 몇 배 · 얼마인지 진입 알림에 붙여 드려요. 매수는 매물대 아래쪽, 매도는 위쪽 1/3 이 좋은 자리예요.\n<i>/매물대 진입알림 끄기 · /매물대 진입알림 켜기</i>", if on { "켜짐" } else { "꺼짐" })
+            } else {
+                format!("💰 익절 자리 알림: <b>{}</b>\n이익 중인 매수가 저항에, 이익 중인 매도가 지지에 닿으면 알려 드려요.\n<i>/매물대 익절알림 끄기 · /매물대 익절알림 켜기</i>", if on { "켜짐" } else { "꺼짐" })
+            });
+        }
+    }
+    if let Some(r) = a.strip_prefix("차트") {
+        let w = r.trim_matches(crate::tgset::py_space);
+        if ONOFF.contains(&w) {
+            st.insert("chart".into(), json!(ON.contains(&w)));
+            save(data, &st);
+        }
+        return Some(format!("🖼 도착 알림 차트: <b>{}</b>\n📍 지지 · 저항 도착 알림에 5분봉 8시간 차트를 붙여요. 도착한 자리는 굵게, 근처 다른 자리는 흐리게.\n<i>/매물대 차트 끄기 · /매물대 차트 켜기</i>",
+                            if flag(&st, "chart") { "켜짐" } else { "꺼짐" }));
+    }
+    if let Some(r) = a.strip_prefix("알림") {
+        let w = r.trim_matches(crate::tgset::py_space);
+        if ONOFF.contains(&w) {
+            st.insert("alert".into(), json!(ON.contains(&w)));
+            save(data, &st);
+        }
+        let s2 = crate::settings::get(data).unwrap_or(Value::Null);
+        let gs: Vec<String> = st.get("groups").and_then(|x| x.as_array()).map(|a| a.iter().map(|g| label(&s2, &crate::settings::py_str(g))).collect()).unwrap_or_default();
+        return Some(format!("📍 매물대 도착 알림: <b>{}</b> ({})\n<i>/매물대 알림 끄기 · /매물대 알림 켜기</i>", if flag(&st, "alert") { "켜짐" } else { "꺼짐" }, gs.join(", ")));
+    }
+    None
+}
+
 /// (메시지들) · 설정 바꾸기 · 모르는 종목 · 계산 실패는 None → Python
 pub async fn cmd_view(data: &Path, http: &reqwest::Client, arg: &str, now: f64, wall: f64) -> Option<Vec<String>> {
     let a = arg.trim_matches(crate::tgset::py_space);
+    if let Some(t) = settings_cmd(data, a) {
+        return Some(vec![t]);                          // 기간 · 진입알림 · 익절알림 · 차트 · 알림 (zones.cmd 앞부분)
+    }
     for p in ["기간", "알림원", "웹훅", "진입알림", "진입 알림", "익절알림", "익절 알림", "차트", "알림"] {
         if a.starts_with(p) {
-            return None;
+            return None;                               // 알림원 · 웹훅 (비밀 주소) 은 Python
         }
     }
     let zst = load(data);

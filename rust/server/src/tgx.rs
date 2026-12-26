@@ -47,7 +47,38 @@ async fn edge(data: &Path, http: &reqwest::Client, arg: &str, at: Option<f64>) -
     let w = split(arg);
     const SET: [&str; 17] = ["켜기", "on", "끄기", "off", "주기", "시간봉", "tf", "강할때만", "strong", "다보내기", "all", "경고", "warn", "검증", "check", "backtest", "종목"];
     if w.first().map(|x| SET.contains(&x.as_str()) || x == "groups").unwrap_or(false) {
-        return None;                                   // 설정 바꾸기 · 검증 · 경고는 Python
+        // 설정 바꾸기 (edge_table.cmd · save_cfg) - 검증 · 경고는 Python
+        let w0 = w[0].as_str();
+        if ["경고", "warn", "검증", "check", "backtest"].contains(&w0) {
+            return None;
+        }
+        let st = crate::settings::get(data).ok()?;
+        let tfk = |t: &str| if t == "2h" { "2시간" } else { "1시간" };
+        let (patch, head): (Option<Value>, String) = match w0 {
+            "켜기" | "on" => (Some(serde_json::json!({"enabled": true})), "✅ 켰어요 - 봉이 마감할 때마다 보냅니다\n".into()),
+            "끄기" | "off" => (Some(serde_json::json!({"enabled": false})), "🔕 껐어요 (/우위표 로 지금 표는 볼 수 있어요)\n".into()),
+            "주기" | "시간봉" | "tf" => {
+                let t = w.get(1).map(|x| x.to_lowercase().replace("시간", "h").replace('분', "m")).filter(|t| t == "1h" || t == "2h");
+                match t {
+                    Some(t) => (Some(serde_json::json!({"tf": t})), format!("✅ {}봉이 마감할 때마다 · 표도 {}봉 기준으로 만듭니다\n", tfk(&t), tfk(&t))),
+                    None => (None, "주기는 1h 또는 2h 로 적어 주세요\n".into()),
+                }
+            }
+            "강할때만" | "strong" => (Some(serde_json::json!({"only_strong": true})), String::new()),
+            "다보내기" | "all" => (Some(serde_json::json!({"only_strong": false})), "✅ 봉이 마감할 때마다 다 보냅니다\n".into()),
+            _ => {
+                let gs: Vec<String> = w[1..].iter().filter_map(|x| gkey(&st, x)).collect();
+                if gs.is_empty() { (None, "종목 이름을 못 찾았어요 (예: /우위표 종목 나스닥 골드)\n".into()) } else { let h = format!("✅ 종목: {}\n", gs.join(", ")); (Some(serde_json::json!({"groups": gs})), h) }
+            }
+        };
+        if let Some(p) = patch {
+            crate::settings::update(data, &serde_json::json!({"edge_table": p}), false, None).ok()?;
+        }
+        let c = crate::et::cfg(&crate::settings::get(data).ok()?);
+        let head = if ["강할때만", "strong"].contains(&w0) { format!("✅ 합계가 ±{} 이상일 때만 자동으로 보냅니다\n", c.strong) } else { head };
+        let status = format!("⏰ 자동 발송 <b>{}</b> · {}봉 마감마다 · {}{}", if c.enabled { "켜짐" } else { "꺼짐" }, tfk(&c.tf), c.groups.join(", "),
+                             if c.only_strong { format!(" · 합계 ±{} 이상일 때만", c.strong) } else { String::new() });
+        return Some(vec![(format!("{head}{status}\n\n{EDGE_HELP}"), None)]);
     }
     let st = crate::settings::get(data).ok()?;
     let mut groups: Option<Vec<String>> = None;
@@ -161,8 +192,42 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         return Some(vec![(t, Some(kb))]);
     }
     if text.starts_with("/장성격") || text.starts_with("/regime") {
-        if !split(arg).is_empty() {
-            return None;                               // 내 판단 · 켜기 · 끄기 · 방식 · 민감도 · 기록은 Python
+        let w = split(arg);
+        if !w.is_empty() {
+            // 켜기 · 끄기 · 방식 · 민감도 · 직접 · 시간봉 (regime.cmd · save_cfg) - 내 판단 · 기록은 Python
+            let a = w[0].to_lowercase();
+            let patch: Option<Value> = match a.as_str() {
+                "켜기" | "on" => Some(serde_json::json!({"enabled": true})),
+                "끄기" | "off" => Some(serde_json::json!({"enabled": false})),
+                "방식" if w.len() > 1 => Some([("상태판", "board"), ("신호", "signal"), ("브리핑", "brief"), ("둘다", "both"), ("둘", "both")].iter().find(|x| x.0 == w[1]).map(|x| serde_json::json!({"mode": x.1})).unwrap_or(serde_json::json!({}))),
+                "민감도" if w.len() > 1 => Some([("빠르게", "fast"), ("균형", "bal"), ("정확하게", "acc"), ("직접", "custom")].iter().find(|x| x.0 == w[1]).map(|x| serde_json::json!({"sens": x.1})).unwrap_or(serde_json::json!({}))),
+                "직접" => {
+                    let keys = [("효율", "er"), ("순이동", "net"), ("되돌림", "pb"), ("박스", "hold"), ("확인", "confirm")];
+                    let mut c = serde_json::Map::new();
+                    let mut i = 1;
+                    while i + 1 < w.len() {
+                        if let (Some(k), Ok(v)) = (keys.iter().find(|x| x.0 == w[i]), w[i + 1].parse::<f64>()) {
+                            c.insert(k.1.into(), serde_json::json!(v));
+                        }
+                        i += 2;
+                    }
+                    Some(if c.is_empty() { serde_json::json!({}) } else { serde_json::json!({"custom": c, "sens": "custom"}) })
+                }
+                "시간봉" => {
+                    let tfs: Vec<&String> = w[1..].iter().filter(|t| ["5m", "10m", "1h"].contains(&t.as_str())).collect();
+                    Some(if tfs.is_empty() { serde_json::json!({}) } else { serde_json::json!({"tfs": tfs}) })
+                }
+                "방식" | "민감도" => Some(serde_json::json!({})),
+                _ => None,
+            };
+            let Some(patch) = patch else { return None };      // 내 판단 · 기록 · 모르는 말 → Python
+            let looks_group = gkey(&crate::settings::get(data).ok()?, &w[0]).is_some();
+            if looks_group {
+                return None;
+            }
+            if patch.as_object().map(|m| !m.is_empty()).unwrap_or(false) {
+                crate::settings::update(data, &serde_json::json!({"regime": patch}), false, None).ok()?;
+            }
         }
         return Some(vec![(crate::rg::cmd_view(data, http, at.unwrap_or_else(now_s)).await?, None)]);
     }
@@ -173,11 +238,11 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         return Some(vec![(t, Some(kb))]);
     }
     if text.starts_with("/계좌") || text.starts_with("/accounts") {
-        if split(arg).first().map(|x| x == "이름" || x == "name").unwrap_or(false) {
-            return None;                               // 이름 붙이기는 Python
-        }
+        let head = if split(arg).first().map(|x| x == "이름" || x == "name").unwrap_or(false) {
+            format!("{}\n\n", crate::tgcfg::account_rename(data, arg))       // 이름 붙이기 (src/tgcfg.rs)
+        } else { String::new() };
         let (t, kb) = accounts_view(data)?;
-        return Some(vec![(t, Some(kb))]);
+        return Some(vec![(format!("{head}{t}"), Some(kb))]);
     }
     if (text.starts_with("/매물대") || text.starts_with("/zones")) && !text.starts_with("/매물대방") {
         let now = at.unwrap_or_else(now_s);
@@ -197,7 +262,7 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let w = split(arg);
         const SET: [&str; 8] = ["끄기", "off", "켜기", "on", "시간", "time", "피할구간", "avoid"];
         if w.first().map(|x| SET.contains(&x.as_str())).unwrap_or(false) {
-            return None;                               // 켜기 · 끄기 · 시간 · 피할구간은 Python
+            return Some(vec![(crate::tgcfg::scenario(data, &w)?, None)]);    // 켜기 · 끄기 · 시간 · 피할구간 (src/tgcfg.rs)
         }
         let st = crate::settings::get(data).ok()?;
         let gs: Vec<String> = w.iter().filter_map(|x| gkey(&st, x)).collect();
@@ -208,7 +273,8 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
     }
     if text.starts_with("/예측") || text.starts_with("/forecast") {
         if !split(arg).is_empty() {
-            return None;                               // 켜기 · 끄기 · 기록 · 내 예측 넣기는 Python
+            let (t, kb) = crate::tgcfg::forecast(data, http, arg).await?;    // 켜기 · 끄기 · 기록 · 내 예측 (src/tgcfg.rs)
+            return Some(vec![(t, kb)]);
         }
         let (t, kb) = crate::fc::cmd_view(data, http).await?;
         return Some(vec![(t, Some(kb))]);
@@ -252,6 +318,9 @@ pub async fn handle(data: &Path, http: &reqwest::Client, text: &str, arg: &str, 
         let w = split(arg);
         if w.first().map(|x| crate::jn::WORST_WORDS.contains(&x.as_str())).unwrap_or(false) {
             return crate::jn::worst_cmd(data, http, &w[1..].join(" "), at.unwrap_or_else(now_s)).await;
+        }
+        if arg.trim().starts_with("자동") {
+            return Some(vec![(crate::tgcfg::journal_auto(data, &w[1..]), None)]);    // /일지 자동 켜기 · 끄기 (src/tgcfg.rs)
         }
         return None;
     }

@@ -251,7 +251,7 @@ pub(crate) fn help_index() -> (String, Value) {
     (text, serde_json::json!({"inline_keyboard": rows}))
 }
 
-const DONATE_HELP: &str = "기록 넣기: <code>/기부 30000 굿네이버스</code> (지금 시각) · <code>/기부 12/16 21:10 3만원 메모</code> · <code>/기부 $5</code>\n\
+pub(crate) const DONATE_HELP: &str = "기록 넣기: <code>/기부 30000 굿네이버스</code> (지금 시각) · <code>/기부 12/16 21:10 3만원 메모</code> · <code>/기부 $5</code>\n\
 지우기: <code>/기부 지우기 번호</code> · 웹 📅 손익 탭 아래 🤝 기부 에서 고치기도 돼요\n\
 기부 몫(출금한 돈의 %): <code>/기부 했음</code> · <code>/기부 켜기</code> · <code>끄기</code> · <code>/기부 비율 10</code>";
 
@@ -495,7 +495,14 @@ pub fn decide(data: &Path, u: &Value, main_chat: &str, alert_ok: bool) -> Option
     }
     if text.starts_with("/기부") || text.starts_with("/donate") {
         if w.len() != 1 {
-            return None;                               // 넣기 · 지우기 · 기부 몫은 Python
+            // 넣기 · 지우기 (src/tgcfg.rs) · 기부 몫은 Python
+            let arg = match raw.find(py_space) { Some(i) => raw[i..].trim_start_matches(py_space).to_string(), None => String::new() };
+            let board = donation_board(data)?;
+            return match crate::tgcfg::donation(data, &arg)? {
+                Ok(head) => Some((cid, format!("{head}{}", donation_board(data).unwrap_or(board)), None)),
+                Err(m) if m.starts_with("몇 번") => Some((cid, format!("{m}{board}"), None)),
+                Err(m) => Some((cid, m, None)),
+            };
         }
         return Some((cid, donation_board(data)?, None));
     }

@@ -1420,7 +1420,7 @@ pub async fn build_session(data: &Path, http: &reqwest::Client, st: &Value, aid:
 }
 
 // ══ 보내기 · 기록 ══
-fn load(data: &Path) -> Map<String, Value> {
+pub(crate) fn load(data: &Path) -> Map<String, Value> {
     let mut st = match std::fs::read(data.join("journal.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
         Some(Value::Object(m)) => m,
         _ => Map::new(),
@@ -1434,7 +1434,7 @@ fn load(data: &Path) -> Map<String, Value> {
     st
 }
 
-fn save(data: &Path, st: &Map<String, Value>) {
+pub(crate) fn save(data: &Path, st: &Map<String, Value>) {
     let tmp = data.join("journal.json.tmp");
     if let Ok(s) = serde_json::to_string(st) {
         if std::fs::write(&tmp, s).is_ok() {

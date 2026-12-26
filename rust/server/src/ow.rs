@@ -1097,7 +1097,58 @@ pub async fn cmd_view(data: &Path, http: &reqwest::Client, arg: &str, now: f64) 
         return Some(vec![(format!("⏳ {mo}/{dd} 시세를 불러오는 중…"), None), (text, Some(day_markup(day, &groups, now)))]);
     }
     if !words.is_empty() {
-        return None;
+        // 설정 바꾸기 (oneway.cmd 뒷부분 · save_cfg)
+        let mut tf: Option<String> = None;
+        let w0l = words[0].to_lowercase();
+        if TFS.contains(&w0l.as_str()) {
+            tf = Some(w0l);
+            words.remove(0);
+        }
+        let (k, vals): (&str, Vec<&str>) = if words.is_empty() { ("", vec![]) } else { (words[0], words[1..].to_vec()) };
+        let fl = |v: &str| v.trim().parse::<f64>().map_err(|_| format!("could not convert string to float: '{v}'"));
+        let save = |patch: Value| -> Result<(), String> {
+            let p = match &tf { Some(t) => json!({"oneway": {"tfs": {t.as_str(): patch}}}), None => json!({"oneway": patch}) };
+            crate::settings::update(data, &p, false, None).map(|_| ()).map_err(|e| match e { crate::settings::E::Bad(m) => m, _ => "저장 실패".into() })
+        };
+        let r: Result<(), String> = (|| {
+            match k {
+                "단계" | "levels" if !vals.is_empty() && tf.is_some() => {
+                    let mut lv: Vec<f64> = vals.iter().map(|v| fl(v)).collect::<Result<_, _>>()?;
+                    lv.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    lv.dedup();
+                    save(json!({"levels": lv}))
+                }
+                "원웨이" | "주단계" | "main" if !vals.is_empty() && tf.is_some() => save(json!({"main": fl(vals[0])?})),
+                "되돌림" | "retrace" if !vals.is_empty() && tf.is_some() => save(json!({"retrace": fl(vals[0])?.max(0.3)})),
+                "차트" | "chart" if tf.is_none() => {
+                    if let Some(v) = vals.first() {
+                        if ["끄기", "off", "켜기", "on"].contains(v) {
+                            save(json!({"chart": (["켜기", "on"].contains(v))}))?;
+                        }
+                    }
+                    Err("__chart".into())
+                }
+                "켜기" | "on" => save(if tf.is_some() { json!({"on": true}) } else { json!({"enabled": true}) }),
+                "끄기" | "off" => save(if tf.is_some() { json!({"on": false}) } else { json!({"enabled": false}) }),
+                "종목" | "groups" if !vals.is_empty() => {
+                    let st = settings(data);
+                    let ok: Vec<&str> = vals.iter().copied().filter(|v| crate::syms::is_group(&st, v)).collect();
+                    if ok.is_empty() {
+                        return Err(format!("종목 key: {}", crate::syms::groups(&st).iter().map(|g| g.0.clone()).collect::<Vec<_>>().join(", ")));
+                    }
+                    save(json!({"groups": ok}))
+                }
+                _ => Err(format!("예) /원웨이 1h 단계 3 4 · /원웨이 5m 되돌림 2 (시간봉: {})", TFS.join(" "))),
+            }
+        })();
+        match r {
+            Err(e) if e == "__chart" => {
+                let on = cfg(&settings(data)).chart;
+                return Some(vec![(format!("🖼 원웨이 알림 차트: <b>{}</b>\n원웨이 · 조짐 알림에 차트(시작선 · KTR 계단 · 멈춤선)를 붙여요.\n<i>/원웨이 차트 끄기 · /원웨이 차트 켜기</i>", if on { "켜짐" } else { "꺼짐" }), None)]);
+            }
+            Err(e) => return Some(vec![(format!("설정을 못 바꿨습니다: {}", e.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")), None)]),
+            Ok(()) => {}
+        }
     }
     let (t, kb) = status_view(data, http, now).await?;
     Some(vec![(t, Some(kb))])

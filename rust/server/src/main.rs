@@ -43,6 +43,7 @@ mod tgbtn;
 mod tgmt5;
 mod tgmore;
 mod pyhttp;
+mod tgcfg;
 mod help;
 mod margin;
 mod equity;
@@ -2363,10 +2364,10 @@ fn py_dumps_indent(v: &Value, ind: usize) -> String {
     }
 }
 
-static DON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static DON_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// donation.clean → Ok(정리한 것) · Err(Some(400 글)) · Err(None) = Python 에게
-fn donation_clean(b: &serde_json::Map<String, Value>) -> Result<serde_json::Map<String, Value>, Option<String>> {
+pub(crate) fn donation_clean(b: &serde_json::Map<String, Value>) -> Result<serde_json::Map<String, Value>, Option<String>> {
     let Some(Value::String(at)) = b.get("at") else { return Err(None) };
     let amount = match b.get("amount") { Some(Value::Number(n)) => n.as_f64().ok_or(None)?, _ => return Err(None) };
     if !(amount > 0.0) {
@@ -2411,14 +2412,14 @@ fn donation_clean(b: &serde_json::Map<String, Value>) -> Result<serde_json::Map<
     Ok(o)
 }
 
-fn donation_rows(data: &std::path::Path) -> Vec<Value> {
+pub(crate) fn donation_rows(data: &std::path::Path) -> Vec<Value> {
     match std::fs::read(data.join("donations.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
         Some(Value::Array(a)) => a,
         _ => vec![],
     }
 }
 
-fn donation_save(data: &std::path::Path, rows: &[Value]) -> bool {
+pub(crate) fn donation_save(data: &std::path::Path, rows: &[Value]) -> bool {
     let p = data.join("donations.json");
     let tmp = data.join("donations.json.tmp");
     std::fs::write(&tmp, py_dumps_indent(&Value::Array(rows.to_vec()), 0)).is_ok() && std::fs::rename(&tmp, &p).is_ok()
