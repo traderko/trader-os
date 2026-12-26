@@ -184,7 +184,7 @@ pub async fn text(data: &Path, http: &reqwest::Client) -> Option<String> {
         format!("<b>IP</b> 내부 {}", if lan.is_empty() { "-".into() } else { lan.join(", ") }),
         format!("   Tailscale {} · 외부 {}", if ts.is_empty() { "-".into() } else { ts.join(", ") }, esc(&pubip)),
         String::new(),
-        format!("TraderOS 메모리 Rust {} · Python {} · Rust 서버 {}{}", gb(rmem), gb(pmem), env!("CARGO_PKG_VERSION"),
+        format!("TraderOS 메모리 Rust {} · Python {} · Rust 서버 {}{}", gb(rmem), gb(pmem), env!("TRADEROS_VER"),
                 j["mt5"].as_i64().map(|n| format!(" · MT5 {n}개 실행 중")).unwrap_or_default()),
     ];
     if !ps_ok {

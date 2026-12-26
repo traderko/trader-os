@@ -333,7 +333,7 @@ async fn w_list(State(sv): State<S>) -> Response {
 async fn health(State(sv): State<S>) -> Response {
     let n = sv.workers.lock().map(|w| w.len()).unwrap_or(0);
     Json(json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("TRADEROS_VER"),
         "python_pid": *sv.py_pid.lock().unwrap(), "python_starts": *sv.py_starts.lock().unwrap(),
         "server_pid": *sv.rs_pid.lock().unwrap(), "server_starts": *sv.rs_starts.lock().unwrap(),
         "workers": n,
@@ -551,7 +551,7 @@ pub async fn main() -> i32 {
         workers: Mutex::new(HashMap::new()), py_pid: Mutex::new(None), py_starts: Mutex::new(0),
         rs_pid: Mutex::new(None), rs_starts: Mutex::new(0), stopping: AtomicBool::new(false),
     });
-    sv.say(&format!("시작 v{} (Python {python})", env!("CARGO_PKG_VERSION")));
+    sv.say(&format!("시작 v{} (Python {python})", env!("TRADEROS_VER")));
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await {
         Ok(l) => l,
         Err(e) => {

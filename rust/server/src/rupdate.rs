@@ -521,7 +521,7 @@ async fn status_line(http: &reqwest::Client, py: &str) -> String {
     }
     let up = START.get().map(|t| t.elapsed().as_secs()).unwrap_or(0);
     let t = if up >= 3600 { format!("{}시간 {}분", up / 3600, up % 3600 / 60) } else { format!("{}분", up / 60) };
-    format!("🦀 Rust 서버 v{} 켜짐 · {t}째 · Python 본 서버에 묻지 못함", env!("CARGO_PKG_VERSION"))
+    format!("🦀 Rust 서버 v{} 켜짐 · {t}째 · Python 본 서버에 묻지 못함", env!("TRADEROS_VER"))
 }
 
 /// 텔레그램 /update (telegram_live.show_update) - None = Python 에게

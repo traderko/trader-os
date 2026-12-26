@@ -177,7 +177,7 @@ async fn health(State(s): State<Shared>) -> Json<Value> {
     Json(json!({
         "ok": true,
         "name": "traderos_server",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": env!("TRADEROS_VER"),
         "uptime_s": s.started.elapsed().as_secs(),
         "pid": std::process::id(),
         "jobs": jobs(),
@@ -4254,7 +4254,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    println!("[rs] 🦀 traderos_server {} - http://{addr}", env!("CARGO_PKG_VERSION"));
+    println!("[rs] 🦀 traderos_server {} - http://{addr}", env!("TRADEROS_VER"));
     axum::serve(listener, app(state)).await.ok();
 }
 

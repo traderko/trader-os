@@ -9,7 +9,7 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.88.6"
+version = "0.88.0"     # 고정 - 진짜 버전은 VERSION 파일 (build.rs). 여기를 바꾸면 매번 처음부터 다시 빌드됨
 edition = "2021"
 
 [dependencies]
@@ -33,7 +33,8 @@ ab_glyph = "0.2"    # 차트 글자 (맑은 고딕)
 
 [profile.release]
 opt-level = 3
-# 빌드 시간 (서버 PC 빌드 - 지난 결과를 이어 씀): fat LTO(true) 는 고칠 때마다 전부 다시 최적화해서 느림
-#   thin LTO + incremental = 조금 고친 뒤 다시 빌드가 여기서 4분 16초 → 30초 (실행 속도는 거의 같음)
-lto = "thin"
+# 빌드 시간 (서버 PC 가 지난 빌드 결과를 이어 씀):
+#   fat LTO(true) 는 고칠 때마다 전부 다시 최적화해서 느림 → lto = false (이 크레이트 안에서만 최적화) + incremental
+#   여기서 잰 것 (버전 + 코드 조금 바꾼 뒤): fat 4분 16초 · thin 2분 44초 · false 1분 59초. 서버는 네트워크 · DB 를 기다리는 일이 대부분이라 실행 속도 차이는 거의 없음
+lto = false
 incremental = true

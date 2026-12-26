@@ -1074,7 +1074,7 @@ pub(crate) async fn status_view(data: &Path, http: &reqwest::Client, now: f64) -
         }
     }
     l.push(String::new());
-    l.push(format!("<i>다리 계산: 🦀 Rust (traderos_server {})</i>", env!("CARGO_PKG_VERSION")));
+    l.push(format!("<i>다리 계산: 🦀 Rust (traderos_server {})</i>", env!("TRADEROS_VER")));
     l.push(String::new());
     l.push("<i>위 버튼: 시간봉별 알림 켜기/끄기\n지난 날: /원웨이 11/5 (또는 어제 · /원웨이 11/5 gold)\n바꾸기: /원웨이 1h 단계 3 4 · /원웨이 1h 원웨이 3 · /원웨이 5m 되돌림 2 · /원웨이 종목 gold nasdaq</i>".into());
     Some((crate::rp::cut(&l.join("\n")), status_markup(&c)))
