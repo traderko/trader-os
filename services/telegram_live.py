@@ -1752,7 +1752,7 @@ class TelegramLive:
                     asyncio.get_running_loop().create_task(
                         bb_squeeze.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
                 elif mine and (text.startswith("/손절원인") or text.startswith("/losscause")):
-                    from services import loss_cause           # 손절 원인 ①~④ (지킬님 4가지)
+                    from services import loss_cause           # 손절 원인 ①~④ (4가지)
                     asyncio.get_running_loop().create_task(
                         loss_cause.cmd(self, client, token, cid, raw.split(None, 1)[1] if len(raw.split(None, 1)) > 1 else ""))
                 elif mine and (text.startswith("/목표") or text.startswith("/target")):
@@ -2380,7 +2380,7 @@ class TelegramLive:
                             {"command": "backup", "description": "백업 - 거래 DB · 설정 · 기록을 압축해 지금 받기 (매일 07:30 자동 · /백업 끄기)"},
                             {"command": "donate", "description": "기부 - 기록 넣기 /기부 30000 메모 · 기부 몫 /기부 했음 · 켜기 · 비율"},
                             {"command": "regime", "description": "장 성격 - 추세 · 횡보 · 응축 + 과거 통계, 내 판단 넣기 (/장성격 나스닥 횡보)"},
-                            {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 지킬 · /노트 추가 내용)"},
+                            {"command": "notes", "description": "📘 나의 노트 - 나에게 해당되는 이야기 모음 (/노트 · /노트 추가 내용)"},
                             {"command": "zoneroom", "description": "📍 매물대방 - 매물대 도착 · 익절 자리 알림만 받는 대화방 (/매물대방 -100… · 끄기)"},
                             {"command": "liveroom", "description": "📊 현황방 - 실시간 현황만 있는 대화방 (/현황방 -100… · 끄기)"},
                             {"command": "flowroom", "description": "📈 흐름방 - 원웨이 · 장 성격 · 우위표 등 장 흐름 알림 방 (/흐름방 -100… · 끄기)"},

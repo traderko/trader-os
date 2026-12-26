@@ -3,12 +3,10 @@
   저장: data/notes.md (마크다운 - '## 제목' 은 묶음, '- ' 은 한 줄 · ![설명](img:이름) = 사진, data/notes_img) · 개인 내용이라 저장소에는 안 올라감
   텔레그램: /노트 (/notes) 전체 · /노트 3 = 3번째 묶음만 · /노트 추가 내용 = 맨 아래 '## 메모' 에 한 줄 더하기
   웹: 읽기 + ✏️ 고치기 (전체를 글로 고침)
-노트는 두 권 (웹 탭 위 버튼으로 바꿈)
-  me     = data/notes.md         📘 내 노트
-  jikill = data/notes_jikill.md  🎓 지킬님 (카페 글 정리) - /노트 지킬 · /노트 지킬 3
-  mudda  = data/notes_mudda.md   📗 무따기 (강의 정리) - /노트 무따기 · /노트 무따기 2
-  pro    = data/notes_mudda_pro.md 📙 무따기 프로 (강의 정리) - /노트 프로 · /노트 프로 2
-  처음 한 번: notes_jikill.md 가 없으면 notes.md 의 '## 지킬님…' 묶음을 옮겨 담음 (notes.md 에서는 빠짐)
+노트 묶음 (웹 탭 위 버튼으로 바꿈)
+  me = data/notes.md 📘 내 노트 + data/notes_books.json 에 적은 묶음 (강의 · 글 정리 등 - 묶음 이름은 코드에 두지 않음)
+  notes_books.json = [{"key":"abc","file":"notes_abc.md","icon":"📗","name":"보일 이름","words":["/노트 뒤에 칠 말", …],"default":"## 처음 글\n"}, …]
+  (Rust src/tgcmd.rs books 와 같음)
 """
 from __future__ import annotations
 
@@ -21,21 +19,45 @@ from zoneinfo import ZoneInfo
 from services.settings_service import DATA_DIR
 
 PATH = os.path.join(DATA_DIR, "notes.md")
-BOOKS = {"me": ("notes.md", "📘 내 노트"), "mudda": ("notes_mudda.md", "📗 무따기"), "pro": ("notes_mudda_pro.md", "📙 무따기 프로"),
-         "jikill": ("notes_jikill.md", "🎓 지킬님")}   # 버튼 · 목록 순서
 KST = ZoneInfo("Asia/Seoul")
 DEFAULT = ("## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n"
            "## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n")
 MAX = 200_000
 
 
-DEFAULT_JIKILL = "## 지킬님\n- (카페 글에서 가져갈 것)\n"
-DEFAULT_MUDDA = "## 무따기\n- (강의에서 가져갈 것)\n"
-DEFAULT_PRO = "## 무따기 프로\n- (강의에서 가져갈 것)\n"
+def books() -> list[dict]:
+    """내 노트 + data/notes_books.json 묶음 [{key, file, icon, name, words, default}]"""
+    out = [{"key": "me", "file": "notes.md", "icon": "📘", "name": "내 노트", "words": [], "default": DEFAULT}]
+    try:
+        import json
+        with open(os.path.join(DATA_DIR, "notes_books.json"), encoding="utf-8") as f:
+            arr = json.load(f)
+    except (OSError, ValueError):
+        return out
+    if not isinstance(arr, list):
+        return out
+    for o in arr[:12]:
+        if not isinstance(o, dict):
+            continue
+        key, file = str(o.get("key") or ""), str(o.get("file") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,20}", key) or key == "me" or any(b["key"] == key for b in out):
+            continue
+        if not (file.startswith("notes_") and file.endswith(".md")) or any(c in file for c in "/\\:") or ".." in file:
+            continue
+        name = str(o.get("name") or key)
+        words = [str(w).strip() for w in (o.get("words") or []) if str(w).strip()]
+        out.append({"key": key, "file": file, "icon": str(o.get("icon") or "📄"), "name": name, "words": words,
+                    "default": str(o.get("default") or f"## {name}\n")})
+    return out
+
+
+def book_of(key: str | None) -> dict:
+    bs = books()
+    return next((b for b in bs if b["key"] == (key or "me")), bs[0])
 
 
 def path(book: str = "me") -> str:
-    return os.path.join(DATA_DIR, BOOKS.get(book, BOOKS["me"])[0])
+    return os.path.join(DATA_DIR, book_of(book)["file"])
 
 
 def _write(p: str, text: str) -> None:
@@ -45,45 +67,16 @@ def _write(p: str, text: str) -> None:
     os.replace(p + ".tmp", p)
 
 
-def split_jikill(text: str) -> tuple[str, str]:
-    """(지킬님 묶음 뺀 내 노트, 지킬님 묶음만) - '## 지킬님' 으로 시작하는 묶음"""
-    mine, jk, cur = [], [], None
-    for line in text.split("\n"):
-        if line.startswith("## "):
-            cur = jk if line[3:].strip().startswith("지킬님") else mine
-        (cur if cur is not None else mine).append(line)
-    j = "\n".join(jk).strip("\n")
-    return "\n".join(mine).rstrip("\n") + "\n", (j + "\n") if j else ""
-
-
-def _migrate() -> None:
-    pj = path("jikill")
-    if os.path.exists(pj) or not os.path.exists(PATH):
-        return
-    try:
-        with open(PATH, encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return
-    mine, jk = split_jikill(text.replace("\r\n", "\n"))
-    if not jk:
-        return
-    _write(pj, jk)                    # 먼저 지킬님 노트를 만든 뒤
-    _write(PATH, mine)                # 내 노트에서 뺌
-
-
 def load(book: str = "me") -> str:
-    _migrate()
     try:
         with open(path(book), encoding="utf-8") as f:
             return f.read()
     except OSError:
-        return {"jikill": DEFAULT_JIKILL, "mudda": DEFAULT_MUDDA, "pro": DEFAULT_PRO}.get(book, DEFAULT)
+        return book_of(book)["default"]
 
 
 def save(text: str, book: str = "me") -> str:
     text = (text or "").replace("\r\n", "\n")[:MAX]
-    _migrate()
     _write(path(book), text)
     return text
 
@@ -95,7 +88,9 @@ def info(book: str = "me") -> dict:
         at = datetime.fromtimestamp(t, KST).strftime("%Y-%m-%d %H:%M")
     except OSError:
         at = None
-    return {"text": text, "updated": at, "book": book if book in BOOKS else "me"}
+    bs = books()
+    return {"text": text, "updated": at, "book": book_of(book)["key"],
+            "books": [{"key": b["key"], "icon": b["icon"], "name": b["name"]} for b in bs]}
 
 
 def sections(text: str) -> list[tuple[str, list[str]]]:
@@ -123,7 +118,8 @@ def add_memo(line: str) -> str:
 
 
 def _tg(sec: list[tuple[str, list[str]]], only: int | None, book: str = "me") -> str:
-    L = [f"{BOOKS[book][1][:1]} <b>{BOOKS[book][1][2:]}</b>"]
+    b = book_of(book)
+    L = [f"{b['icon']} <b>{b['name']}</b>"]
     for i, (title, lines) in enumerate(sec, 1):
         if only and i != only:
             continue
@@ -134,7 +130,9 @@ def _tg(sec: list[tuple[str, list[str]]], only: int | None, book: str = "me") ->
             s = re.sub(r"==(.+?)==", r"<u>\1</u>", s)                       # 형광펜 → 밑줄 (텔레그램은 색이 없음)
             s = re.sub(r"\{(?:빨강|초록|파랑|주황|노랑|보라):(.+?)\}", r"<b>\1</b>", s)   # 색 글자 → 굵게
             L.append("• " + s[2:] if s.startswith("- ") else "  " + s)
-    L.append("\n<i>/노트 3 = 3번 묶음만 · /노트 무따기 · /노트 프로 · /노트 지킬 = 다른 노트 · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>")
+    others = "".join(f" · /노트 {x['words'][0]}" for x in books() if x["key"] != "me" and x["words"])
+    others = f"{others} = 다른 노트" if others else ""
+    L.append(f"\n<i>/노트 3 = 3번 묶음만{others} · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>")
     return "\n".join(L)
 
 
@@ -150,15 +148,17 @@ async def cmd(live, client, token, cid: str, arg: str = "") -> None:
         await live._send(client, token, cid, f"📘 메모에 더했어요: {html.escape(body)}")
         return
     book = "me"
-    w0 = a.split()[0] if a.split() else ""
-    if w0 in ("지킬", "지킬님", "jikill"):
-        book, a = "jikill", " ".join(a.split()[1:])
-    elif w0 in ("프로", "무따기프로", "pro"):
-        book, a = "pro", " ".join(a.split()[1:])
-    elif w0 in ("무따기", "mudda"):
-        book, a = "mudda", " ".join(a.split()[1:])
-        if a.split() and a.split()[0] in ("프로", "pro"):         # /노트 무따기 프로
-            book, a = "pro", " ".join(a.split()[1:])
+    w = a.split()
+    best = None                                    # 가장 길게 맞는 묶음 이름 ('강의 프로' 가 '강의' 보다 먼저)
+    for b in books():
+        if b["key"] == "me":
+            continue
+        for word in b["words"]:
+            ww = word.split()
+            if ww and w[:len(ww)] == ww and (best is None or len(ww) > best[0]):
+                best = (len(ww), b["key"])
+    if best:
+        book, a = best[1], " ".join(w[best[0]:])
     sec = sections(load(book))
     only = int(a) if a.isdigit() else None
     text = _tg(sec, only, book)

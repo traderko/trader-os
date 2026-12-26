@@ -36,12 +36,48 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }
 
-const BOOKS: [(&str, &str, &str, &str); 4] = [
-    ("me", "notes.md", "📘", "내 노트"),
-    ("mudda", "notes_mudda.md", "📗", "무따기"),
-    ("pro", "notes_mudda_pro.md", "📙", "무따기 프로"),
-    ("jikill", "notes_jikill.md", "🎓", "지킬님"),
-];
+/// 📘 노트 묶음 - 내 노트(notes.md) + data/notes_books.json 에 적은 묶음 (강의 · 글 정리 등)
+///   묶음 이름은 코드에 두지 않음 (공개 저장소에 나가지 않게 - data/ 는 공개되지 않음)
+///   notes_books.json = [{"key":"abc","file":"notes_abc.md","icon":"📗","name":"보일 이름","words":["/노트 뒤에 칠 말", …],"default":"## 처음 글\n"}, …]
+#[derive(Clone, Debug)]
+pub(crate) struct Book {
+    pub key: String,
+    pub file: String,
+    pub icon: String,
+    pub name: String,
+    pub words: Vec<String>,
+    pub default: String,
+}
+
+const ME_DEFAULT: &str = "## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n";
+
+pub(crate) fn books(data: &Path) -> Vec<Book> {
+    let mut out = vec![Book { key: "me".into(), file: "notes.md".into(), icon: "📘".into(), name: "내 노트".into(), words: vec![], default: ME_DEFAULT.into() }];
+    let Ok(b) = std::fs::read(data.join("notes_books.json")) else { return out };
+    let Ok(Value::Array(a)) = serde_json::from_slice::<Value>(&b) else { return out };
+    let st = |o: &Value, k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    for o in a.iter().take(12) {
+        let (key, file) = (st(o, "key"), st(o, "file"));
+        // 열쇠는 영문 · 숫자만, 파일은 data 바로 안의 notes_*.md 만 (다른 곳을 읽고 쓰지 않게)
+        let key_ok = !key.is_empty() && key.len() <= 20 && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') && key != "me";
+        let file_ok = file.starts_with("notes_") && file.ends_with(".md") && !file.contains(['/', '\\', ':']) && !file.contains("..");
+        if !key_ok || !file_ok || out.iter().any(|x| x.key == key) {
+            continue;
+        }
+        let name = { let n = st(o, "name"); if n.is_empty() { key.clone() } else { n } };
+        let words: Vec<String> = o.get("words").and_then(|v| v.as_array()).map(|w| w.iter().filter_map(|x| x.as_str()).map(|x| py_strip(x).to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+        let icon = { let i = st(o, "icon"); if i.is_empty() { "📄".into() } else { i } };
+        let default = { let d = st(o, "default"); if d.is_empty() { format!("## {name}\n") } else { d } };
+        out.push(Book { key, file, icon, name, words, default });
+    }
+    out
+}
+
+pub(crate) fn book_of(data: &Path, key: Option<&str>) -> Book {
+    let all = books(data);
+    let want = key.unwrap_or("me");
+    all.iter().find(|b| b.key == want).cloned().unwrap_or_else(|| all[0].clone())
+}
 
 fn sections(text: &str) -> Vec<(String, Vec<String>)> {
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
@@ -58,7 +94,7 @@ fn sections(text: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
-fn render(sec: &[(String, Vec<String>)], only: Option<u64>, icon: &str, name: &str) -> String {
+fn render(sec: &[(String, Vec<String>)], only: Option<u64>, icon: &str, name: &str, others: &str) -> String {
     let img = Regex::new(r"!\[([^\]]*)\]\(img:[^)]+\)").unwrap();
     let bold = Regex::new(r"\*\*(.+?)\*\*").unwrap();
     let hl = Regex::new(r"==(.+?)==").unwrap();
@@ -84,7 +120,7 @@ fn render(sec: &[(String, Vec<String>)], only: Option<u64>, icon: &str, name: &s
             });
         }
     }
-    l.push("\n<i>/노트 3 = 3번 묶음만 · /노트 무따기 · /노트 프로 · /노트 지킬 = 다른 노트 · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>".into());
+    l.push(format!("\n<i>/노트 3 = 3번 묶음만{others} · /노트 추가 내용 = 메모에 한 줄 · 웹 📘 노트 탭에서 고치기</i>"));
     l.join("\n")
 }
 
@@ -101,53 +137,21 @@ fn read_text(p: &Path) -> Result<String, ()> {
     Ok(String::from_utf8(b).map_err(|_| ())?.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-/// notes.split_jikill - (지킬님 묶음 뺀 내 노트, 지킬님 묶음만)
-fn split_jikill(text: &str) -> (String, String) {
-    let (mut mine, mut jk): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
-    let mut cur: Option<bool> = None;          // Some(true) = 지킬님
-    for line in text.split('\n') {
-        if let Some(t) = line.strip_prefix("## ") {
-            cur = Some(py_strip(t).starts_with("지킬님"));
-        }
-        if cur == Some(true) { jk.push(line) } else { mine.push(line) }
-    }
-    let j = jk.join("\n");
-    let j = j.trim_matches('\n');
-    (format!("{}\n", mine.join("\n").trim_end_matches('\n')), if j.is_empty() { String::new() } else { format!("{j}\n") })
+/// 예전에 쓰던 노트 나누기 - 이제 하지 않음 (부르는 곳이 남아 있어서 그대로 둠)
+pub(crate) fn notes_migrate(_data: &Path) -> Option<()> {
+    Some(())
 }
 
-/// notes._migrate - 처음 한 번 notes.md 의 '## 지킬님…' 묶음을 notes_jikill.md 로
-pub(crate) fn notes_migrate(data: &Path) -> Option<()> {
-    let pj = data.join("notes_jikill.md");
-    let pm = data.join("notes.md");
-    if pj.exists() || !pm.exists() {
-        return Some(());
-    }
-    let Ok(text) = read_text(&pm) else { return None };
-    let (mine, jk) = split_jikill(&text);
-    if jk.is_empty() {
-        return Some(());
-    }
-    write_text(&pj, &jk)?;
-    write_text(&pm, &mine)
-}
-
-/// services/notes.py load 의 기본 글 (파일이 없을 때)
-pub(crate) fn note_default(book: &str) -> &'static str {
-    match book {
-        "jikill" => "## 지킬님\n- (카페 글에서 가져갈 것)\n",
-        "mudda" => "## 무따기\n- (강의에서 가져갈 것)\n",
-        "pro" => "## 무따기 프로\n- (강의에서 가져갈 것)\n",
-        _ => "## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n",
-    }
+/// 파일이 없을 때 보일 기본 글
+pub(crate) fn note_default(data: &Path, book: &str) -> String {
+    book_of(data, Some(book)).default
 }
 
 fn notes_load(data: &Path, book: &str) -> Option<String> {
-    notes_migrate(data)?;
-    let (_, file, _, _) = BOOKS.iter().find(|b| b.0 == book)?;
-    let p = data.join(file);
+    let b = books(data).into_iter().find(|b| b.key == book)?;
+    let p = data.join(&b.file);
     if !p.exists() {
-        return Some(note_default(book).to_string());
+        return Some(b.default);
     }
     read_text(&p).ok()
 }
@@ -190,35 +194,37 @@ pub fn notes_cmd(data: &Path, arg: &str) -> Option<Vec<String>> {
         return None;                                   // 이상한 숫자 글자 - Python 이 (오류 답까지 같게)
     }
     let (book, only, sec) = notes_parse(data, &a)?;
-    let (_, _, icon, name) = BOOKS.iter().find(|b| b.0 == book)?;
-    let out = render(&sec, only, icon, name);
+    let all = books(data);
+    let b = all.iter().find(|b| b.key == book)?;
+    let others: String = all.iter().filter(|x| x.key != "me" && !x.words.is_empty()).map(|x| format!(" · /노트 {}", x.words[0])).collect();
+    let others = if others.is_empty() { String::new() } else { format!("{others} = 다른 노트") };
+    let (icon, name) = (b.icon.as_str(), b.name.as_str());
+    let out = render(&sec, only, icon, name, &others);
     if out.chars().count() <= 3900 {
         return Some(vec![out]);
     }
-    Some((1..=sec.len() as u64).map(|i| crate::rp::cut_n(&render(&sec, Some(i), icon, name), 3900)).collect())
+    Some((1..=sec.len() as u64).map(|i| crate::rp::cut_n(&render(&sec, Some(i), icon, name, &others), 3900)).collect())
 }
 
-fn notes_parse(data: &Path, a0: &str) -> Option<(&'static str, Option<u64>, Vec<(String, Vec<String>)>)> {
+fn notes_parse(data: &Path, a0: &str) -> Option<(String, Option<u64>, Vec<(String, Vec<String>)>)> {
     let mut a = a0.to_string();
-    let mut book = "me";
-    let w = py_split(&a);
-    let w0 = w.first().copied().unwrap_or("");
-    let rest = |n: usize, w: &[&str]| w[n.min(w.len())..].join(" ");
-    if ["지킬", "지킬님", "jikill"].contains(&w0) {
-        book = "jikill";
-        a = rest(1, &w);
-    } else if ["프로", "무따기프로", "pro"].contains(&w0) {
-        book = "pro";
-        a = rest(1, &w);
-    } else if ["무따기", "mudda"].contains(&w0) {
-        book = "mudda";
-        a = rest(1, &w);
-        let w2 = py_split(&a);
-        if w2.first().map(|x| *x == "프로" || *x == "pro").unwrap_or(false) {
-            book = "pro";
-            a = rest(1, &w2);
+    let mut book = "me".to_string();
+    // 묶음 이름 (notes_books.json 의 words) - 가장 길게 맞는 것 ('강의 프로' 가 '강의' 보다 먼저)
+    let w: Vec<&str> = py_split(&a);
+    let mut best: Option<(usize, String)> = None;
+    for b in books(data).iter().filter(|b| b.key != "me") {
+        for word in &b.words {
+            let ww: Vec<&str> = py_split(word);
+            if !ww.is_empty() && w.len() >= ww.len() && w[..ww.len()] == ww[..] && best.as_ref().map(|x| ww.len() > x.0).unwrap_or(true) {
+                best = Some((ww.len(), b.key.clone()));
+            }
         }
     }
+    if let Some((n, k)) = best {
+        book = k;
+        a = w[n..].join(" ");
+    }
+    let book = book.as_str();
     let text = notes_load(data, book)?;
     let only = if !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) {
         if a.len() > 15 { return None; }
@@ -226,7 +232,7 @@ fn notes_parse(data: &Path, a0: &str) -> Option<(&'static str, Option<u64>, Vec<
     } else {
         None
     };
-    Some((book, only, sections(&text)))
+    Some((book.to_string(), only, sections(&text)))
 }
 
 /// /노트 (한 메시지로 되는 것만 · 예전 decide 용) - None = Python 에게
@@ -532,5 +538,41 @@ mod tests {
     fn strip() {
         assert_eq!(py_strip("\x1c a \u{3000}"), "a");
         assert_eq!(esc("<a href='x'>&\""), "&lt;a href=&#x27;x&#x27;&gt;&amp;&quot;");
+    }
+}
+
+#[cfg(test)]
+mod notes_book_tests {
+    use super::*;
+
+    #[test]
+    fn books_from_data_json() {
+        let d = std::env::temp_dir().join(format!("nb_t_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // 묶음 설정이 없으면 내 노트만
+        assert_eq!(books(&d).len(), 1);
+        let r = notes_cmd(&d, "").unwrap();
+        assert!(r[0].contains("내 노트") && !r[0].contains("다른 노트"));
+        std::fs::write(d.join("notes_books.json"), r###"[
+          {"key":"aa","file":"notes_aa.md","icon":"📗","name":"강의","words":["강의","aa"],"default":"## 강의\n- (처음)\n"},
+          {"key":"bb","file":"notes_bb.md","icon":"📙","name":"강의 프로","words":["프로","강의 프로","강의프로","bb"]},
+          {"key":"cc","file":"../x.md","name":"나쁜 파일"},
+          {"key":"me","file":"notes_me.md","name":"겹침"}
+        ]"###).unwrap();
+        let b = books(&d);
+        assert_eq!(b.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), vec!["me", "aa", "bb"]);
+        std::fs::write(d.join("notes_bb.md"), "## 하나\n- 프로 내용\n\n## 둘\n- 둘째\n").unwrap();
+        // 가장 길게 맞는 말 ('강의 프로' → bb, '강의' → aa)
+        assert!(notes_cmd(&d, "강의 프로").unwrap()[0].contains("📙 <b>강의 프로</b>"));
+        assert!(notes_cmd(&d, "프로 2").unwrap()[0].contains("둘째") && !notes_cmd(&d, "프로 2").unwrap()[0].contains("프로 내용"));
+        let a = notes_cmd(&d, "강의").unwrap();
+        assert!(a[0].contains("📗 <b>강의</b>") && a[0].contains("(처음)"));
+        assert!(a[0].contains("/노트 강의 · /노트 프로 = 다른 노트"));
+        // 웹 · 저장 파일
+        assert_eq!(crate::writes::note_file(&d, Some("bb")).1, "notes_bb.md");
+        assert_eq!(crate::writes::note_file(&d, Some("cc")).1, "notes.md");
+        assert_eq!(note_default(&d, "bb"), "## 강의 프로\n");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

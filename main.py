@@ -548,7 +548,7 @@ async def lifespan(app: FastAPI):
     # 12-4) 더블탑 · 더블바텀 (services/double_pattern.py - 봉 마감마다 꺾임 · 넥라인 확정 알림)
     from services import double_pattern
     double_task = asyncio.create_task(double_pattern.loop())
-    # 12-5) 3분 · 5분 120이평 터치 알림 (services/ma_touch.py - 지킬님 3분 장기이평 매매)
+    # 12-5) 3분 · 5분 120이평 터치 알림 (services/ma_touch.py - 3분 장기이평 매매)
     from services import ma_touch
     ma_touch_task = asyncio.create_task(ma_touch.loop())
     # 12-6) 🦀 Rust 서버 (native/traderos_server.exe · 127.0.0.1:8200 · 웹 /rs/… - services/rust_server.py)

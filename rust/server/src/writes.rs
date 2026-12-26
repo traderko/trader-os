@@ -148,11 +148,10 @@ pub fn drawings_put(data: &Path, group: &str, body: &Value) -> Result<Value, Fai
     Ok(json!({"saved": n}))
 }
 
-/// 노트 파일 (book → 파일) · 모르는 book 은 me
-pub fn note_file(book: Option<&str>) -> (&'static str, &'static str) {
-    let books = [("me", "notes.md"), ("mudda", "notes_mudda.md"), ("pro", "notes_mudda_pro.md"), ("jikill", "notes_jikill.md")];
-    let want = book.unwrap_or("me");
-    books.iter().find(|(b, _)| *b == want).copied().unwrap_or(books[0])
+/// 노트 파일 (book → (book, 파일)) · 모르는 book 은 me (묶음 목록은 src/tgcmd.rs books)
+pub fn note_file(data: &Path, book: Option<&str>) -> (String, String) {
+    let b = crate::tgcmd::book_of(data, book);
+    (b.key, b.file)
 }
 
 pub fn notes_put(data: &Path, book: Option<&str>, body: &Value) -> Result<(), Fail> {
@@ -161,7 +160,7 @@ pub fn notes_put(data: &Path, book: Option<&str>, body: &Value) -> Result<(), Fa
     let text: String = text.replace("\r\n", "\n").chars().take(200_000).collect();
     // Python 은 글자 파일로 써서 Windows 에서는 줄바꿈이 \r\n 으로 저장됨 - 똑같이
     let bytes = if cfg!(windows) { text.replace('\n', "\r\n") } else { text };
-    let (_, file) = note_file(book);
+    let (_, file) = note_file(data, book);
     write_atomic(&data.join(file), bytes.as_bytes())
 }
 
@@ -170,7 +169,7 @@ pub fn notes_put(data: &Path, book: Option<&str>, body: &Value) -> Result<(), Fa
 pub fn add_memo(data: &Path, line: &str) -> Option<()> {
     let _ = crate::tgcmd::notes_migrate(data);
     let p = data.join("notes.md");
-    let raw = match std::fs::read(&p) { Ok(b) => String::from_utf8(b).ok()?, Err(_) => crate::tgcmd::note_default("me").to_string() }.replace("\r\n", "\n").replace('\r', "\n");
+    let raw = match std::fs::read(&p) { Ok(b) => String::from_utf8(b).ok()?, Err(_) => crate::tgcmd::note_default(data, "me") }.replace("\r\n", "\n").replace('\r', "\n");
     let text = raw.trim_end_matches('\n');
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64 + 9 * 3600;
     let (_, m, d) = crate::lock::civil_from_days(now.div_euclid(86_400));

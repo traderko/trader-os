@@ -250,7 +250,8 @@
   .ntbig[hidden] { display: none; }
   .ntbig img { max-width: 96vw; max-height: 94vh; border-radius: 6px; }
   .ntbig .ntx { position: absolute; top: 12px; right: 18px; color: #fff; font-size: 30px; }
-  .ntbooks { display: flex; gap: 8px; margin: 2px 0 12px; }
+  .ntbooks { display: flex; gap: 8px; margin: 2px 0 12px; flex-wrap: wrap; }
+  .ntbooks[hidden] { display: none; }
   .ntbooks .btn { font-size: 17px; min-height: 42px; padding: 6px 16px; }
   .nttext { width: 100%; min-height: 60vh; font: 16px/1.6 ui-monospace, Menlo, Consolas, monospace; box-sizing: border-box;
     background: var(--card); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
@@ -1008,7 +1009,7 @@
     <div class="seg" id="lvSyms"></div>
     <div class="seg mini" id="lvTf"><button data-v="1m">1분</button><button data-v="2m">2분</button><button data-v="3m">3분</button><button data-v="5m">5분</button><button data-v="10m">10분</button><button data-v="15m">15분</button><button data-v="30m">30분</button><button data-v="1h">1시간</button><button data-v="2h">2시간</button><button data-v="3h">3시간</button><button data-v="4h">4시간</button><button data-v="8h">8시간</button><button data-v="1d">일</button><button data-v="1w">주</button><button data-v="1M">월</button></div>
     <div class="seg mini" id="lvInd" title="아래 RSI · DI 차트 켜기 · 끄기 (따로따로)"><button data-v="rsi">RSI</button><button data-v="di">DI</button></div>
-    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ha" title="하이킨아시 캔들 - 평균으로 다듬은 봉 (추세 · 들고 가기 보기 쉽게). 봉 모양만 바뀌고 매물대 · 가격선 · 주문 · 현재가는 실제 가격 그대로">하이킨아시</button><button data-v="sc" title="🧭 오늘 시나리오 - 주봉 · 일봉 · 8시간 · 4시간 · 2시간 · 1시간 우위 + 위 · 아래 가까운 매물대 + 오늘 할 일 (지킬님 시나리오 매매)">시나리오</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
+    <div class="seg mini" id="lvLay" title="차트에 그릴 것 켜기 · 끄기 (종목 · 봉 간격 상관없이 기억)"><button data-v="box">매물대</button><button data-v="range">횡보</button><button data-v="am">AM</button><button data-v="bob">BOB</button><button data-v="ob">시가박스</button><button data-v="lvl">가격선</button><button data-v="ret" title="방금 끝난 1시간봉을 몇 % 되돌렸나 (25 · 33 · 50 · 66 · 75 · 100%)">되돌림</button><button data-v="edge" title="더캔이지추격깨 우위표 - 이 차트 봉 간격으로, 방금 마감한 봉 기준 7칸">우위표</button><button data-v="ha" title="하이킨아시 캔들 - 평균으로 다듬은 봉 (추세 · 들고 가기 보기 쉽게). 봉 모양만 바뀌고 매물대 · 가격선 · 주문 · 현재가는 실제 가격 그대로">하이킨아시</button><button data-v="sc" title="🧭 오늘 시나리오 - 주봉 · 일봉 · 8시간 · 4시간 · 2시간 · 1시간 우위 + 위 · 아래 가까운 매물대 + 오늘 할 일 (시나리오 매매)">시나리오</button><button data-v="ck" title="단타 점검표 (유튜브 영상의 Trade Checklist) - 늘 5분봉 + 일봉 · 1시간봉: 일봉캔들 · 이평선 · 추세선(5분봉 · 일봉) · 캔들 · 볼린저(5분봉 · 1시간봉) → 매수 · 매도 몇 개 · %">점검표</button></div>
     <div class="seg mini" id="lvFs" title="글자 크기"><button data-d="-1">가−</button><button data-d="1">가+</button></div>
     <button class="btn small ghost" id="lvNow" title="맨 오른쪽(지금) · 기본 줌 · 세로 자동 맞춤으로">⇥ 지금</button>
     <button class="btn small ghost" id="lvGoDate" title="트뷰 '날짜로 이동'처럼 - 날짜 · 시각을 고르면 그 봉으로 (지난 봉은 실시간을 멈추고 봄)">📅 날짜 이동</button>
@@ -1217,7 +1218,7 @@
   <section class="panel">
     <div class="risk-head"><h2 id="ntTitle">📘 나의 노트</h2><span class="muted" id="ntAt"></span>
       <button class="btn small ghost" id="ntReload" title="다시 불러오기">↻</button><button class="btn small" id="ntEdit">✏️ 고치기</button></div>
-    <div class="ntbooks" id="ntBooks"><button class="btn" data-book="me">📘 내 노트</button><button class="btn" data-book="mudda">📗 무따기</button><button class="btn" data-book="pro">📙 무따기 프로</button><button class="btn" data-book="jikill">🎓 지킬님</button></div>
+    <div class="ntbooks" id="ntBooks" hidden></div>
     <div id="ntView" class="ntview"></div>
     <div id="ntEditBox" hidden>
       <div class="muted" style="margin:4px 0 6px">'## 제목' = 묶음 · '- ' = 한 줄 · **굵게** · ==형광펜== · {빨강:글자} (초록 · 파랑 · 주황 · 노랑 · 보라) · ⚠️ 줄은 빨갛게 · 텔레그램 /노트 추가 내용 = 맨 아래 메모에 한 줄</div>
@@ -6361,10 +6362,15 @@ function ntRender(t) {
   }
   return h + (ul ? '</ul>' : '');
 }
-function ntBook() { if (!lv.ntBook) { const v = store.get('ntBook', 'me'); lv.ntBook = ['me', 'jikill', 'mudda', 'pro'].includes(v) ? v : 'me'; } return lv.ntBook; }
+/* 노트 묶음 = 내 노트 + 서버 data/notes_books.json 에 적은 묶음 (GET /notes 의 books) - 묶음 이름은 화면 코드에 두지 않음 */
+function ntBook() { if (!lv.ntBook) { const v = String(store.get('ntBook', 'me')); lv.ntBook = /^[A-Za-z0-9_]{1,20}$/.test(v) ? v : 'me'; } return lv.ntBook; }
 function ntBooksDraw() {
-  for (const b of $('ntBooks').querySelectorAll('button')) b.classList.toggle('primary', b.dataset.book === ntBook());
-  $('ntTitle').textContent = { jikill: '🎓 지킬님 노트', mudda: '📗 무따기 노트', pro: '📙 무따기 프로 노트' }[ntBook()] || '📘 나의 노트';
+  const bs = lv.ntBooks || [{ key: 'me', icon: '📘', name: '내 노트' }];
+  const box = $('ntBooks');
+  box.innerHTML = bs.map(b => `<button class="btn${b.key === ntBook() ? ' primary' : ''}" data-book="${esc(b.key)}">${esc(b.icon)} ${esc(b.name)}</button>`).join('');
+  box.hidden = bs.length < 2;
+  const cur = bs.find(b => b.key === ntBook());
+  $('ntTitle').textContent = !cur || cur.key === 'me' ? '📘 나의 노트' : `${cur.icon} ${cur.name} 노트`;
 }
 $('ntBooks').addEventListener('click', (e) => {
   const b = e.target.closest('button[data-book]'); if (!b || b.dataset.book === ntBook()) return;
@@ -6375,7 +6381,10 @@ $('ntBooks').addEventListener('click', (e) => {
 async function loadNotes() {
   ntBooksDraw();
   try {
-    const d = await api('/notes?book=' + ntBook());
+    const d = await api('/notes?book=' + encodeURIComponent(ntBook()));
+    if (Array.isArray(d.books) && d.books.length) lv.ntBooks = d.books;
+    if (d.book && d.book !== ntBook()) { lv.ntBook = d.book; store.set('ntBook', d.book); }
+    ntBooksDraw();
     lv.ntText = d.text; $('ntView').innerHTML = ntRender(d.text) || '<div class="empty">비어 있어요 - ✏️ 고치기</div>';
     $('ntAt').textContent = d.updated ? '고친 때 ' + d.updated : '';
   } catch (e) { $('ntView').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
@@ -6400,7 +6409,7 @@ $('ntEdit').onclick = () => { $('ntText').value = lv.ntText || ''; $('ntEditBox'
 $('ntCancel').onclick = () => { $('ntEditBox').hidden = true; $('ntView').hidden = false; $('ntEdit').hidden = false; };
 $('ntSave').onclick = async () => {
   try {
-    await api('/notes?book=' + ntBook(), { method: 'PUT', body: JSON.stringify({ text: $('ntText').value }) });
+    await api('/notes?book=' + encodeURIComponent(ntBook()), { method: 'PUT', body: JSON.stringify({ text: $('ntText').value }) });
     $('ntCancel').onclick(); await loadNotes(); toast('저장했어요');
   } catch (e) { toast(e.message, true); }
 };

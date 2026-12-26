@@ -1132,15 +1132,14 @@ async fn note_sources(State(s): State<Shared>, axum::extract::Query(q): axum::ex
     }
 }
 
-/// 📘 GET /rs/notes?book=me|mudda|pro|jikill - services/notes.py info() 와 같음 {text, updated, book}
-///   파일이 없거나 (기본 글) · 예전 노트 나누기(_migrate)가 필요하면 409 → Python 이 답함
+/// 📘 GET /rs/notes?book=me|… - {text, updated, book, books} · books = 웹 노트 버튼 [{key, icon, name}] (src/tgcmd.rs books)
 async fn notes_get(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
-    let (book, file) = writes::note_file(q.get("book").map(|s| s.as_str()));
-    let _ = tgcmd::notes_migrate(&s.data);                          // 예전 노트 나누기 (notes._migrate)
+    let (book, file) = writes::note_file(&s.data, q.get("book").map(|s| s.as_str()));
+    let books: Vec<Value> = tgcmd::books(&s.data).iter().map(|b| json!({"key": b.key, "icon": b.icon, "name": b.name})).collect();
     let p = s.data.join(file);
     let (bytes, meta) = match (std::fs::read(&p), std::fs::metadata(&p)) {
         (Ok(b), Ok(m)) => (b, m),
-        _ => return Json(json!({"text": tgcmd::note_default(book), "updated": Value::Null, "book": book})).into_response(),
+        _ => return Json(json!({"text": tgcmd::note_default(&s.data, &book), "updated": Value::Null, "book": book, "books": books})).into_response(),
     };
     let Ok(text) = String::from_utf8(bytes) else { return err(StatusCode::INTERNAL_SERVER_ERROR, "노트 글자를 못 읽음") };
     let text = text.replace("\r\n", "\n").replace('\r', "\n");      // Python 글자 파일 읽기와 같게
@@ -1150,7 +1149,7 @@ async fn notes_get(State(s): State<Shared>, axum::extract::Query(q): axum::extra
         let r = k.rem_euclid(86_400);
         format!("{y:04}-{m:02}-{dd:02} {:02}:{:02}", r / 3600, r % 3600 / 60)
     });
-    Json(json!({"text": text, "updated": updated, "book": book})).into_response()
+    Json(json!({"text": text, "updated": updated, "book": book, "books": books})).into_response()
 }
 
 /// 📦 GET /rs/trade-groups/{group_id} - 묶음의 거래 id (api/trade_group.py get_group)

@@ -1,7 +1,7 @@
 """📘 나의 노트 (웹 '📘 노트' 탭) - services/notes.py
 
-  GET /notes?book=me|mudda|pro|jikill        {text, updated, book}   (me = 내 노트 · jikill = 지킬님 노트)
-  PUT /notes?book=me|mudda|pro|jikill        {text} 전체 바꾸기
+  GET /notes?book=me|…        {text, updated, book, books}   (me = 내 노트 · 그 밖 = data/notes_books.json 묶음)
+  PUT /notes?book=me|…        {text} 전체 바꾸기
   GET /notes/img/이름 · POST /notes/img (사진 올리기 → ![사진](img:이름))  - data/notes_img
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ class NotesIn(BaseModel):
 
 
 def _book(b: str) -> str:
-    return b if b in notes.BOOKS else "me"
+    return notes.book_of(b)["key"]
 
 
 @router.get("")
