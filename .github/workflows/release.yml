@@ -6,7 +6,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]       # 태그 때만 (빌드는 서버 PC 에서 - 빌드 결과가 PC 에 남아 main 에서 미리 캐시를 만들 필요가 없음)
+    tags: ["v*"]       # 태그 때만 (비공개는 서버 PC 에서 빌드 · 공개는 GitHub 서버에서 - 아래 native 참고)
 
 permissions:
   contents: write
@@ -14,23 +14,35 @@ permissions:
 jobs:
   # 🦀 서버용 Rust (Windows) - 빌드가 실패하면 릴리스를 안 만듦 (Rust 없이 반쪽 배포가 되지 않게)
   #   rust/native → native/traderos_rs.pyd (Python 에서 import 하는 계산 모듈)
-  #   rust/server → native/traderos_server.exe (Python 서버 옆에서 도는 Rust 웹 서버, services/rust_server.py)
-  #   🖥 서버 PC 에서 빌드 (self-hosted runner) - GitHub Actions 분을 쓰지 않음
-  #   clean: false → 지난번 빌드 결과(target)가 PC 에 남아 바뀐 코드만 빌드
+  #   rust/server → native/traderos_server.exe (Rust 서버)
+  #   어디서 빌드하나 - 저장소에 따라 나눔 (파일 하나로 두 저장소)
+  #     비공개 traderko/trader-os-private → 🖥 서버 PC (self-hosted runner) - GitHub Actions 분을 쓰지 않고 지난 빌드를 이어 씀
+  #     그 밖 (공개 traderko/trader-os · 포크) → GitHub 서버 (windows-latest) - 공개 저장소는 무료 · 매매 PC 에서 공개 코드를 돌리지 않게
   native:
-    runs-on: [self-hosted, Windows]
+    runs-on: ${{ github.repository == 'traderko/trader-os-private' && fromJSON('["self-hosted","Windows"]') || 'windows-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          clean: false
+          clean: false         # 서버 PC: 지난번 빌드 결과(target)가 남아 바뀐 코드만 빌드 (GitHub 서버는 매번 새 PC 라 상관없음)
+      # GitHub 서버에서만 - Python (pyo3 빌드용) · Rust 빌드 캐시
+      #   서버 PC 에서는 setup-python 을 쓰면 안 됨 (설치에 실패하면서 PC 의 Python 파일을 옮겨 버린 적이 있음 - 2026-12-26)
+      - uses: actions/setup-python@v5
+        if: github.repository != 'traderko/trader-os-private'
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        if: github.repository != 'traderko/trader-os-private'
+        with:
+          workspaces: |
+            rust/native -> target
+            rust/server -> target
       - name: Build traderos_rs
-        shell: powershell      # 서버 PC 에 bash 가 없어서 Windows PowerShell 로
-        env:
-          # setup-python 은 서버 PC 에서 설치가 안 돼서 빼고, 서버의 Python 을 씀 (pyo3 abi3-py38 이라 3.8 이상이면 됨)
-          PYO3_PYTHON: C:\deploy\trader-os\venv\Scripts\python.exe
+        shell: powershell      # 서버 PC 에 bash 가 없어서 Windows PowerShell 로 (GitHub 서버도 같게)
         run: |
           # cargo 는 진행 글을 stderr 로 써서 Stop 으로 두면 Windows PowerShell 이 오류로 봄 - 끝 코드로만 판단
           $ErrorActionPreference = "Continue"
+          # 서버 PC 는 서버의 Python 을 씀 (pyo3 abi3-py38 이라 3.8 이상이면 됨) · GitHub 서버는 setup-python 이 넣은 Python
+          if ($env:GITHUB_REPOSITORY -eq 'traderko/trader-os-private') { $env:PYO3_PYTHON = 'C:\deploy\trader-os\venv\Scripts\python.exe' }
           New-Item -ItemType Directory -Force out | Out-Null
           cargo build --release --manifest-path rust/native/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit 1 }
