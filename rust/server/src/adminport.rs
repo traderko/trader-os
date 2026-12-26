@@ -154,7 +154,20 @@ pub async fn admin_first(data: &Path, http: &reqwest::Client, parts: &axum::http
         return None;
     }
     crate::route_kind(m, &format!("/admin{api}"))?;
-    let local = crate::access::admin_api_ok(data, h, m, api, via_main, peer)?;
+    let local = match crate::access::admin_api_ok(data, h, m, api, via_main, peer) {
+        Some(l) => l,
+        None if crate::nopy() => match crate::access::admin_deny(data, h, m, api, via_main, peer) {
+            Some((c, msg)) => return Some((StatusCode::from_u16(c).unwrap_or(StatusCode::FORBIDDEN), axum::Json(serde_json::json!({"detail": msg}))).into_response()),
+            None => false,
+        },
+        None => return None,
+    };
+    if crate::nopy() {
+        let ct = h.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if let Some(r) = crate::fval::check(m, &format!("/admin{api}"), parts.uri.query().unwrap_or(""), ct, body) {
+            return Some(r);                            // 🧾 FastAPI 입력 검사 (src/fval.rs)
+        }
+    }
     let qs = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
     let url = format!("http://127.0.0.1:{}/rs/admin{api}{qs}", crate::front::RS_PORT.load(std::sync::atomic::Ordering::SeqCst));
     let mut rq = http.request(parts.method.clone(), &url).timeout(std::time::Duration::from_secs(120))
@@ -165,8 +178,8 @@ pub async fn admin_first(data: &Path, http: &reqwest::Client, parts: &axum::http
     let r = rq.send().await.ok()?;
     let st = r.status().as_u16();
     let loc = r.headers().get("location").cloned();
-    if !((200..300).contains(&st) || (m == "GET" && (st == 302 || st == 307) && loc.is_some())) {
-        return None;
+    if !((200..300).contains(&st) || (m == "GET" && (st == 302 || st == 307) && loc.is_some())) && !crate::nopy() {
+        return None;                                   // Python 없이 켰으면 Rust 의 오류 답도 그대로 (넘길 곳이 없음)
     }
     let ct = r.headers().get("content-type").cloned();
     let b = r.bytes().await.ok()?;

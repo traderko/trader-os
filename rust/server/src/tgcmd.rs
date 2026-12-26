@@ -117,7 +117,7 @@ fn split_jikill(text: &str) -> (String, String) {
 }
 
 /// notes._migrate - 처음 한 번 notes.md 의 '## 지킬님…' 묶음을 notes_jikill.md 로
-fn notes_migrate(data: &Path) -> Option<()> {
+pub(crate) fn notes_migrate(data: &Path) -> Option<()> {
     let pj = data.join("notes_jikill.md");
     let pm = data.join("notes.md");
     if pj.exists() || !pm.exists() {
@@ -132,17 +132,22 @@ fn notes_migrate(data: &Path) -> Option<()> {
     write_text(&pm, &mine)
 }
 
+/// services/notes.py load 의 기본 글 (파일이 없을 때)
+pub(crate) fn note_default(book: &str) -> &'static str {
+    match book {
+        "jikill" => "## 지킬님\n- (카페 글에서 가져갈 것)\n",
+        "mudda" => "## 무따기\n- (강의에서 가져갈 것)\n",
+        "pro" => "## 무따기 프로\n- (강의에서 가져갈 것)\n",
+        _ => "## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n",
+    }
+}
+
 fn notes_load(data: &Path, book: &str) -> Option<String> {
     notes_migrate(data)?;
     let (_, file, _, _) = BOOKS.iter().find(|b| b.0 == book)?;
     let p = data.join(file);
     if !p.exists() {
-        return Some(match book {
-            "jikill" => "## 지킬님\n- (카페 글에서 가져갈 것)\n",
-            "mudda" => "## 무따기\n- (강의에서 가져갈 것)\n",
-            "pro" => "## 무따기 프로\n- (강의에서 가져갈 것)\n",
-            _ => "## 나의 원칙\n- (여기에 지키고 싶은 원칙을 적어요)\n\n## 메모\n- 텔레그램 /노트 추가 내용 · 웹 ✏️ 고치기 로 더할 수 있어요\n",
-        }.to_string());
+        return Some(note_default(book).to_string());
     }
     read_text(&p).ok()
 }

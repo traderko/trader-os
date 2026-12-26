@@ -603,7 +603,14 @@ pub async fn board(data: &Path, http: &reqwest::Client, now: f64) -> Option<Valu
     let man = match load_json(&data.join("regime_manual.json")) { Value::Object(m) => m.get("current").cloned().unwrap_or(json!({})), _ => json!({}) };
     let mut gm = Map::new();
     for g in &groups {
-        let r = tokio::time::timeout(std::time::Duration::from_secs(25), measure_x(http, aid, g, p, now, true)).await.ok()?.ok()??;
+        let lab = rg_label(&st, g);
+        let r = match tokio::time::timeout(std::time::Duration::from_secs(25), measure_x(http, aid, g, p, now, true)).await {
+            Ok(Ok(Some(r))) => r,
+            _ => {   // Python 은 그 종목만 {error, tfs: {}} (board 의 except)
+                gm.insert(g.clone(), json!({"label": lab, "error": "시세를 받지 못했어요", "tfs": {}, "manual": man.get(g.as_str()).cloned().unwrap_or(Value::Null)}));
+                continue;
+            }
+        };
         let mut tm = Map::new();
         for (tf, x) in &r.tfs {
             let mut v = match x.state {
@@ -614,18 +621,6 @@ pub async fn board(data: &Path, http: &reqwest::Client, now: f64) -> Option<Valu
             v["stat"] = json!(stat_line(&stats, g, tf, &c.sens, x.state)?);
             tm.insert(tf.clone(), v);
         }
-        let lab = match &st.get("symbols") {
-            _ => {
-                let custom = match st.get("symbols") {
-                    Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => Some(a.clone()),
-                    _ => None,
-                };
-                match custom {
-                    Some(a) => match a.iter().find(|x| x["key"].as_str() == Some(g)) { Some(x) => x.get("label").cloned().unwrap_or(json!(g)), None => json!(g) },
-                    None => json!(match g.as_str() { "gold" => "골드", "nasdaq" => "나스닥", "oil" => "오일", "btc" => "비트", o => o }),
-                }
-            }
-        };
         let mg = man.get(g.as_str()).cloned().unwrap_or(Value::Null);
         gm.insert(g.clone(), json!({"label": lab, "sid": r.sid, "session": r.session, "opened": r.opened, "tfs": tm, "manual": mg}));
     }
@@ -704,7 +699,7 @@ pub async fn manual_put(data: &Path, http: &reqwest::Client, body: &Value, now: 
             Ok(Ok(Some(r))) => for (tf, x) in &r.tfs {
                 auto.insert(tf.clone(), match x.state { Some(s) => json!(s), None => Value::Null });
             },
-            _ => return Manual::Py,
+            _ => {}                                    // 자동 판단을 못 재도 내 판단은 저장 (Python board 도 빈 tfs)
         }
     }
     let auto_s = crate::py_dumps(&Value::Object(auto));
@@ -738,6 +733,22 @@ pub async fn manual_put(data: &Path, http: &reqwest::Client, body: &Value, now: 
         return Manual::Py;
     }
     Manual::Ok(d["current"].get(g.as_str()).cloned().unwrap_or(json!({})))
+}
+
+/// 종목 이름 (_glabel)
+fn rg_label(st: &Value, g: &str) -> Value {
+    match &st.get("symbols") {
+            _ => {
+                let custom = match st.get("symbols") {
+                    Some(Value::Array(a)) if !a.is_empty() && a.iter().all(|x| x.is_object() && crate::pyfmt::truthy(x.get("key")) && crate::pyfmt::truthy(x.get("names"))) => Some(a.clone()),
+                    _ => None,
+                };
+                match custom {
+                    Some(a) => match a.iter().find(|x| x["key"].as_str() == Some(g)) { Some(x) => x.get("label").cloned().unwrap_or(json!(g)), None => json!(g) },
+                    None => json!(match g { "gold" => "골드", "nasdaq" => "나스닥", "oil" => "오일", "btc" => "비트", o => o }),
+                }
+            }
+        }
 }
 
 static MAN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

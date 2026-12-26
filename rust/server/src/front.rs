@@ -229,6 +229,13 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
             }
         }
         if ["GET", "PUT", "POST", "DELETE", "PATCH"].contains(&m) && !np.starts_with("/admin") {
+            // 🧾 Python 없이 켰으면 FastAPI 입력 검사(422)를 Rust 가 먼저 (src/fval.rs)
+            if crate::nopy() {
+                let ct = parts.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if let Some(r) = crate::fval::check(m, np, parts.uri.query().unwrap_or(""), ct, &bytes) {
+                    return r;
+                }
+            }
             if let Some(once) = crate::route_kind(m, np) {
                 let qs = parts.uri.query().map(|q| format!("?{q}")).unwrap_or_default();
                 let url = format!("http://127.0.0.1:{}/rs{np}{qs}", RS_PORT.load(Ordering::SeqCst));

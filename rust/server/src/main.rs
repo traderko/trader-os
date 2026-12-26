@@ -44,6 +44,7 @@ mod tgmt5;
 mod tgmore;
 mod pyhttp;
 mod tgcfg;
+mod fval;
 mod etc;
 mod help;
 mod margin;
@@ -141,7 +142,29 @@ struct AppState {
 type Shared = Arc<AppState>;
 
 fn err(code: StatusCode, msg: &str) -> Response {
+    if code == StatusCode::CONFLICT && msg.contains("Python") && !msg.contains("(그림)") && nopy() {
+        let (c, m) = native_of(msg);
+        return (c, Json(json!({ "detail": m }))).into_response();
+    }
     (code, Json(json!({ "detail": msg }))).into_response()
+}
+
+/// 🦀 Python 없이 켰을 때 'Python 이' 대신 Rust 가 바로 하는 답 (예전 Python 도 이런 경우는 오류 - 입력이 이상함 · 워커 없음 · 설정 모양)
+pub(crate) fn native_of(msg: &str) -> (StatusCode, &'static str) {
+    let has = |w: &[&str]| w.iter().any(|x| msg.contains(x));
+    if has(&["계좌"]) {
+        (StatusCode::NOT_FOUND, "계좌를 찾을 수 없어요")
+    } else if has(&["워커", "봉을", "MT5"]) {
+        (StatusCode::SERVICE_UNAVAILABLE, "MT5 워커가 답하지 않아요 - 잠시 뒤 다시 해 주세요")
+    } else if has(&["환율"]) {
+        (StatusCode::SERVICE_UNAVAILABLE, "환율을 아직 못 받았어요 - 잠시 뒤 다시 해 주세요")
+    } else if has(&["설정", "파일", "저장 실패", "못 읽음"]) {
+        (StatusCode::INTERNAL_SERVER_ERROR, "설정 · 저장 파일을 읽거나 쓰지 못했어요")
+    } else if has(&["주문 안 함"]) {
+        (StatusCode::BAD_REQUEST, "주문 값을 확인해 주세요 (주문은 넣지 않았어요)")
+    } else {
+        (StatusCode::BAD_REQUEST, "보낸 값을 확인해 주세요 (처리할 수 없는 모양이에요)")
+    }
 }
 
 /// 🦀 지킴이가 Python 서버 없이 켰나 (data/rust_nopy.on → sv.rs 가 TRADEROS_NOPY=1)
@@ -663,7 +686,8 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 136] = [
+const ROUTES: [&str; 137] = [
+    "POST /accounts",
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
     "GET /trades/collect", "GET /mt5/positions/all",
@@ -805,7 +829,7 @@ async fn group_make(State(s): State<Shared>, body: axum::body::Bytes) -> Respons
     let Some(raw) = id_list(v.get("trade_ids")) else { return err(StatusCode::CONFLICT, "Python 이") };
     let ids: Vec<i64> = raw.into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     if ids.len() < 2 {
-        return err(StatusCode::CONFLICT, "Python 이");
+        return err(StatusCode::BAD_REQUEST, "2건 이상 골라야 묶을 수 있습니다.");
     }
     let r = with_db_write(&s, move |tx| {
         let members = group_members(tx, &ids)?;
@@ -841,13 +865,13 @@ async fn group_loss_aversion(State(s): State<Shared>, body: axum::body::Bytes) -
     let val: Option<String> = match v.get("value") {
         None | Some(Value::Null) => None,
         Some(Value::String(x)) if x == "yes" || x == "no" => Some(x.clone()),
-        _ => return err(StatusCode::CONFLICT, "Python 이"),
+        _ => return err(StatusCode::BAD_REQUEST, "value 는 yes · no · null 중 하나"),
     };
     let Some(raw) = id_list(v.get("trade_ids")) else { return err(StatusCode::CONFLICT, "Python 이") };
     let r = with_db_write(&s, move |tx| {
         let ids = group_members(tx, &raw)?;
         if ids.is_empty() {
-            return Ok(Err((StatusCode::CONFLICT, "Python 이".to_string())));
+            return Ok(Err((StatusCode::BAD_REQUEST, "거래를 고르세요".to_string())));
         }
         tx.execute(&format!("UPDATE trades SET loss_aversion = ? WHERE id IN {}", in_list(&ids)), [val])?;
         Ok(Ok(json!({"ok": true, "trades": ids.len()})))
@@ -928,7 +952,7 @@ async fn trade_tags_replace(State(s): State<Shared>, body: axum::body::Bytes) ->
 }
 
 /// 📝 PUT /rs/trade-notes {trade_id, time_frame, entry_reason?, …} - 이미 있는 메모 고치기만 (api/trade_note.py upsert_note)
-///   새 메모 만들기는 Python 이 (만든 시각 기본값이 Python 쪽에만 있음) → 없으면 409
+///   없으면 새로 만듦
 async fn trade_note_update(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
     let Ok(Value::Object(v)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON") };
     let (Some(tid), Some(tf)) = (strict_int(v.get("trade_id")), strict_int(v.get("time_frame"))) else {
@@ -949,11 +973,25 @@ async fn trade_note_update(State(s): State<Shared>, body: axum::body::Bytes) -> 
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e),
         };
-        let Some(id) = id else { return Ok(Err((StatusCode::CONFLICT, "새 메모 - Python 이 만듦".to_string()))) };
-        let sql = format!("UPDATE trade_notes SET {} WHERE id = ?", sets.iter().map(|(k, _)| format!("{k} = ?")).collect::<Vec<_>>().join(", "));
-        let mut args: Vec<rusqlite::types::Value> = sets.into_iter().map(|(_, v)| v).collect();
-        args.push(rusqlite::types::Value::Integer(id));
-        tx.execute(&sql, rusqlite::params_from_iter(args))?;
+        let id = match id {
+            Some(id) => {
+                let sql = format!("UPDATE trade_notes SET {} WHERE id = ?", sets.iter().map(|(k, _)| format!("{k} = ?")).collect::<Vec<_>>().join(", "));
+                let mut args: Vec<rusqlite::types::Value> = sets.into_iter().map(|(_, v)| v).collect();
+                args.push(rusqlite::types::Value::Integer(id));
+                tx.execute(&sql, rusqlite::params_from_iter(args))?;
+                id
+            }
+            None => {
+                // 새 메모 (TradeNote(**model_dump()) - 안 보낸 칸은 비움 · 만든 시각 = 지금)
+                let get = |k: &str| sets.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).unwrap_or(rusqlite::types::Value::Null);
+                let now = tgtag::db_now();
+                tx.execute(
+                    "INSERT INTO trade_notes (trade_id, time_frame, entry_reason, exit_reason, loss_reason, memo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    rusqlite::params![get("trade_id"), get("time_frame"), get("entry_reason"), get("exit_reason"), get("loss_reason"), get("memo"), now, now],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
         let row = tx.query_row(
             "SELECT id, trade_id, time_frame, entry_reason, exit_reason, loss_reason, memo, created_at, updated_at FROM trade_notes WHERE id = ?",
             [id],
@@ -1034,13 +1072,13 @@ async fn accounts_lots(State(s): State<Shared>, axum::extract::Query(q): Q) -> R
     };
     let (Some(a), Some(b)) = (f("start_price"), f("end_price")) else { return err(StatusCode::CONFLICT, "Python 이") };
     let sym = q.get("symbol").cloned().unwrap_or_else(|| "XAUUSD+".into());
-    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이") };
     match worker_get(&s, id, "/lots", &[("symbol", sym.as_str()), ("start_price", a.as_str()), ("end_price", b.as_str())]).await {
         Ok(v) => match v.get("total_lots") {
             Some(t) => Json(t.clone()).into_response(),
-            None => err(StatusCode::CONFLICT, "Python 이"),
+            None => err(StatusCode::CONFLICT, "워커 - Python 이"),
         },
-        Err(_) => err(StatusCode::CONFLICT, "Python 이"),
+        Err(_) => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1096,13 +1134,11 @@ async fn note_sources(State(s): State<Shared>, axum::extract::Query(q): axum::ex
 ///   파일이 없거나 (기본 글) · 예전 노트 나누기(_migrate)가 필요하면 409 → Python 이 답함
 async fn notes_get(State(s): State<Shared>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
     let (book, file) = writes::note_file(q.get("book").map(|s| s.as_str()));
-    if !s.data.join("notes_jikill.md").exists() && s.data.join("notes.md").exists() {
-        return err(StatusCode::CONFLICT, "노트 나누기가 필요할 수 있어요 - Python 이 답함");
-    }
+    let _ = tgcmd::notes_migrate(&s.data);                          // 예전 노트 나누기 (notes._migrate)
     let p = s.data.join(file);
     let (bytes, meta) = match (std::fs::read(&p), std::fs::metadata(&p)) {
         (Ok(b), Ok(m)) => (b, m),
-        _ => return err(StatusCode::CONFLICT, "노트 파일이 없어요 - Python 이 기본 글로 답함"),
+        _ => return Json(json!({"text": tgcmd::note_default(book), "updated": Value::Null, "book": book})).into_response(),
     };
     let Ok(text) = String::from_utf8(bytes) else { return err(StatusCode::INTERNAL_SERVER_ERROR, "노트 글자를 못 읽음") };
     let text = text.replace("\r\n", "\n").replace('\r', "\n");      // Python 글자 파일 읽기와 같게
@@ -1151,7 +1187,7 @@ async fn report_common(s: &Shared, n: &str, start: String, end: String, key: Str
     let id = match account_id(s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
     let starting = match worker_get(s, id, "/balance-at", &[("before_time", start.as_str())]).await {
         Ok(v) => v,
-        Err(e) if e.status() == StatusCode::SERVICE_UNAVAILABLE => return err(StatusCode::CONFLICT, "워커 없음 - Python 이 보관본으로 답함"),
+        Err(e) if e.status() == StatusCode::SERVICE_UNAVAILABLE => return report_offline(s, id, &start, &end, &key, head).await,
         Err(e) => return e,
     };
     let ending = match worker_get(s, id, "/balance-at", &[("before_time", end.as_str())]).await { Ok(v) => v, Err(e) => return e };
@@ -1170,6 +1206,72 @@ async fn report_common(s: &Shared, n: &str, start: String, end: String, key: Str
         }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
+}
+
+/// 🏦 POST /rs/accounts {account_number, password, broker_id} - 예전 계좌 만들기 (account_router.create_account)
+async fn account_create(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
+    let Ok(Value::Object(b)) = serde_json::from_slice::<Value>(&body) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "JSON 모양이 아니에요") };
+    let n = match b.get("account_number") { Some(Value::String(t)) => t.clone(), _ => return err(StatusCode::UNPROCESSABLE_ENTITY, "account_number 가 필요해요") };
+    let Some(Value::String(pw)) = b.get("password") else { return err(StatusCode::UNPROCESSABLE_ENTITY, "password 가 필요해요") };
+    let bid = match b.get("broker_id") {
+        Some(Value::Number(x)) if x.is_i64() => x.as_i64().unwrap(),
+        Some(Value::String(t)) if t.trim().parse::<i64>().is_ok() => t.trim().parse::<i64>().unwrap(),
+        _ => return err(StatusCode::UNPROCESSABLE_ENTITY, "broker_id 는 숫자여야 해요"),
+    };
+    let Some(enc) = crate::wallets::fernet_encrypt(&s.data, pw) else { return err(StatusCode::INTERNAL_SERVER_ERROR, "비밀번호를 암호화하지 못했어요") };
+    let r = with_db_write(&s, move |tx| {
+        match tx.execute("INSERT INTO accounts (account_number, password_encrypted, broker_id, lock_enabled, is_default, archived) VALUES (?, ?, ?, 0, 0, 0)",
+                         rusqlite::params![n, enc, bid]) {
+            Ok(_) => Ok(Ok(())),
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::ConstraintViolation => Ok(Err((StatusCode::BAD_REQUEST, "같은 계좌번호가 이미 있어요".to_string()))),
+            Err(e) => Err(e),
+        }
+    })
+    .await;
+    match r {
+        Ok(()) => Json(json!({"message": "account created"})).into_response(),
+        Err(r) => r,
+    }
+}
+
+/// 📅 워커가 없을 때 (account_router._report 503) - 보관본(report_cache) → 없으면 거래 기록의 손익 · 수수료 합
+async fn report_offline(s: &Shared, id: i64, start: &str, end: &str, key: &str, head: Value) -> Response {
+    let p = s.data.join("report_cache").join(id.to_string()).join(format!("{key}.json"));
+    let cached = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let mut out = head;
+    if let Some(Value::Object(m)) = cached.filter(|v| crate::pyfmt::truthy(Some(v))) {
+        for (k, v) in m {
+            out[k.as_str()] = v;
+        }
+        out["source"] = json!("cache");
+        return Json(out).into_response();
+    }
+    // KST 시각 → DB 저장 모양 (UTC · 시간대 없이)
+    let to_db = |iso: &str| -> String {
+        // "YYYY-MM-01T00:00:00+09:00" → 하루 전 15:00 UTC
+        let (y, m): (i64, i64) = (iso[0..4].parse().unwrap_or(1970), iso[5..7].parse().unwrap_or(1));
+        let days = crate::lock::days_from_civil(y, m, 1) - 1;
+        let (yy, mm, dd) = crate::lock::civil_from_days(days);
+        format!("{yy:04}-{mm:02}-{dd:02} 15:00:00.000000")
+    };
+    let (a, b) = (to_db(start), to_db(end));
+    let r = with_db(s, move |c| {
+        let mut st = c.prepare("SELECT profit, commission FROM trades WHERE account_id = ? AND close_time IS NOT NULL AND close_time >= ? AND close_time < ?")?;
+        let v = st.query_map(rusqlite::params![id, a, b], |r| Ok((r.get::<_, Option<f64>>(0)?, r.get::<_, Option<f64>>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(v)
+    })
+    .await;
+    let rows = match r { Ok(v) => v, Err(e) => return e };
+    // Python sum(x or 0) - 다 비었으면 int 0
+    let sum = |f: &dyn Fn(&(Option<f64>, Option<f64>)) -> Option<f64>| -> Value {
+        let xs: Vec<f64> = rows.iter().filter_map(|r| f(r).filter(|x| *x != 0.0)).collect();
+        if xs.is_empty() { json!(0) } else { json!(xs.iter().fold(0.0, |a, b| a + b)) }
+    };
+    for (k, v) in [("starting_balance", json!(0)), ("ending_balance", Value::Null), ("deposit_total", json!(0)), ("withdrawal_total", json!(0)),
+                   ("pnl", sum(&|r| r.0)), ("commission", sum(&|r| r.1)), ("deposits", json!([])), ("withdrawals", json!([])), ("source", json!("trades"))] {
+        out[k] = v;
+    }
+    Json(out).into_response()
 }
 
 /// 📅 GET /rs/accounts/{n}/monthly-report?year&month
@@ -1216,8 +1318,8 @@ fn year_month(q: &std::collections::HashMap<String, String>) -> Option<(i64, i64
 /// 💰 GET /rs/accounts/balance?account_number&year&month - 그 달이 끝나기 직전 잔고 (워커 /balance-at)
 /// 🧾 계좌 목록 (api/account_router.get_accounts) - 마지막 잔고는 평가금 기록(equity.db, Rust 가 쓸 때만)
 async fn accounts_list(State(s): State<Shared>) -> Response {
-    if !equity::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
-        return err(StatusCode::CONFLICT, "Python 이");     // 평가금을 Python 이 들고 있음
+    if !equity::RUNNING.load(std::sync::atomic::Ordering::SeqCst) && !nopy() {
+        return err(StatusCode::CONFLICT, "Python 이");     // 평가금을 Python 이 들고 있음 (Python 없이 켰으면 equity.db 마지막 값)
     }
     let data = s.data.clone();
     let r = with_db(&s, move |c| {
@@ -1249,12 +1351,12 @@ async fn equity_drawdown(State(s): State<Shared>, axum::extract::Path(n): axum::
     let (Ok(n), Some(f), Some(t)) = (n.trim().parse::<i64>(), q.get("from_ts").and_then(|v| v.trim().parse::<i64>().ok()), q.get("to_ts").and_then(|v| v.trim().parse::<i64>().ok())) else {
         return err(StatusCode::CONFLICT, "Python 이");
     };
-    let aid = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
+    let aid = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이") };
     let data = s.data.clone();
     let r = tokio::task::spawn_blocking(move || equity_dd(&data, aid, f, t)).await;
     match r {
         Ok(Some(v)) => Json(v).into_response(),
-        _ => err(StatusCode::CONFLICT, "Python 이"),
+        _ => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1328,10 +1430,10 @@ fn sql_json(v: rusqlite::types::Value) -> Value {
 /// 💸 출금 규칙 (api/account_router.get_withdraw_rule - 계산은 src/withdraw.rs rule) · 못 하면 409 → Python
 async fn withdraw_rule_route(State(s): State<Shared>, axum::extract::Path(n): axum::extract::Path<String>) -> Response {
     let Ok(n) = n.trim().parse::<i64>() else { return err(StatusCode::CONFLICT, "Python 이") };
-    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "Python 이") };
+    let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이") };
     match withdraw::rule(&s.data, &s.http, id).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1369,6 +1471,7 @@ async fn grid_list(State(s): State<Shared>, Path(n): Path<String>) -> Response {
     let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(e) => return e };
     match worker_get(&s, id, "/grid/list", &[]).await {
         Ok(v) => Json(v).into_response(),
+        Err(e) if e.status() == StatusCode::SERVICE_UNAVAILABLE => err(StatusCode::BAD_REQUEST, &format!("워커(account_id={id})에 연결할 수 없습니다.")),   // grid.GridError (400)
         Err(e) => e,
     }
 }
@@ -1398,7 +1501,7 @@ async fn live_forecast(State(s): State<Shared>) -> Response {
     let data = s.data.clone();
     match tokio::task::spawn_blocking(move || views::forecast(&data)).await {
         Ok(Some(v)) => Json(v).into_response(),
-        _ => err(StatusCode::CONFLICT, "Python 이"),
+        _ => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1427,7 +1530,7 @@ async fn live_retrace(State(s): State<Shared>, axum::extract::Query(q): Q) -> Re
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match retrace::web(s.data.clone(), s.http.clone(), &g, now).await {
         Ok(v) => Json(v).into_response(),
-        Err((409, _)) => err(StatusCode::CONFLICT, "Python 이"),
+        Err((409, _)) => err(StatusCode::CONFLICT, "워커 - Python 이"),
         Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::NOT_FOUND), &m),
     }
 }
@@ -1438,7 +1541,7 @@ async fn live_regime(State(s): State<Shared>, axum::extract::Query(q): Q) -> Res
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match rg::board(&s.data, &s.http, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1468,7 +1571,7 @@ async fn journal_png(State(s): State<Shared>, axum::extract::Path(key): axum::ex
     let (Some(money), Some(false)) = (q_bool(&q, "money"), q_bool(&q, "redraw")) else { return err(StatusCode::CONFLICT, "Python 이") };
     match jn::png_ready(&s.data, &key, money) {
         Some(b) => ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "Python 이 (그림) - 일지 그림은 아직 Python(matplotlib 재료)"),
     }
 }
 
@@ -1476,7 +1579,7 @@ async fn journal_png(State(s): State<Shared>, axum::extract::Path(key): axum::ex
 async fn journal_note(State(s): State<Shared>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
     match jn::note_json(&s.data, &key) {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "Python 이 (그림)"),
     }
 }
 
@@ -1490,10 +1593,10 @@ async fn grid_ktr(State(s): State<Shared>, axum::extract::Path(n): axum::extract
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     let tf = q.get("tf").cloned().unwrap_or_else(|| "2m".into());
     let session = q.get("session").cloned().unwrap_or_else(|| "auto".into());
-    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "설정 - Python 이") };
     match sess::ktr_web(&st, &s.http, id, &sym, src, &tf, &session, now).await {
         Ok(v) => Json(v).into_response(),
-        Err((409, _)) => err(StatusCode::CONFLICT, "Python 이"),
+        Err((409, _)) => err(StatusCode::CONFLICT, "워커 - Python 이"),
         Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), &m),
     }
 }
@@ -1504,12 +1607,12 @@ async fn grid_ktr_table(State(s): State<Shared>, axum::extract::Path(n): axum::e
     let Some(sym) = q.get("symbol").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
     let src = if q.get("source").map(|x| x == "oanda").unwrap_or(false) { "oanda" } else { "mt5" };
     let id = match account_id(&s, n.to_string()).await { Ok(v) => v, Err(_) => return err(StatusCode::CONFLICT, "없는 계좌 - Python 이 (500)") };
-    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "설정 - Python 이") };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match sess::ktr_table_src(&s.data, &s.http, &st, id, &sym, src, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1528,7 +1631,7 @@ async fn live_snap(State(s): State<Shared>, axum::extract::Path(n): axum::extrac
     match lsnap::snap(&s.data, &s.http, id, &g, &tf, since, now).await {
         Some((200, v)) => Json(v).into_response(),
         Some((c, v)) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(v)).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1546,7 +1649,7 @@ async fn live_at(State(s): State<Shared>, axum::extract::Path(n): axum::extract:
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match lsnap::at(&s.http, id, &g, &tf, t, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1581,7 +1684,7 @@ async fn simulate(State(s): State<Shared>, axum::extract::Path(n): axum::extract
     let sq = simu::Q { symbol: sym, side, volume: vol, price_open: po, price_close: pc, hold_min: hold };
     match simu::run(&s.data, &s.http, id, &anum, &sq, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1599,7 +1702,7 @@ async fn live_edge(State(s): State<Shared>, axum::extract::Path(n): axum::extrac
     match et::web(&s.data, &s.http, id, &g, &tf, now).await {
         Some((200, v)) => Json(v).into_response(),
         Some((c, v)) => (StatusCode::from_u16(c).unwrap_or(StatusCode::BAD_REQUEST), Json(v)).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1612,7 +1715,7 @@ async fn live_scenario(State(s): State<Shared>, axum::extract::Path(n): axum::ex
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match sc::web(&s.data, &s.http, id, &g, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1626,7 +1729,7 @@ async fn live_boxes(State(s): State<Shared>, axum::extract::Path(n): axum::extra
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match jn::live_boxes(&s.data, &s.http, id, &g, &tf, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1638,7 +1741,7 @@ async fn journal_chart(State(s): State<Shared>, axum::extract::Path(key): axum::
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match jn::chart_json(&s.data, &s.http, &key, &tf, money, now).await {
         Ok(Some(v)) => Json(v).into_response(),
-        Ok(None) => err(StatusCode::CONFLICT, "Python 이"),
+        Ok(None) => err(StatusCode::CONFLICT, "워커 - Python 이"),
         Err((c, m)) => err(StatusCode::from_u16(c).unwrap_or(StatusCode::NOT_FOUND), &m),
     }
 }
@@ -1655,7 +1758,7 @@ async fn analysis(State(s): State<Shared>, axum::extract::Path(n): axum::extract
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match an::get(&s.data, &s.http, id, f, t, &tf, refresh, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1669,7 +1772,7 @@ async fn analysis_ex(State(s): State<Shared>, axum::extract::Path(n): axum::extr
     let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
     match an::excursions(&s.data, &s.http, id, rows, now).await {
         Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이"),
+        None => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1751,7 +1854,7 @@ async fn grid_detail(State(s): State<Shared>, axum::extract::Path(n): axum::extr
     match gp::detail(&s.data, &s.http, id, m).await {
         Ok(v) => Json(v).into_response(),
         Err(gp::GE::Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"detail": m}))).into_response(),
-        Err(_) => err(StatusCode::CONFLICT, "Python 이"),
+        Err(_) => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1791,7 +1894,7 @@ async fn grid_ma120(State(s): State<Shared>, axum::extract::Path(n): axum::extra
     if n.parse::<i64>().is_err() {
         return err(StatusCode::CONFLICT, "Python 이");
     }
-    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let Ok(st) = settings::get(&s.data) else { return err(StatusCode::CONFLICT, "설정 - Python 이") };
     let all = match st.get("ma120_grid") {
         None | Some(Value::Null) => json!({}),
         Some(v) if !pyfmt::truthy(Some(v)) => json!({}),
@@ -1951,7 +2054,7 @@ async fn market_sessions(State(s): State<Shared>, axum::extract::Query(q): Q) ->
     let data = s.data.clone();
     match tokio::task::spawn_blocking(move || views::market_sessions(&data, &n)).await {
         Ok(Some(v)) => Json(v).into_response(),
-        _ => err(StatusCode::CONFLICT, "Python 이"),
+        _ => err(StatusCode::CONFLICT, "워커 - Python 이"),
     }
 }
 
@@ -1959,10 +2062,12 @@ async fn market_sessions(State(s): State<Shared>, axum::extract::Query(q): Q) ->
 ///   {krw, krw_balance, krw_sltp, rate, source, ts} · 환율이 아직 없으면 409 → Python 이 받아 봄
 ///   Python fx._from_rust 도 이 주소에서 rate · source · ts 를 읽음
 async fn fx_get(State(s): State<Shared>) -> Response {
-    let Some((r, src, ts)) = fx::rate() else { return err(StatusCode::CONFLICT, "환율 없음 - Python 이") };
-    if !(r > 500.0 && r < 5000.0) {
-        return err(StatusCode::CONFLICT, "환율이 이상함 - Python 이");
-    }
+    let (r, src, ts) = match fx::rate() {
+        Some((r, src, ts)) if nopy() || (r > 500.0 && r < 5000.0) => (json!(r), src, ts),
+        None if nopy() => (Value::Null, "", 0.0),       // fx.info() - 아직 못 받았으면 rate null
+        None => return err(StatusCode::CONFLICT, "환율 없음 - Python 이"),
+        Some(_) => return err(StatusCode::CONFLICT, "환율이 이상함 - Python 이"),
+    };
     let data = s.data.clone();
     let st = match tokio::task::spawn_blocking(move || settings::get(&data)).await {
         Ok(Ok(v)) => v,
@@ -1990,7 +2095,7 @@ async fn fx_put(State(s): State<Shared>, body: axum::body::Bytes) -> Response {
             Some(_) => return err(StatusCode::CONFLICT, "Python 이"),
         }
     }
-    if fx::rate().is_none() || s.data.join("rust_save.off").exists() {
+    if (fx::rate().is_none() && !nopy()) || s.data.join("rust_save.off").exists() {
         return err(StatusCode::CONFLICT, "Python 이");
     }
     if !d.is_empty() {
@@ -2088,7 +2193,8 @@ async fn mt5_positions(State(s): State<Shared>, Path(id): Path<String>) -> Respo
     };
     match worker_get(&s, id, "/positions", &[]).await {
         Ok(v) => Json(v).into_response(),
-        Err(_) => err(StatusCode::CONFLICT, "워커 - Python 이"),
+        Err(e) if e.status() == StatusCode::SERVICE_UNAVAILABLE => err(StatusCode::NOT_FOUND, &format!("account_id={id}에 대한 워커가 없습니다.")),
+        Err(e) => e,
     }
 }
 
@@ -2113,9 +2219,10 @@ async fn account_default(State(s): State<Shared>) -> Response {
     match r {
         Ok(rows) if rows.len() == 1 => match &rows[0] {
             (Some(n), Some(b), Some(d)) => Json(json!({"account_number": n, "broker_id": b, "is_default": *d != 0})).into_response(),
-            _ => err(StatusCode::CONFLICT, "값이 비어 있음 - Python 이 답함"),
+            _ => err(StatusCode::INTERNAL_SERVER_ERROR, "기본 계좌 값이 비어 있어요"),
         },
-        Ok(_) => err(StatusCode::CONFLICT, "기본 계좌가 없거나 여러 개 - Python 이 답함"),
+        Ok(r) if r.is_empty() => err(StatusCode::INTERNAL_SERVER_ERROR, "no default account set"),
+        Ok(_) => err(StatusCode::INTERNAL_SERVER_ERROR, "기본 계좌가 여러 개예요"),
         Err(r) => r,
     }
 }
@@ -2285,7 +2392,7 @@ async fn lock_phrase_add(State(s): State<Shared>, Json(body): Json<Value>) -> Re
         c.execute("INSERT INTO trade_lock_phrases (phrase, phrase_type, is_active, created_at) VALUES (?, ?, 1, CURRENT_TIMESTAMP)", rusqlite::params![ph, pt2]).ok()?;
         Some(c.last_insert_rowid())
     }).await.ok().flatten();
-    let Some(id) = id else { return err(StatusCode::CONFLICT, "Python 이") };   // 같은 문구가 있으면 Python 이 (예전과 같은 오류)
+    let Some(id) = id else { return err(StatusCode::BAD_REQUEST, "같은 문구가 이미 있어요") };
     if pt == "checkin" {
         if let Ok(st) = settings::get(&s.data) {
             if crate::pyfmt::truthy(st["guidelines"].get("sync_phrases")) {
@@ -2788,7 +2895,7 @@ async fn cafe_args(s: &Shared, q: &std::collections::HashMap<String, String>) ->
     }
     let mut ids = vec![];
     for n in nums {
-        ids.push(Some(account_id(s, n.to_string()).await.map_err(|_| err(StatusCode::CONFLICT, "Python 이"))?));
+        ids.push(Some(account_id(s, n.to_string()).await.map_err(|_| err(StatusCode::CONFLICT, "없는 계좌 - Python 이"))?));
     }
     Ok((a, b, ids))
 }
@@ -2800,7 +2907,7 @@ async fn cafe_post(State(s): State<Shared>, axum::extract::Query(q): Q) -> Respo
     match tokio::task::spawn_blocking(move || cafe::post(&data, a, b, &ids)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
-        _ => err(StatusCode::CONFLICT, "Python 이"),
+        _ => err(StatusCode::CONFLICT, "Python 이 (그림) - 묶음 요약이 없음"),
     }
 }
 
@@ -2811,7 +2918,7 @@ async fn cafe_analysis(State(s): State<Shared>, axum::extract::Query(q): Q) -> R
     match tokio::task::spawn_blocking(move || cafe::analysis(&data, a, b, &ids)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
-        _ => err(StatusCode::CONFLICT, "Python 이"),
+        _ => err(StatusCode::CONFLICT, "Python 이 (그림) - 묶음 요약이 없음"),
     }
 }
 
@@ -3111,7 +3218,7 @@ fn app(state: Shared) -> Router {
         .route("/rs/trade-images/{id}", axum::routing::delete(trade_image_del))
         .route("/rs/accounts/balance", get(account_balance))
         .route("/rs/accounts/{number}/withdraw-rule", get(withdraw_rule_route))
-        .route("/rs/accounts", get(accounts_list))
+        .route("/rs/accounts", get(accounts_list).post(account_create))
         .route("/rs/accounts/{number}/equity-drawdown", get(equity_drawdown))
         .route("/rs/accounts/balances", get(account_balances))
         .route("/rs/accounts/{number}/grid/list", get(grid_list))

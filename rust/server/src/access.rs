@@ -220,8 +220,11 @@ pub async fn auth(data: &Path, method: &axum::http::Method, path: &str, h: &Head
             Some(axum::Json(json!({"mode": mode, "need_login": mode == "public", "logged_in": li})).into_response())
         }
         ("POST", "/auth/login") => {
-            let v: Value = serde_json::from_slice(body).ok()?;
-            let pw = v.get("password")?.as_str()?.to_string();
+            let pw = match serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("password").and_then(|x| x.as_str()).map(String::from)) {
+                Some(p) => p,
+                None if crate::nopy() => return Some(json_err(422, "password 가 필요해요")),
+                None => return None,
+            };
             let (mode, ph, days) = cfg(data)?;
             if mode != "public" {
                 return Some(axum::Json(json!({"ok": true})).into_response());
@@ -371,8 +374,11 @@ pub async fn admin(data: &Path, method: &axum::http::Method, path: &str, h: &Hea
             Some(r)
         }
         ("POST", "/api/admin-login") => {
-            let v: Value = serde_json::from_slice(body).ok()?;
-            let pw = v.get("password")?.as_str()?.to_string();
+            let pw = match serde_json::from_slice::<Value>(body).ok().and_then(|v| v.get("password").and_then(|x| x.as_str()).map(String::from)) {
+                Some(p) => p,
+                None if crate::nopy() => return Some(json_err(422, "password 가 필요해요")),
+                None => return None,
+            };
             if let Err(r) = admin_network(data, h)? {
                 return Some(r);
             }
@@ -420,6 +426,37 @@ pub async fn admin(data: &Path, method: &axum::http::Method, path: &str, h: &Hea
         }
         _ => None,
     }
+}
+
+/// admin_remote.check 의 거절 (상태코드, 이유) - 통과면 None (admin_api_ok 가 None 일 때 Python 없이 켰으면 이 답을 그대로)
+pub fn admin_deny(data: &Path, h: &HeaderMap, method: &str, api_path: &str, via_main: bool, peer: &str) -> Option<(u16, String)> {
+    let proxy = ["x-forwarded-for", "x-real-ip", "forwarded"].iter().any(|k| h.contains_key(*k));
+    let loopback = ["127.0.0.1", "::1", "localhost"].contains(&peer);
+    if !via_main && loopback && !proxy {
+        return None;
+    }
+    let en = admin_cfg(data).map(|c| c.0).unwrap_or(false);
+    if !en {
+        return Some((403, if via_main {
+            "/admin 으로 열려면 서버 PC의 관리 화면(http://127.0.0.1:8100/) '접속' 탭에서 '관리 화면 원격 접속'을 켜세요.".into()
+        } else {
+            "관리 화면은 서버가 돌고 있는 PC에서만 열 수 있습니다. (원격 접속 꺼짐)".into()
+        }));
+    }
+    let ip = if via_main && loopback { h.get("x-forwarded-for").or_else(|| h.get("x-real-ip")).and_then(|v| v.to_str().ok()).map(|v| v.split(',').next().unwrap_or("").trim().to_string()).filter(|x| !x.is_empty()).unwrap_or_else(|| peer.to_string()) } else { peer.to_string() };
+    if !(["127.0.0.1", "::1", "localhost"].contains(&ip.as_str()) || is_lan(&ip) || is_ts(&ip)) {
+        return Some((403, format!("관리 화면은 같은 네트워크(공유기)나 Tailscale 에서만 열 수 있습니다. (접속 주소 {ip})")));
+    }
+    if ["/api/admin-remote", "/api/telegram/updates"].iter().any(|p| api_path.contains(p)) {
+        return Some((403, "이 항목은 서버 PC에서만 열 수 있습니다.".into()));
+    }
+    if admin_session_ok(data, cookie_of(h, ADMIN_COOKIE)) != Some(true) {
+        return Some((401, "관리자 로그인이 필요합니다.".into()));
+    }
+    if !["GET", "HEAD", "OPTIONS"].contains(&method) && !same_origin(h) {
+        return Some((403, "다른 페이지에서 보낸 요청은 받지 않습니다.".into()));
+    }
+    None
 }
 
 /// 관리 API 판정 (services/admin_remote.py check + _AdminRustFirst 의 바꾸는 요청 규칙) - Some(local?) = Rust 에게 넘겨도 됨 · None = Python 에게

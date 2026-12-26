@@ -157,9 +157,7 @@ pub fn note_file(book: Option<&str>) -> (&'static str, &'static str) {
 
 pub fn notes_put(data: &Path, book: Option<&str>, body: &Value) -> Result<(), Fail> {
     let Some(Value::String(text)) = body.get("text") else { return Err(Fail::Same(422, "text 가 없어요".into())) };
-    if !data.join("notes_jikill.md").exists() && data.join("notes.md").exists() {
-        return Err(Fail::Python("노트 나누기가 필요할 수 있어요".into()));
-    }
+    let _ = crate::tgcmd::notes_migrate(data);
     let text: String = text.replace("\r\n", "\n").chars().take(200_000).collect();
     // Python 은 글자 파일로 써서 Windows 에서는 줄바꿈이 \r\n 으로 저장됨 - 똑같이
     let bytes = if cfg!(windows) { text.replace('\n', "\r\n") } else { text };
@@ -170,11 +168,9 @@ pub fn notes_put(data: &Path, book: Option<&str>, body: &Value) -> Result<(), Fa
 /// services/notes.py add_memo - 내 노트 맨 아래 '## 메모' 묶음에 '- 내용 (월/일)' 한 줄 (없으면 묶음을 만듦)
 ///   예전 노트 나누기가 필요하거나 노트 파일이 없으면(기본 글) None → Python 이
 pub fn add_memo(data: &Path, line: &str) -> Option<()> {
-    if !data.join("notes_jikill.md").exists() && data.join("notes.md").exists() {
-        return None;
-    }
+    let _ = crate::tgcmd::notes_migrate(data);
     let p = data.join("notes.md");
-    let raw = String::from_utf8(std::fs::read(&p).ok()?).ok()?.replace("\r\n", "\n").replace('\r', "\n");
+    let raw = match std::fs::read(&p) { Ok(b) => String::from_utf8(b).ok()?, Err(_) => crate::tgcmd::note_default("me").to_string() }.replace("\r\n", "\n").replace('\r', "\n");
     let text = raw.trim_end_matches('\n');
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64 + 9 * 3600;
     let (_, m, d) = crate::lock::civil_from_days(now.div_euclid(86_400));

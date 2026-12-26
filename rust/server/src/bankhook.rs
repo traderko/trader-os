@@ -114,7 +114,7 @@ pub enum Out {
 pub fn hook(data: &Path, q: &std::collections::HashMap<String, String>, body: &[u8]) -> Out {
     let st = match crate::settings::get(data) { Ok(v) => v, Err(_) => return Out::Py };
     let raw = match st.get("banks") { Some(Value::Object(m)) => m.clone(), Some(v) if crate::pyfmt::truthy(Some(v)) => return Out::Py, _ => Map::new() };
-    let good = match raw.get("hook_token") { Some(Value::String(t)) if !t.is_empty() => t.clone(), _ => return Out::Py };
+    let good = match raw.get("hook_token") { Some(Value::String(t)) if !t.is_empty() => t.clone(), _ => return Out::Status(403, "token 이 맞지 않습니다".into()) };
     let token = q.get("token").cloned().unwrap_or_default();
     let eq = token.len() == good.len() && token.bytes().zip(good.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
     if token.is_empty() || !eq {

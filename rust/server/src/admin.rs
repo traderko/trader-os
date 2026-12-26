@@ -9,7 +9,26 @@ use std::collections::HashMap;
 use crate::Shared;
 
 fn no(code: StatusCode) -> Response {
+    if code == StatusCode::CONFLICT && crate::nopy() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"detail": "보낸 값 · 설정 모양을 확인해 주세요 (처리할 수 없는 모양이에요)"}))).into_response();
+    }
     (code, Json(json!({"detail": "Python 이"}))).into_response()
+}
+
+/// 지킴이 · 설정 · 워커가 답하지 않을 때 (Python 없이 켰을 때)
+fn no_sv() -> Response {
+    if crate::nopy() {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"detail": "지킴이 · 워커가 답하지 않아요 - 잠시 뒤 다시 해 주세요"}))).into_response();
+    }
+    no(StatusCode::CONFLICT)
+}
+
+/// 설정 파일을 못 읽음 (Python 없이 켰을 때)
+fn no_set() -> Response {
+    if crate::nopy() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"detail": "설정 파일(settings.json)을 읽지 못했어요"}))).into_response();
+    }
+    no(StatusCode::CONFLICT)
 }
 
 fn log_dir(s: &Shared) -> std::path::PathBuf {
@@ -76,7 +95,7 @@ pub async fn log_read(State(s): State<Shared>, AxPath(name): AxPath<String>, Que
         Some(x) => match x.trim().parse::<i64>() { Ok(v) => v, Err(_) => return no(StatusCode::CONFLICT) },
     };
     if name.contains('/') || name.contains('\\') || name.is_empty() || !name.ends_with(".log") {
-        return no(StatusCode::CONFLICT);
+        return if crate::nopy() { bad("잘못된 파일 이름") } else { no(StatusCode::CONFLICT) };
     }
     let p = log_dir(&s).join(&name);
     let r = tokio::task::spawn_blocking(move || -> Option<Vec<String>> {
@@ -91,7 +110,7 @@ pub async fn log_read(State(s): State<Shared>, AxPath(name): AxPath<String>, Que
         f.read_to_end(&mut b).ok()?;
         Some(splitlines(&String::from_utf8_lossy(&b)))
     }).await.ok().flatten();
-    let Some(all) = r else { return no(StatusCode::CONFLICT) };
+    let Some(all) = r else { return if crate::nopy() { (StatusCode::NOT_FOUND, Json(json!({"detail": "로그 파일이 없습니다."}))).into_response() } else { no(StatusCode::CONFLICT) } };
     let n = lines.clamp(10, 2000) as usize;
     let tail = all[all.len().saturating_sub(n)..].to_vec();
     Json(json!({"name": name, "lines": tail})).into_response()
@@ -156,7 +175,7 @@ fn tget(m: &serde_json::Map<String, Value>, k: &str, d: Value) -> Value {
 
 /// GET /api/settings - 토큰 · 비밀번호는 빼고
 pub async fn settings(State(s): State<Shared>) -> Response {
-    let Ok(mut st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(mut st) = crate::settings::get(&s.data) else { return no_set() };
     let Some(m) = st.as_object_mut() else { return no(StatusCode::CONFLICT) };
     let Some(Value::Object(tg)) = m.get("telegram").cloned() else { return no(StatusCode::CONFLICT) };
     let token = match tg.get("bot_token") { Some(Value::String(t)) => t.clone(), _ => return no(StatusCode::CONFLICT) };
@@ -193,7 +212,7 @@ pub async fn settings_defaults() -> Response {
 
 /// GET /api/guidelines
 pub async fn guidelines(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     Json(json!({"settings": st["guidelines"], "rules": consts()["guide_rules"], "defaults": crate::settings::defaults()["guidelines"]})).into_response()
 }
 
@@ -204,7 +223,7 @@ pub async fn phrase_defaults() -> Response {
 
 /// GET /api/no-avg
 pub async fn no_avg(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let Some(raw) = crate::saves::raw_of(&st, "no_avg") else { return no(StatusCode::CONFLICT) };
     let Some(mut out) = crate::saves::no_avg_norm(&raw) else { return no(StatusCode::CONFLICT) };
     let gl: Vec<Value> = crate::syms::groups(&st).into_iter().map(|(k, _)| {
@@ -223,7 +242,7 @@ fn py_int(v: &Value) -> Result<Option<i64>, ()> {
 
 /// GET /api/alerts - 알림 중요도 · 알림방
 pub async fn alerts(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let Some(raw) = crate::saves::raw_of(&st, "alerts") else { return no(StatusCode::CONFLICT) };
     let k = consts();
     let urgent = match raw.get("urgent_chat_id") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v).trim().to_string(), _ => String::new() };
@@ -269,7 +288,7 @@ pub async fn events(State(s): State<Shared>) -> Response {
     if !crate::ev::RUNNING.load(std::sync::atomic::Ordering::SeqCst) {
         return no(StatusCode::CONFLICT);
     }
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     const US: i64 = 1_000_000;
     const DAY: i64 = 86_400 * US;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0);
@@ -499,7 +518,7 @@ fn add_items_as_phrases(data: &std::path::Path, st: &Value, only: Option<&[Strin
 /// PUT /api/guidelines
 pub async fn guidelines_put(State(s): State<Shared>, Json(body): Json<Value>) -> Response {
     let Value::Object(b) = &body else { return no(StatusCode::CONFLICT) };
-    let Ok(st0) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st0) = crate::settings::get(&s.data) else { return no_set() };
     let old: Vec<Value> = match st0["guidelines"].get("items") { Some(Value::Array(a)) => a.clone(), None | Some(Value::Null) => vec![], Some(v) if !crate::pyfmt::truthy(Some(v)) => vec![], _ => return no(StatusCode::CONFLICT) };
     if old.iter().any(|x| x.is_array() || x.is_object()) {
         return no(StatusCode::CONFLICT);
@@ -517,7 +536,7 @@ pub async fn guidelines_put(State(s): State<Shared>, Json(body): Json<Value>) ->
     if let Err(r) = upd(&s, &json!({"guidelines": patch})) {
         return r;
     }
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     if crate::pyfmt::truthy(st["guidelines"].get("sync_phrases")) {
         let now: Vec<String> = st["guidelines"]["items"].as_array().cloned().unwrap_or_default().into_iter().filter_map(|x| x.as_str().map(String::from)).collect();
         let new: Vec<String> = now.into_iter().filter(|x| !old.contains(&json!(x))).collect();
@@ -531,7 +550,7 @@ pub async fn guidelines_put(State(s): State<Shared>, Json(body): Json<Value>) ->
 
 /// POST /api/guidelines/to-phrases
 pub async fn guidelines_to_phrases(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let d = s.data.clone();
     match tokio::task::spawn_blocking(move || add_items_as_phrases(&d, &st, None)).await {
         Ok(Ok((a, k))) => Json(json!({"added": a, "skipped": k})).into_response(),
@@ -573,7 +592,7 @@ async fn push(s: &Shared, title: &str, body: &str, payload: Value) -> bool {
 /// POST /api/guidelines/test - 규칙 하나(또는 무작위 지침)를 미리 보내 봄
 pub async fn guidelines_test(State(s): State<Shared>, body: Option<Json<Value>>) -> Response {
     let body = body.map(|b| b.0).unwrap_or(Value::Null);
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let key = body.get("key").filter(|v| crate::pyfmt::truthy(Some(v))).cloned();
     let rules = st["guidelines"].get("rules").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!({}));
     if !rules.is_object() {
@@ -600,8 +619,8 @@ pub async fn guidelines_test(State(s): State<Shared>, body: Option<Json<Value>>)
     let want = key.as_ref().and_then(|k| k.as_str()).unwrap_or("random_items");
     let label = consts()["guide_rules"].as_array().and_then(|a| a.iter().find(|x| x["key"].as_str() == Some(want))).and_then(|x| x["label"].as_str()).unwrap_or("지침").to_string();
     let bodyt = format!("{}\n\n(관리 화면에서 보낸 미리보기 · {label})", text.trim_matches(crate::tgset::py_space));
-    if !push(&s, "📌 트레이딩 지침", &bodyt, json!({"type": "guideline"})).await {
-        return no(StatusCode::CONFLICT);
+    if !push(&s, "📌 트레이딩 지침", &bodyt, json!({"type": "guideline"})).await && !crate::nopy() {
+        return no(StatusCode::CONFLICT);                // Python 도 보내기 실패는 넘기고 ok
     }
     Json(json!({"ok": true})).into_response()
 }
@@ -635,7 +654,7 @@ fn local_save(s: &Shared, body: Value) -> Result<(), Response> {
 pub async fn alerts_put(State(s): State<Shared>, Json(body): Json<Value>) -> Response {
     let Value::Object(b) = &body else { return no(StatusCode::CONFLICT) };
     let k = consts();
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let pystr = |v: Option<&Value>| -> Option<String> { match v { Some(x) if crate::pyfmt::truthy(Some(x)) => match x { Value::Array(_) | Value::Object(_) => None, _ => Some(crate::settings::py_str(x)) }, _ => Some(String::new()) } };
     // 0. 잘못된 값이 하나라도 있으면 아무것도 안 바꾸고 Python 에게 (Python 은 앞부분을 저장한 뒤 400)
     if let Some(Value::Object(rm)) = b.get("rooms") {
@@ -671,7 +690,7 @@ pub async fn alerts_put(State(s): State<Shared>, Json(body): Json<Value>) -> Res
             if !valid_chat(&v) {
                 return bad(&format!("{} chat id 모양이 아닙니다 (그룹이면 -100 으로 시작하는 숫자)", nm.as_str().unwrap_or("")));
             }
-            let Ok(cur) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+            let Ok(cur) = crate::settings::get(&s.data) else { return no_set() };
             let now = if rk == "reason" { cur.get("reason_room").and_then(|r| r.get("chat_id")) } else { cur.get("rooms").and_then(|r| r.get(rk)) };
             let now = match now { Some(x) if crate::pyfmt::truthy(Some(x)) => crate::settings::py_str(x).trim().to_string(), _ => String::new() };
             if v != now {
@@ -708,14 +727,14 @@ pub async fn alerts_put(State(s): State<Shared>, Json(body): Json<Value>) -> Res
             used.push(key.clone());
             xs.push(json!({"key": key, "name": name, "chat": v}));
         }
-        let Ok(cur) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+        let Ok(cur) = crate::settings::get(&s.data) else { return no_set() };
         let Some(old) = crate::saves::extras(&cur) else { return no(StatusCode::CONFLICT) };
         let gone: Vec<String> = old.into_iter().map(|x| x.0).filter(|x| !used.contains(x)).collect();
         if let Err(r) = upd(&s, &json!({"rooms_extra": xs.into_iter().take(max).collect::<Vec<_>>()})) {
             return r;
         }
         if !gone.is_empty() {
-            let Ok(cur) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+            let Ok(cur) = crate::settings::get(&s.data) else { return no_set() };
             let Some(rt) = crate::saves::routes(&cur) else { return no(StatusCode::CONFLICT) };
             let p: serde_json::Map<String, Value> = rt.into_iter().filter(|(_, v)| v.as_str().map(|x| gone.iter().any(|g| g == x)).unwrap_or(false)).map(|(k, _)| (k, Value::Null)).collect();
             if let Err(r) = local_save(&s, json!({"mod": "room_route", "patch": p})) {
@@ -774,7 +793,10 @@ pub async fn alerts_test(State(s): State<Shared>, body: Option<Json<Value>>) -> 
     let py = crate::py_base();
     let nc = crate::notify::Ctx { data: &s.data, http: &s.http, py: &py };
     if !crate::notify::tg_send(&nc, &format!("알림 중요도 시험 · {kr}"), &body_t, &format!("__test_{lv}")).await {
-        return no(StatusCode::CONFLICT);                // 못 보냄 → Python 이 (TelegramService)
+        if !crate::nopy() {
+            return no(StatusCode::CONFLICT);
+        }
+        println!("[admin] 알림 중요도 시험 - 텔레그램으로 못 보냄");   // Python 도 보내기 실패는 넘기고 ok
     }
     Json(json!({"ok": true})).into_response()
 }
@@ -1133,7 +1155,7 @@ pub async fn phrase_add(State(s): State<Shared>, Json(body): Json<Value>) -> Res
     if phrase.is_empty() {
         return no(StatusCode::CONFLICT);
     }
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     if ptype == "session:event" {
     } else if let Some(sid) = ptype.strip_prefix("session:") {
         let Some(ss) = st["lock"]["sessions"].as_array() else { return no(StatusCode::CONFLICT) };
@@ -1240,6 +1262,7 @@ pub async fn phrase_delete(State(s): State<Shared>, AxPath(id): AxPath<i64>) -> 
     }).await;
     match r {
         Ok(Some(n)) if n > 0 => Json(json!({"deleted": true})).into_response(),
+        Ok(Some(_)) if crate::nopy() => (StatusCode::NOT_FOUND, Json(json!({"detail": "문구를 찾을 수 없습니다."}))).into_response(),
         _ => no(StatusCode::CONFLICT),
     }
 }
@@ -1316,7 +1339,7 @@ pub async fn account_add(State(s): State<Shared>, Json(body): Json<Value>) -> Re
     if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) || pw.is_empty() || server.is_empty() {
         return no(StatusCode::CONFLICT);
     }
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
     let Some(enc) = crate::wallets::fernet_encrypt(&s.data, pw) else { return no(StatusCode::CONFLICT) };
     let s2 = s.clone();
     let r = tokio::task::spawn_blocking(move || -> Option<Option<Acc>> {
@@ -1367,7 +1390,7 @@ pub async fn account_edit(State(s): State<Shared>, AxPath(id): AxPath<i64>, Json
             opt_t(b, "password", |v| v.is_string())?.and_then(|v| v.as_str()).map(String::from)))
     })();
     let Ok((label, archived, mut lock_en, is_def, pw)) = ok else { return no(StatusCode::CONFLICT) };
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
     let enc = match pw.as_deref().filter(|p| !p.is_empty()) {
         Some(p) => match crate::wallets::fernet_encrypt(&s.data, p) { Some(e) => Some(e), None => return no(StatusCode::CONFLICT) },
         None => None,
@@ -1468,7 +1491,7 @@ pub async fn account_delete(State(s): State<Shared>, AxPath(id): AxPath<i64>) ->
 
 /// POST /api/accounts/{id}/restart-mt5
 pub async fn account_restart(State(s): State<Shared>, AxPath(id): AxPath<i64>) -> Response {
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
     if rt["can_restart"].as_bool() != Some(true) || rt["starting"].as_array().map(|a| a.contains(&json!(id))).unwrap_or(true) {
         return no(StatusCode::CONFLICT);
     }
@@ -1612,7 +1635,12 @@ pub async fn loss_release(State(s): State<Shared>, AxPath(id): AxPath<i64>) -> R
         }
         Some((n, ok))
     }).await;
-    let Ok(Some((n, true))) = r else { return no(StatusCode::CONFLICT) };
+    let n = match r {
+        Ok(Some((n, true))) => n,
+        Ok(Some((_, false))) if crate::nopy() => return bad("일일 손실 한도로 걸린 잠금이 아닙니다."),
+        Ok(None) if crate::nopy() => return (StatusCode::NOT_FOUND, Json(json!({"detail": "계좌를 찾을 수 없습니다."}))).into_response(),
+        _ => return no(StatusCode::CONFLICT),
+    };
     println!("[loss_limit] {n} 관리 화면에서 손실 한도 잠금을 풀었습니다");
     let _ = push(&s, "🔓 일일 손실 한도 잠금 해제", &format!("계좌 {n}: 관리 화면에서 손실 한도 잠금을 풀었습니다."), json!({"type": "daily_loss_release"})).await;
     Json(json!({"status": "released"})).into_response()
@@ -1643,9 +1671,9 @@ pub async fn loss_reset(State(s): State<Shared>, AxPath(id): AxPath<i64>) -> Res
 
 /// GET /api/telegram/chats
 pub async fn telegram_chats(State(s): State<Shared>) -> Response {
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
     let mut chats: Vec<Value> = rt["recent_chats"].as_array().cloned().unwrap_or_default();
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let root = s.data.parent().unwrap_or(&s.data).to_path_buf();
     let t = &st["telegram"]["bot_token"];
     let token = if crate::pyfmt::truthy(Some(t)) { crate::settings::py_str(t) } else { std::env::var("TELEGRAM_BOT_TOKEN").ok().unwrap_or_else(|| crate::wallets::env_or_dotenv(&root, "TELEGRAM_BOT_TOKEN")) };
@@ -1679,7 +1707,7 @@ pub async fn telegram_chats(State(s): State<Shared>) -> Response {
 
 /// GET /api/telegram/updates - getUpdates 로 보냄 (이 PC 에서만)
 pub async fn telegram_updates(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let t = &st["telegram"]["bot_token"];
     let root = s.data.parent().unwrap_or(&s.data).to_path_buf();
     let token = if crate::pyfmt::truthy(Some(t)) { crate::settings::py_str(t) } else { std::env::var("TELEGRAM_BOT_TOKEN").ok().unwrap_or_else(|| crate::wallets::env_or_dotenv(&root, "TELEGRAM_BOT_TOKEN")) };
@@ -1767,8 +1795,8 @@ pub async fn update_summary(State(s): State<Shared>, Query(q): Query<HashMap<Str
     if !q.is_empty() {
         return no(StatusCode::CONFLICT);
     }
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
-    let Some(info) = release_info(&s) else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
+    let Some(info) = release_info(&s) else { return no_sv() };
     let st = match read_json(&s.data.join("update").join("state.json")) { Some(Value::Object(m)) => m, _ => serde_json::Map::new() };
     let latest = st.get("latest").filter(|v| crate::pyfmt::truthy(Some(v))).cloned().unwrap_or(json!({}));
     if !latest.is_object() {
@@ -1890,7 +1918,7 @@ fn all_accounts(c: &rusqlite::Connection, only_active: bool) -> Option<Vec<Acc>>
 
 /// GET /api/accounts
 pub async fn accounts_list(State(s): State<Shared>) -> Response {
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
     let s2 = s.clone();
     let Ok(Some(accs)) = tokio::task::spawn_blocking(move || db_open(&s2).and_then(|c| all_accounts(&c, false))).await else { return no(StatusCode::CONFLICT) };
     let mut out = vec![];
@@ -1905,7 +1933,7 @@ pub async fn accounts_list(State(s): State<Shared>) -> Response {
 
 /// GET /api/status - 잠금 상태 전체는 src/lockx.rs (Python 이 보낸 잠금 설정이 10분 안일 때만)
 pub async fn status(State(s): State<Shared>) -> Response {
-    let Some(rt) = runtime_state(&s).await else { return no(StatusCode::CONFLICT) };
+    let Some(rt) = runtime_state(&s).await else { return no_sv() };
     if crate::lockx::fresh_cfg().is_none() {
         return no(StatusCode::CONFLICT);
     }
@@ -1968,7 +1996,7 @@ pub async fn symbols(State(s): State<Shared>) -> Response {
 
 /// POST /api/telegram/test (TelegramService.send_now) - 관리 화면 [테스트 전송]
 pub async fn telegram_test(State(s): State<Shared>) -> Response {
-    let Ok(st) = crate::settings::get(&s.data) else { return no(StatusCode::CONFLICT) };
+    let Ok(st) = crate::settings::get(&s.data) else { return no_set() };
     let t = &st["telegram"];
     let tok = match t.get("bot_token") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => std::env::var("TELEGRAM_BOT_TOKEN").unwrap_or_default() }.trim().to_string();
     let cid = match t.get("chat_id") { Some(v) if crate::pyfmt::truthy(Some(v)) => crate::settings::py_str(v), _ => std::env::var("TELEGRAM_CHAT_ID").unwrap_or_default() }.trim().to_string();
@@ -2069,7 +2097,7 @@ pub async fn wallets_get(State(s): State<Shared>, Query(q): Query<HashMap<String
         Some(c)
     }).await.ok().flatten();
     let Some(c) = c else { return no(StatusCode::CONFLICT) };
-    let Some(data) = crate::wallets::admin_summary(&s.data, &s.http, refresh).await else { return no(StatusCode::CONFLICT) };
+    let Some(data) = crate::wallets::admin_summary(&s.data, &s.http, refresh).await else { return no_sv() };
     Json(json!({"config": c, "data": data})).into_response()
 }
 
