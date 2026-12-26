@@ -443,6 +443,32 @@ fn boot_hash(root: &Path) -> Option<String> {
 /// main.py lifespan 앞부분 (DB 구조 · 기본 문구) 을 한 번만 돌림 - db/boot.py · 3분 넘으면 실패
 ///   지난번 성공 뒤 DB 준비 코드가 그대로이고 DB 파일이 있으면 Python 을 띄우지 않고 건너뜀 (data/boot_db.hash)
 fn boot_db(sv: &Sv, data: &Path) -> bool {
+    // 🗄 Rust 가 직접 (src/dbmig.rs - alembic · create_all · 기본 문구 대신) - data/rust_dbmig.off 면 예전처럼 Python
+    if !data.join("rust_dbmig.off").exists() {
+        match crate::dbmig::run(data) {
+            crate::dbmig::Boot::Ok(m) => {
+                sv.say(&format!("🗄 DB 준비 (Rust) - {m}"));
+                return true;
+            }
+            crate::dbmig::Boot::Behind(v) => {
+                sv.say(&format!("🗄 DB 버전 {v} 이 alembic 마지막({})보다 앞이라 Python 으로 한 번 올립니다", crate::dbmig::ALEMBIC_HEAD));
+                if !boot_db_python(sv, data) {
+                    return false;
+                }
+                return match crate::dbmig::run(data) {
+                    crate::dbmig::Boot::Ok(m) => { sv.say(&format!("🗄 DB 준비 (Rust) - {m}")); true }
+                    crate::dbmig::Boot::Behind(v) => { sv.say(&format!("🗄 Python 으로 올렸는데도 버전이 {v} - Python 서버로 켭니다")); false }
+                    crate::dbmig::Boot::Err(e) => { sv.say(&format!("🗄 Rust DB 준비 실패: {e} - Python 서버로 켭니다")); false }
+                };
+            }
+            crate::dbmig::Boot::Err(e) => sv.say(&format!("🗄 Rust DB 준비 실패: {e} - 예전처럼 Python(db.boot)으로")),
+        }
+    }
+    boot_db_python(sv, data)
+}
+
+/// 예전 방식 - Python db/boot.py (alembic)
+fn boot_db_python(sv: &Sv, data: &Path) -> bool {
     let hash = boot_hash(&sv.root);
     let hp = data.join("boot_db.hash");
     if let Some(hs) = &hash {

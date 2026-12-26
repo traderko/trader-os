@@ -99,6 +99,15 @@ fn bad_of(ty: &str, v: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// FastAPI 에 있는 주소인가 - (이 방식으로 있음, 다른 방식으로는 있음)
+pub fn known(method: &str, path: &str) -> (bool, bool) {
+    if find(method, path).is_some() {
+        return (true, true);
+    }
+    let any = ["GET", "POST", "PUT", "PATCH", "DELETE"].iter().any(|m| find(m, path).is_some());
+    (false, any)
+}
+
 /// 검사 - 걸리면 422 답 · 아니면 None
 pub fn check(method: &str, path: &str, query: &str, ct: &str, body: &[u8]) -> Option<Response> {
     let (spec, vars) = find(method, path)?;

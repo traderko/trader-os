@@ -6,8 +6,7 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
-    branches: [main]   # main 에 올릴 때도 Rust 만 빌드 - 빌드 캐시를 main 에 남겨 다음 태그 빌드가 씀 (태그에서 만든 캐시는 다른 태그가 못 씀)
+    tags: ["v*"]       # 태그 때만 (빌드는 서버 PC 에서 - 빌드 결과가 PC 에 남아 main 에서 미리 캐시를 만들 필요가 없음)
 
 permissions:
   contents: write
@@ -16,29 +15,29 @@ jobs:
   # 🦀 서버용 Rust (Windows) - 빌드가 실패하면 릴리스를 안 만듦 (Rust 없이 반쪽 배포가 되지 않게)
   #   rust/native → native/traderos_rs.pyd (Python 에서 import 하는 계산 모듈)
   #   rust/server → native/traderos_server.exe (Python 서버 옆에서 도는 Rust 웹 서버, services/rust_server.py)
-  #   빌드 캐시 (rust-cache): 라이브러리 빌드 결과를 남겨 두어 다음부터는 바뀐 코드만 빌드
+  #   🖥 서버 PC 에서 빌드 (self-hosted runner) - GitHub Actions 분을 쓰지 않음
+  #   clean: false → 지난번 빌드 결과(target)가 PC 에 남아 바뀐 코드만 빌드
   native:
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows]
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            rust/native -> target
-            rust/server -> target
       - name: Build traderos_rs
-        shell: bash
+        shell: powershell      # 서버 PC 에 bash 가 없어서 Windows PowerShell 로
         run: |
-          set -e
-          mkdir -p out
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force out | Out-Null
           cargo build --release --manifest-path rust/native/Cargo.toml
-          cp rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item rust/native/target/release/traderos_rs.dll out/traderos_rs.pyd -Force
           cargo build --release --manifest-path rust/server/Cargo.toml
-          cp rust/server/target/release/traderos_server.exe out/traderos_server.exe
-          ls -l out
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item rust/server/target/release/traderos_server.exe out/traderos_server.exe -Force
+          Get-ChildItem out
       - uses: actions/upload-artifact@v4
         with:
           name: native

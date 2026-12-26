@@ -157,7 +157,7 @@ pub async fn phrases(State(s): State<Shared>) -> Response {
 
 static CONSTS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
 
-fn consts() -> &'static Value {
+pub(crate) fn consts() -> &'static Value {
     CONSTS.get_or_init(|| serde_json::from_str(include_str!("admin_consts.json")).unwrap_or(Value::Null))
 }
 

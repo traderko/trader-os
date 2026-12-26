@@ -56,6 +56,12 @@ async fn proxy(State(s): State<Arc<St>>, ConnectInfo(addr): ConnectInfo<SocketAd
             if let Some(r) = page_fallback(&s.data, &parts, hcopy.clone(), &bytes, &ip).await {
                 return r;
             }
+            // 🦀 관리 앱에도 없는 주소 - Python 을 띄우지 않고 FastAPI 와 같은 답
+            match crate::fval::known(parts.method.as_str(), &format!("/admin{}", parts.uri.path())) {
+                (false, false) => return (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"detail": "Not Found"}))).into_response(),
+                (false, true) => return (StatusCode::METHOD_NOT_ALLOWED, axum::Json(serde_json::json!({"detail": "Method Not Allowed"}))).into_response(),
+                _ => {}
+            }
             // 🐍 Python 관리 앱을 한 번만 띄워 예전 코드로 (src/pyhttp.rs) - 관리 앱 규칙(admin_guard)도 예전 그대로
             if let Some(r) = crate::pyhttp::run(&s.data, "admin", parts.method.as_str(), parts.uri.path(), parts.uri.query().unwrap_or(""), &hcopy, &bytes).await {
                 return r;

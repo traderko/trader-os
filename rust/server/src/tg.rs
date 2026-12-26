@@ -261,6 +261,12 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
         for u in v.get("result").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
             let Some(id) = u.get("update_id").and_then(|x| x.as_i64()) else { continue };
             note_recent(&u);
+            // 💬 메인 + 정해 둔 알림 전용 방(rooms.trusted)에서 온 글 · 명령은 메인처럼 (Python telegram_live 의 'mine')
+            //   예: 근거 알림을 알림방으로 받으면 [➕ 새 근거] · [✏️ 메모] 뒤 이름도 그 방에서 보냄
+            let mc: String = match u.get("message").and_then(|m| m.get("chat")).and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }) {
+                Some(c) if !main_chat.is_empty() && c != main_chat && crate::tgtag::trusted(&data, &main_chat, &c) => c,
+                _ => main_chat.clone(),
+            };
             // Rust 가 직접 처리하는 명령 (src/tgcmd.rs) - 보낸 뒤 Python 에게는 '처리했음' 으로 알림 (Python 은 기록만)
             let mut body = json!({"update": u});
             // 버튼 (src/tgbtn.rs) - 메인 대화방 것만
@@ -477,7 +483,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             did = true;
                         }
                     }
-                } else if let Some((cid, raw, date)) = crate::tgp::message_of(&u, &main_chat) {
+                } else if let Some((cid, raw, date)) = crate::tgp::message_of(&u, &mc) {
                     let low = raw.to_lowercase();
                     let hw: Vec<&str> = low.split_whitespace().collect();
                     let help_page = if hw.len() >= 2 && hw[0].starts_with('/') && ["도움말", "help"].contains(&hw[1]) && !["/도움말", "/help"].contains(&hw[0].split('@').next().unwrap_or("")) {
@@ -555,7 +561,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                             crate::tg::send(&tg, &base, &token, &cid, &t, None).await;
                             did = true;
                         }
-                    } else if low.starts_with("/cancel") {
+                    } else if low.starts_with("/cancel") || low.starts_with("/취소") {
                         did = crate::tgp::cancel(&pt, &cid).await;
                     } else {
                         did = crate::tgp::on_text(&pt, &cid, &raw, date).await;
@@ -568,10 +574,10 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 }
             }
             if body.get("handled").is_none() && !main_chat.is_empty() {
-                let mut hit = crate::tgcmd::decide(&data, &u, &main_chat, alert_ok);
+                let mut hit = crate::tgcmd::decide(&data, &u, &mc, alert_ok);
                 if hit.is_none() {
                     // 설정 바꾸기 명령 (src/tgset.rs) - 저장은 Python 에게 부탁
-                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &mc) {
                         let ctx = crate::tgset::Ctx { data: &data, http: &http, py: &py, tg: &tg, base: &base, token: &token, chat: &cid };
                         if let Some((t, kb)) = crate::tgset::handle(&ctx, &text, &arg, alert_ok).await {
                             hit = Some((cid, t, kb));
@@ -579,7 +585,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     }
                 }
                 if hit.is_none() {
-                    if let Some((cid, "retrace")) = crate::tgcmd::wants_live(&u, &main_chat) {
+                    if let Some((cid, "retrace")) = crate::tgcmd::wants_live(&u, &mc) {
                         if let Some(t) = crate::retrace::view(data.clone(), http.clone()).await {
                             hit = Some((cid, t, None));
                         }
@@ -587,7 +593,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 }
                 if hit.is_none() {
                     // 📦 /봉 · /bars - 과거 봉 zip (src/bars.rs) - 뒤에서 모아 파일로
-                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &mc) {
                         if (text.starts_with("/봉") || text.starts_with("/bars")) && !crate::bars::off(&data) {
                             if let Some(t) = crate::bars::cmd(&data, &http, &tg, &base, &token, &cid, &arg).await {
                                 hit = Some((cid, t, None));
@@ -595,9 +601,21 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                         }
                     }
                 }
-                if hit.is_none() {
+                if hit.is_none() && body.get("handled").is_none() && crate::nopy() {
+                    // 🧵 시세를 물어 계산하는 명령 (보기 · 사진) 은 뒤에서 - 오래 걸려도(/수렴 1분 · /매물대 · /일지 그림) 그동안 다른 명령 · 버튼이 멈추지 않게
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &mc) {
+                        if !(text.starts_with("/start") || text.starts_with("/id")) {
+                            body["handled"] = json!(true);
+                            body["sent"] = json!([]);
+                            HANDLED.fetch_add(1, Ordering::SeqCst);
+                            let (d2, h2, tg2, b2, t2, u2, mc2) = (data.clone(), http.clone(), tg.clone(), base.clone(), token.clone(), u.clone(), mc.clone());
+                            tokio::spawn(async move { bg_view(d2, h2, tg2, b2, t2, u2, mc2, cid, text, arg).await });
+                        }
+                    }
+                }
+                if hit.is_none() && body.get("handled").is_none() {
                     // 시세를 물어 계산하는 보기 명령 (src/tgx.rs) - 여러 메시지
-                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &mc) {
                         if let Some(msgs) = crate::tgx::handle(&data, &http, &text, &arg, None).await {
                             let mut sent = vec![];
                             for (t, kb) in msgs {
@@ -619,7 +637,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 }
                 if hit.is_none() && body.get("handled").is_none() {
                     // 사진이 들어가는 명령 (src/tgx.rs handle_media) - 글은 HTML, 사진은 설명 글자 그대로 (Python 과 같게)
-                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &main_chat) {
+                    if let Some((cid, text, arg)) = crate::tgcmd::command(&u, &mc) {
                         if let Some(msgs) = crate::tgx::handle_media(&data, &http, &text, &arg, None).await {
                             let mut sent = vec![];
                             for (t, png, kind) in msgs {
@@ -671,7 +689,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                 Ok(r) => r.status().is_success(),
                 Err(_) => false,
             };
-            if !ok && self_mode && body.get("handled").is_none() && crate::nopy() && oneshot_wanted(&u, &main_chat) && !data.join("rust_oneshot.off").exists() {
+            if !ok && self_mode && body.get("handled").is_none() && crate::nopy() && oneshot_wanted(&u, &mc) && !data.join("rust_oneshot.off").exists() {
                 // 🐍 Rust 가 아직 못 하는 명령 · 버튼 - Python 을 한 번만 띄워 예전 코드로 처리 (services/tg_oneshot.py) · 뒤에서
                 let (d2, u2, tg2, b2, t2) = (data.clone(), u.clone(), tg.clone(), base.clone(), token.clone());
                 tokio::spawn(async move { oneshot_run(&d2, &u2, &tg2, &b2, &t2).await });
@@ -683,7 +701,7 @@ pub async fn run(http: reqwest::Client, py: String, data: std::path::PathBuf) {
                     if let Some(msg) = u.get("message") {
                         let t = msg.get("text").and_then(|x| x.as_str()).unwrap_or("");
                         let cid = msg.get("chat").and_then(|c| c.get("id")).map(|x| match x { Value::String(s) => s.clone(), v => v.to_string() }).unwrap_or_default();
-                        if t.starts_with('/') && cid == main_chat && PY_CMDS.iter().any(|c| t.to_lowercase().starts_with(c)) {
+                        if t.starts_with('/') && cid == mc && PY_CMDS.iter().any(|c| t.to_lowercase().starts_with(c)) {
                             let cmd = t.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("").to_string();
                             if crate::nopy() && crate::front::MISSING.lock().map(|mut m| m.insert(format!("TG {cmd}"))).unwrap_or(false) {
                                 println!("[rs tg] 🐍 Python 없이는 아직 안 되는 명령: {cmd}");
@@ -780,6 +798,70 @@ fn what_of(u: &Value) -> String {
     }
     let t = u.get("message").and_then(|m| m.get("text")).and_then(|x| x.as_str()).unwrap_or("");
     t.split_whitespace().take(3).collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
+/// 🧵 보기 · 사진 명령을 뒤에서 (Python 없이 켰을 때) - 못 하면 예전처럼 Python 한 번 실행 · 그것도 안 되면 '처리할 수 없어요'
+#[allow(clippy::too_many_arguments)]
+async fn bg_view(data: std::path::PathBuf, http: reqwest::Client, tg: reqwest::Client, base: String, token: String, u: Value, mc: String, cid: String, text: String, arg: String) {
+    static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);   // 한꺼번에 3개까지
+    let _permit = GATE.acquire().await;
+    // /수렴 은 1분쯤 걸려서 '보고 있어요' 를 먼저 (Python 과 같게)
+    let early = text.starts_with("/수렴") || text.starts_with("/squeeze");
+    if early {
+        send(&tg, &base, &token, &cid, "🔬 4시간 · 8시간봉 볼린저 수렴을 찾아보고 있어요 (1분 안팎)…", None).await;
+    }
+    if let Some(msgs) = crate::tgx::handle(&data, &http, &text, &arg, None).await {
+        for (t, kb) in msgs {
+            if early && t.starts_with("🔬 지난 ") {
+                continue;
+            }
+            // 복사 버튼이 안 되는 앱이면 버튼 없이 다시 (withdraw_notice.cmd 와 같게)
+            let copy = kb.as_ref().map(|k| k.to_string().contains("\"copy_text\"")).unwrap_or(false);
+            let m = send(&tg, &base, &token, &cid, &t, kb).await;
+            if m.is_none() && copy {
+                send(&tg, &base, &token, &cid, &t, None).await;
+            }
+        }
+        return;
+    }
+    if let Some(msgs) = crate::tgx::handle_media(&data, &http, &text, &arg, None).await {
+        for (t, png, kind) in msgs {
+            match png {
+                None => {
+                    send(&tg, &base, &token, &cid, &t, None).await;
+                }
+                Some(p) => {
+                    let name = if kind == "chart" { "chart.png" } else { "journal.png" };
+                    if let Ok(part) = reqwest::multipart::Part::bytes(p).file_name(name).mime_str("image/png") {
+                        let mut form = reqwest::multipart::Form::new().text("chat_id", cid.clone()).text("caption", t);
+                        if kind == "chart" {
+                            form = form.text("disable_notification", "true").text("reply_markup", "{\"inline_keyboard\": []}");
+                        }
+                        let form = form.part("photo", part);
+                        let _ = tg.post(format!("{base}/bot{token}/sendPhoto")).multipart(form).timeout(Duration::from_secs(60)).send().await;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if early {
+        send(&tg, &base, &token, &cid, "⚠️ 수렴 검증을 못 했어요 - MT5 봉을 받지 못했어요 (MT5 가 켜져 있어야 해요)", None).await;
+        return;
+    }
+    if oneshot_wanted(&u, &mc) && !data.join("rust_oneshot.off").exists() {
+        drop(_permit);
+        oneshot_run(&data, &u, &tg, &base, &token).await;
+        return;
+    }
+    let t = text.to_lowercase();
+    if PY_CMDS.iter().any(|c| t.starts_with(c)) {
+        let cmd = text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("").to_string();
+        if crate::front::MISSING.lock().map(|mut m| m.insert(format!("TG {cmd}"))).unwrap_or(false) {
+            println!("[rs tg] 🐍 Python 없이는 아직 안 되는 명령: {cmd}");
+        }
+        send(&tg, &base, &token, &cid, "⚠️ 지금은 이 명령을 처리할 수 없어요 (서버 일부가 꺼져 있어요). 잠시 뒤 다시 해 주세요.", None).await;
+    }
 }
 
 /// python -m services.tg_oneshot (update 를 stdin 으로) - 실패하면 '처리할 수 없어요'

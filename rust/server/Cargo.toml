@@ -9,7 +9,7 @@
 #   켜고 끄기 · 넘겨주기: services/rust_server.py
 [package]
 name = "traderos_server"
-version = "0.88.1"
+version = "0.88.2"
 edition = "2021"
 
 [dependencies]
@@ -18,6 +18,7 @@ axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "signal", "time", "sync"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }   # float_roundtrip: 실수를 1비트도 틀리지 않게 읽음 (Python 과 같게)   # 키 순서를 Python 처럼 넣은 순서대로
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }   # backup: /백업 (쓰는 중에도 깨지지 않게 복사)
+rusqlite_migration = "1.3"   # DB 구조 바꾸기 (alembic 대신 - src/dbmig.rs · PRAGMA user_version 으로 어디까지 했는지)
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }   # rustls: 텔레그램(https)에 직접 물을 때
 zip = { version = "2", default-features = false, features = ["deflate"] }   # 💾 /백업 zip
 regex = "1"   # 텔레그램 노트 글 꾸미기 (services/notes.py _tg 와 같은 바꾸기)

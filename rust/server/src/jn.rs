@@ -299,6 +299,8 @@ struct Review {
     dd: f64,
     flips: usize,
     revenge: usize,
+    spots: Vec<(&'static str, i64)>,
+    maxx: f64,
 }
 
 fn review(group: &str, sess: &[Tr], rs: &mut [Row], m1: &[B], cs: f64, z: Option<&ZR>, money: bool) -> Review {
@@ -408,7 +410,7 @@ fn review(group: &str, sess: &[Tr], rs: &mut [Row], m1: &[B], cs: f64, z: Option
         format!("#{} {} {}lot → {p} ({:+.1}pt){}", bi + 1, b.side, crate::pyfmt::g(b.vol), (b.pc - b.po) * dir(&b.side),
                 if fav != 0.0 && (b.pc - b.po).abs() >= 0.5 * fav { " · 비중을 지킨 채 길게 들고 감" } else { "" })
     });
-    Review { lines, bad, good, bal, pnl, unit, dd: dd_pct, flips, revenge }
+    Review { lines, bad, good, bal, pnl, unit, dd: dd_pct, flips, revenge, spots, maxx }
 }
 
 // ══ 시가박스 · 가격선 ══
@@ -1382,6 +1384,12 @@ fn point_of(st: &Value, g: &str) -> f64 {
 
 /// journal.build_session → (그림 PNG (못 그리면 None), 메시지)
 pub async fn build_session(data: &Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, sess: &[Tr], wall: f64) -> Result<(Option<Vec<u8>>, String, Option<Value>), String> {
+    let money = st.get("journal").map(|j| crate::pyfmt::truthy(j.get("show_money"))).unwrap_or(false);
+    build_x(data, http, st, aid, group, sess, wall, money).await.map(|(a, b, c, _)| (a, b, c))
+}
+
+/// build_session (+ out) - 금액/R 을 고르고, 규칙 점검 요약(카페 글 설명 · 분석)도 돌려줌
+async fn build_x(data: &Path, http: &reqwest::Client, st: &Value, aid: i64, group: &str, sess: &[Tr], wall: f64, money: bool) -> Result<(Option<Vec<u8>>, String, Option<Value>, Value), String> {
     let t0 = sess.iter().map(|t| t.open).fold(f64::INFINITY, f64::min);
     let t1 = sess.iter().map(|t| t.close).fold(f64::NEG_INFINITY, f64::max);
     let end = wall.min(t1 + 10.0 * 3600.0);
@@ -1400,7 +1408,6 @@ pub async fn build_session(data: &Path, http: &reqwest::Client, st: &Value, aid:
     let oboxes = opening_boxes(&c1h, t0 - 4.0 * 86400.0, t1);
     let cs = point_of(st, group);
     let mut rs = rows(sess);
-    let money = st.get("journal").map(|j| crate::pyfmt::truthy(j.get("show_money"))).unwrap_or(false);
     let rv = review(group, sess, &mut rs, &mm, cs, z.as_ref(), money);
     let (name, label) = acc_names(data, aid);
     let spec = render(group, sess, &rs, &c5, &c1h, z.as_ref(), &levels, &oboxes, &rv, &label, &mm, money);
@@ -1416,7 +1423,18 @@ pub async fn build_session(data: &Path, http: &reqwest::Client, st: &Value, aid:
     if let Some(b) = &rv.bad {
         msg += &format!("\n✋ {b}");
     }
-    Ok((png, msg, spec))
+    let r2 = |x: f64| crate::settings::py_round(x, 2);
+    let mut sp = Map::new();
+    for (k, v) in &rv.spots {
+        sp.insert(k.to_string(), json!(v));
+    }
+    let info = json!({
+        "lines": rv.lines, "good": rv.good, "bad": rv.bad, "unit": rv.unit, "bal": rv.bal, "pnl": rv.pnl, "dd": rv.dd,
+        "flips": rv.flips, "revenge": rv.revenge, "spots": sp, "maxx": rv.maxx,
+        "group": group, "t0": t0, "t1": t1, "n": sess.len(),
+        "rows": rs.iter().map(|r| json!({"side": r.side, "vol": r.vol, "pnl": r2(r.pnl), "x": r2(r.x), "over": r.over})).collect::<Vec<_>>(),
+    });
+    Ok((png, msg, spec, info))
 }
 
 // ══ 보내기 · 기록 ══
@@ -2134,6 +2152,117 @@ pub fn png_ready(data: &Path, key: &str, money: bool) -> Option<Vec<u8>> {
         return None;
     }
     std::fs::read(data.join("journal").join(format!("{key}.v{STYLE}{}.png", if money { "" } else { ".r" }))).ok()
+}
+
+// ══ 웹 일지 그림 · 묶음 설명 (journal.png_status · cafe_post.note) - 없으면 Rust 가 뒤에서 그림 ══
+static JOBS: std::sync::Mutex<Option<HashMap<String, Option<Result<(), String>>>>> = std::sync::Mutex::new(None);
+
+fn sfx(money: bool) -> &'static str {
+    if money { "" } else { ".r" }
+}
+
+fn png_path(data: &Path, key: &str, money: bool) -> std::path::PathBuf {
+    data.join("journal").join(format!("{key}.v{STYLE}{}.png", sfx(money)))
+}
+
+/// 열쇠 → (계좌 id, 종목, 묶음) - journal._find
+pub(crate) fn find_sess(data: &Path, st: &Value, key: &str) -> Option<(i64, String, Vec<Tr>)> {
+    if !key_ok(key) {
+        return None;
+    }
+    let p: Vec<&str> = key.split('_').collect();
+    let (y, m, d): (i64, i64, i64) = (p[0][..4].parse().ok()?, p[0][4..6].parse().ok()?, p[0][6..8].parse().ok()?);
+    let day = crate::lock::days_from_civil(y, m, d);
+    let aid: i64 = p[1].parse().ok()?;
+    let g = p[2].to_string();
+    let (f, t) = day_range(day);
+    let sess = trades_for(data, st, f, t, Some(aid))?.into_iter().filter(|((a, gg), _)| *a == aid && *gg == g)
+        .flat_map(|(_, ts)| sessions(&ts)).find(|s| sess_key(day, aid, &g, s) == key)?;
+    Some((aid, g, sess))
+}
+
+fn write_atomic(p: &Path, b: &[u8]) -> Result<(), String> {
+    let tmp = p.with_extension(format!("{}.rs.tmp", p.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    std::fs::write(&tmp, b).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+}
+
+/// journal._make - 그림 · 메시지 · 요약을 data/journal 에
+async fn make(data: &Path, http: &reqwest::Client, key: &str, money: bool) -> Result<(), String> {
+    let st = crate::settings::get(data).map_err(|_| "설정을 읽지 못했어요".to_string())?;
+    let (aid, g, sess) = find_sess(data, &st, key).ok_or_else(|| "그 묶음을 찾지 못했어요 (거래가 바뀌었으면 목록을 새로 여세요)".to_string())?;
+    let (png, msg, _, info) = build_x(data, http, &st, aid, &g, &sess, now_s(), money).await?;
+    let png = png.ok_or_else(|| "그림을 못 만들었어요".to_string())?;
+    let dir = data.join("journal");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    write_atomic(&png_path(data, key, money), &png)?;
+    std::fs::write(dir.join(format!("{key}{}.txt", sfx(money))), msg).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{key}{}.json", sfx(money))), serde_json::to_string(&info).unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+fn job_running(jk: &str) -> bool {
+    JOBS.lock().ok().map(|g| matches!(g.as_ref().and_then(|m| m.get(jk)), Some(None))).unwrap_or(false)
+}
+
+/// journal.png_status - {ready, path} · {pending} · {error}
+pub fn png_status(data: &Path, http: &reqwest::Client, key: &str, redraw: bool, money: bool) -> Value {
+    if !key_ok(key) {
+        return json!({"error": "잘못된 묶음 이름"});
+    }
+    let path = png_path(data, key, money);
+    let jk = format!("{key}{}", sfx(money));
+    let mut g = JOBS.lock().unwrap();
+    let jobs = g.get_or_insert_with(HashMap::new);
+    let running = matches!(jobs.get(&jk), Some(None));
+    if redraw && !running {
+        jobs.remove(&jk);
+        let dir = data.join("journal");
+        for p in [path.clone(), dir.join(format!("{jk}.txt")), dir.join(format!("{jk}.json"))] {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    if path.exists() {
+        return json!({"ready": true, "path": path.to_string_lossy()});
+    }
+    match jobs.get(&jk).cloned() {
+        Some(Some(r)) => {
+            jobs.remove(&jk);
+            return match r {
+                Err(e) => json!({"error": e}),
+                Ok(()) if path.exists() => json!({"ready": true, "path": path.to_string_lossy()}),
+                Ok(()) => json!({"error": "그림을 못 만들었어요"}),
+            };
+        }
+        Some(None) => {}
+        None => {
+            jobs.retain(|_, v| v.is_none());
+            jobs.insert(jk.clone(), None);
+            let (d, h, k) = (data.to_path_buf(), http.clone(), key.to_string());
+            tokio::spawn(async move {
+                let r = make(&d, &h, &k, money).await;
+                if let Err(e) = &r {
+                    println!("[journal] 그림 실패 {k}: {e}");
+                }
+                if let Ok(mut g) = JOBS.lock() {
+                    g.get_or_insert_with(HashMap::new).insert(jk, Some(r));
+                }
+            });
+        }
+    }
+    json!({"pending": true})
+}
+
+/// cafe_post.note - {text} · {pending} · {error}
+pub fn note_web(data: &Path, http: &reqwest::Client, key: &str) -> Value {
+    if let Some(v) = note_json(data, key) {
+        return v;
+    }
+    let redraw = png_path(data, key, false).exists() && !job_running(&format!("{key}.r"));   // 예전 그림(요약 없음)은 다시 그려 요약을 만듦
+    let st = png_status(data, http, key, redraw, false);
+    if let Some(e) = st.get("error") {
+        return json!({"error": e});
+    }
+    note_json(data, key).unwrap_or_else(|| json!({"pending": true}))
 }
 
 /// 웹 GET /journal/note/{key} (cafe_post.note) - 요약이 있으면 설명 글 (없으면 None → Python 이 그려서)

@@ -322,6 +322,12 @@ pub async fn proxy(State(f): State<Arc<Front>>, ConnectInfo(addr): ConnectInfo<S
                 let first = MISSING.lock().map(|mut m| m.insert(key.clone())).unwrap_or(false);
                 let np = parts.uri.path();
                 let np = np.strip_prefix("/trading-api").filter(|x| x.starts_with('/')).unwrap_or(np);
+                // 🦀 Python 에도 없는 주소 (robots.txt · favicon · 훑고 다니는 봇 등) - Python 을 띄우지 않고 FastAPI 와 같은 답
+                match crate::fval::known(parts.method.as_str(), np) {
+                    (false, false) => return (StatusCode::NOT_FOUND, axum::Json(serde_json::json!({"detail": "Not Found"}))).into_response(),
+                    (false, true) => return (StatusCode::METHOD_NOT_ALLOWED, axum::Json(serde_json::json!({"detail": "Method Not Allowed"}))).into_response(),
+                    _ => {}
+                }
                 if let Some(r) = crate::pyhttp::run(&f.data, "main", parts.method.as_str(), np, parts.uri.query().unwrap_or(""), &headers, &bytes).await {
                     return r;                      // 🐍 Python 을 한 번만 띄워 예전 코드로 답함 (src/pyhttp.rs)
                 }

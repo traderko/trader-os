@@ -45,6 +45,7 @@ mod tgmore;
 mod pyhttp;
 mod tgcfg;
 mod fval;
+mod dbmig;
 mod etc;
 mod help;
 mod margin;
@@ -1568,19 +1569,36 @@ async fn journal_day(State(s): State<Shared>, axum::extract::Query(q): Q) -> Res
 
 /// 🖼 GET /rs/journal/png/{key}?money= - 그려 둔 일지 그림 (없거나 redraw 면 409 → Python 이 그림)
 async fn journal_png(State(s): State<Shared>, axum::extract::Path(key): axum::extract::Path<String>, axum::extract::Query(q): Q) -> Response {
-    let (Some(money), Some(false)) = (q_bool(&q, "money"), q_bool(&q, "redraw")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    let (Some(money), Some(redraw)) = (q_bool(&q, "money"), q_bool(&q, "redraw")) else { return err(StatusCode::CONFLICT, "Python 이") };
+    if !redraw {
+        if let Some(b) = jn::png_ready(&s.data, &key, money) {
+            return ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "private, max-age=86400")], b).into_response();
+        }
+    }
+    // 🦀 없으면 Rust 가 뒤에서 그림 (journal.png_status) - 그리는 동안 202
+    let st = jn::png_status(&s.data, &s.http, &key, redraw, money);
+    if let Some(e) = st.get("error").and_then(|x| x.as_str()) {
+        return err(StatusCode::NOT_FOUND, e);
+    }
+    if st.get("pending").is_some() {
+        return (StatusCode::ACCEPTED, Json(json!({"pending": true}))).into_response();
+    }
     match jn::png_ready(&s.data, &key, money) {
         Some(b) => ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이 (그림) - 일지 그림은 아직 Python(matplotlib 재료)"),
+        None => err(StatusCode::NOT_FOUND, "그림을 못 만들었어요"),
     }
 }
 
-/// 📝 GET /rs/journal/note/{key} - 묶음 설명 (요약이 없으면 409 → Python 이 그려서)
+/// 📝 GET /rs/journal/note/{key} - 묶음 설명 (요약이 없으면 Rust 가 그려서 · 그동안 202)
 async fn journal_note(State(s): State<Shared>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
-    match jn::note_json(&s.data, &key) {
-        Some(v) => Json(v).into_response(),
-        None => err(StatusCode::CONFLICT, "Python 이 (그림)"),
+    let v = jn::note_web(&s.data, &s.http, &key);
+    if let Some(e) = v.get("error").and_then(|x| x.as_str()) {
+        return err(StatusCode::NOT_FOUND, e);
     }
+    if v.get("pending").is_some() {
+        return (StatusCode::ACCEPTED, Json(json!({"pending": true}))).into_response();
+    }
+    Json(v).into_response()
 }
 
 /// 📏 GET /rs/accounts/{번호}/grid/ktr?symbol=&source=&tf=&session= - 장 시작 KTR (src/sess.rs ktr_web · mt5 만)
@@ -2907,7 +2925,7 @@ async fn cafe_post(State(s): State<Shared>, axum::extract::Query(q): Q) -> Respo
     match tokio::task::spawn_blocking(move || cafe::post(&data, a, b, &ids)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
-        _ => err(StatusCode::CONFLICT, "Python 이 (그림) - 묶음 요약이 없음"),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
     }
 }
 
@@ -2918,7 +2936,7 @@ async fn cafe_analysis(State(s): State<Shared>, axum::extract::Query(q): Q) -> R
     match tokio::task::spawn_blocking(move || cafe::analysis(&data, a, b, &ids)).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(Some(m))) => err(StatusCode::BAD_REQUEST, &m),
-        _ => err(StatusCode::CONFLICT, "Python 이 (그림) - 묶음 요약이 없음"),
+        _ => err(StatusCode::CONFLICT, "Python 이"),
     }
 }
 
@@ -4130,6 +4148,16 @@ fn arg(name: &str) -> Option<String> {
 #[tokio::main]
 async fn main() {
     // 🧭 지킴이 (start.bat) - Rust 서버 · Python · 워커를 켜고 지켜봄 (src/sv.rs)
+    // 🗄 DB 준비만 하고 끝 (src/dbmig.rs) - traderos_server --db-boot --data data
+    if std::env::args().any(|a| a == "--db-boot") {
+        let data = PathBuf::from(arg("--data").unwrap_or_else(|| "data".into()));
+        let code = match dbmig::run(&data) {
+            dbmig::Boot::Ok(m) => { println!("[db] {m}"); 0 }
+            dbmig::Boot::Behind(v) => { println!("[db] alembic 버전 {v} 이 마지막({})보다 앞 - Python db.boot 로 먼저 올려야 함", dbmig::ALEMBIC_HEAD); 2 }
+            dbmig::Boot::Err(e) => { println!("[db] 실패: {e}"); 1 }
+        };
+        std::process::exit(code);
+    }
     if std::env::args().any(|a| a == "--supervise") {
         std::process::exit(sv::main().await);
     }
