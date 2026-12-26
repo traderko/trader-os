@@ -394,6 +394,40 @@ fn spawn_python(sv: &Sv, python: &str) -> Option<Child> {
     }
 }
 
+/// 🦀 Rust 가 맡는 일 - 처음 한 번 켜 둠 (서버 PC 에서 다 켜서 써 본 것과 같게)
+///   새로 설치했거나 예전(Python) 버전에서 올라온 PC 도 Rust 로만 돌게
+///   data/rust_defaults.v1 표시를 남겨서 한 번만 - 그 뒤 .on 을 지우면 그대로 꺼진 채 (다시 만들지 않음)
+///   .off 가 있으면 그 일은 켜지 않음. Python 쪽(main.py)도 같은 파일을 보니 둘이 같은 일을 하지 않음
+const RUST_DEFAULTS: [&str; 23] = [
+    "rust_access", "rust_acct", "rust_addon_open", "rust_admin_lock", "rust_admin_page", "rust_admin_port",
+    "rust_close", "rust_ea", "rust_grid", "rust_live_local", "rust_lockcfg", "rust_lockphr", "rust_lockst",
+    "rust_lockx", "rust_mt5", "rust_nopy", "rust_phrase", "rust_pos", "rust_selflock", "rust_static",
+    "rust_tg_self", "rust_trades", "rust_update",
+];
+
+fn seed_defaults_in(data: &Path) -> Vec<&'static str> {
+    let mark = data.join("rust_defaults.v1");
+    if mark.exists() || !data.is_dir() {
+        return vec![];
+    }
+    let mut made = vec![];
+    for n in RUST_DEFAULTS {
+        let (on, off) = (data.join(format!("{n}.on")), data.join(format!("{n}.off")));
+        if !on.exists() && !off.exists() && std::fs::write(&on, b"").is_ok() {
+            made.push(n);
+        }
+    }
+    let _ = std::fs::write(&mark, b"");
+    made
+}
+
+fn seed_rust_defaults(sv: &Sv, data: &Path) {
+    let made = seed_defaults_in(data);
+    if !made.is_empty() {
+        sv.say(&format!("🦀 Rust 로 도는 기본값을 켬 ({}개) - 끄려면 data/<이름>.on 을 지우거나 .off 를 둠", made.len()));
+    }
+}
+
 /// 🦀 Python 서버 없이 켤지 (data/rust_nopy.on) - 계좌 워커를 Rust 가 맡을 때만 (rust_acct.on · rust_mt5.on)
 fn want_nopy(sv: &Sv, data: &Path) -> bool {
     if !data.join("rust_nopy.on").exists() || data.join("rust_nopy.off").exists() {
@@ -583,6 +617,7 @@ pub async fn main() -> i32 {
 
 fn run(sv: Arc<Sv>, data: PathBuf, python: String) -> i32 {
     let flag = data.join("update").join("apply.flag");
+    seed_rust_defaults(&sv, &data);
     let nopy = want_nopy(&sv, &data) && boot_db(&sv, &data);
     if nopy {
         sv.say("🦀 Python 서버 없이 켬 (data/rust_nopy.on) - 웹 · 관리 화면 · 텔레그램 · 계좌 워커 모두 Rust");
@@ -703,4 +738,26 @@ fn run(sv: Arc<Sv>, data: PathBuf, python: String) -> i32 {
     kill(&mut rs);
     sv.say(&format!("끝 (code {code})"));
     code
+}
+
+#[cfg(test)]
+mod seed_tests {
+    #[test]
+    fn seed_once_and_respect_off() {
+        let d = std::env::temp_dir().join(format!("seed_t_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("rust_grid.off"), b"").unwrap();      // 끈 것은 켜지 않음
+        std::fs::write(d.join("rust_pos.on"), b"x").unwrap();       // 이미 있는 것은 그대로
+        let made = super::seed_defaults_in(&d);
+        assert_eq!(made.len(), 21);
+        assert!(!d.join("rust_grid.on").exists());
+        assert_eq!(std::fs::read(d.join("rust_pos.on")).unwrap(), b"x");
+        assert!(d.join("rust_nopy.on").exists() && d.join("rust_defaults.v1").exists());
+        // 한 번만 - 사용자가 지운 것은 다시 만들지 않음
+        std::fs::remove_file(d.join("rust_update.on")).unwrap();
+        assert!(super::seed_defaults_in(&d).is_empty());
+        assert!(!d.join("rust_update.on").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
