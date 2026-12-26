@@ -102,7 +102,15 @@ exit /b 0
 :update
 echo.
 echo  ===== Applying update - do not close this window =====
-"venv\Scripts\python.exe" util\apply_update.py
+rem Rust applies the update (src/apply.rs) from a copy of the exe - a running exe cannot replace itself.
+rem Only if the exe knows how (marker text inside it): an older exe would start a server instead.
+rem If it fails (or with data\rust_apply.off), Python util\apply_update.py does it as before. Log: logs\update_apply.log
+if not exist "data\rust_apply.off" if exist "native\traderos_server.exe" (
+    findstr /m /c:"TRADEROS_APPLY_UPDATE_V1" "native\traderos_server.exe" >nul 2>&1 && (
+        copy /y "native\traderos_server.exe" "data\update\apply_rs.exe" >nul 2>&1 && "data\update\apply_rs.exe" --apply-update --root "."
+    )
+)
+if exist "data\update\apply.flag" "venv\Scripts\python.exe" util\apply_update.py
 rem the admin page is already open, so do not open another browser tab
 set "TRADEROS_OPEN_BROWSER=0"
 if exist "start.bat.new" (move /y "start.bat.new" "start.bat" >nul & call "%~f0" & exit /b)

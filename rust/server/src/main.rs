@@ -22,6 +22,7 @@
 //! 127.0.0.1 에서만 받음 (밖에서는 못 들어옴)
 
 mod lock;
+mod apply;
 mod coll;
 mod acct;
 mod codef;
@@ -4148,6 +4149,11 @@ fn arg(name: &str) -> Option<String> {
 #[tokio::main]
 async fn main() {
     // 🧭 지킴이 (start.bat) - Rust 서버 · Python · 워커를 켜고 지켜봄 (src/sv.rs)
+    // ⬆️ 업데이트 적용만 하고 끝 (src/apply.rs) - start.bat: data\update\apply_rs.exe --apply-update --root .
+    if std::env::args().any(|a| a == "--apply-update") {
+        let root = PathBuf::from(arg("--root").unwrap_or_else(|| ".".into()));
+        std::process::exit(apply::run(&root));
+    }
     // 🗄 DB 준비만 하고 끝 (src/dbmig.rs) - traderos_server --db-boot --data data
     if std::env::args().any(|a| a == "--db-boot") {
         let data = PathBuf::from(arg("--data").unwrap_or_else(|| "data".into()));
