@@ -3547,7 +3547,18 @@ async function rsApi(path, opt = {}) {
   RS_SRC[key] = 'python';
   return api(path, opt);   /* 쓰기도 Rust 가 꺼져 있을 때만 여기로 (Rust 가 이미 쓴 게 아니라서 두 번 쓰이지 않음) */
 }
-async function loadTags() { allTags = await rsApi('/trade-tags'); }
+/* 근거 정렬 - 시간봉(5m · 1h …) 없는 것 먼저, 그다음 짧은 시간봉부터, 같은 시간봉 안에서는 이름 가나다 · abc 순 (Rust tgtag::tag_key 와 같은 규칙) */
+function tagKey(name) {
+  const n = String(name || '').trim(), m = /^(\d{1,4})([mhdwMHDW])(.+)$/.exec(n);
+  const unit = m ? { m: 1, h: 60, d: 1440, w: 10080 }[m[2].toLowerCase()] : 0;
+  if (m && m[3].trim()) return [Math.max(1, Number(m[1])) * unit, m[3].trim().toLowerCase(), n];
+  return [0, n.toLowerCase(), n];
+}
+function tagCmp(a, b) {
+  const x = tagKey(a.name), y = tagKey(b.name);
+  return x[0] - y[0] || (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0) || a.id - b.id;
+}
+async function loadTags() { allTags = (await rsApi('/trade-tags')).sort(tagCmp); }
 
 // ── 근거 태그 관리 (거래내역 탭 [🏷 근거]) - 텔레그램 체결 알림의 근거 버튼과 같은 목록 ──
 let tagEditId = null;          // 이름 바꾸는 중인 근거
@@ -3565,7 +3576,7 @@ async function renameTag(id) {
 }
 function renderTagMgr() {
   $('tagMgr').innerHTML = TAG_TYPES.map(([type, label]) => {
-    const list = (allTags || []).filter((g) => g.type === type);
+    const list = (allTags || []).filter((g) => g.type === type).sort(tagCmp);
     const del = list.find((g) => g.id === tagDelId), used = del ? (tagUsage[del.id] || 0) : 0;
     const others = del ? list.filter((g) => g.id !== del.id) : [];
     const delBox = del ? `<div class="tgdel"><div><b>'${esc(del.name)}'</b> ${used ? `근거가 <b>${used}건</b> 거래에 붙어 있습니다. 지우면 그 거래들에서 빠지거나, 다른 근거로 옮길 수 있습니다.` : '근거는 아직 어느 거래에도 안 붙어 있습니다.'}</div>
@@ -3634,7 +3645,7 @@ function renderTagApply() {
   const members = TA.group ? `<div class="tamem">${TA.trades.map((t) => { const pl = t.close_time ? (t.profit || 0) + (t.commission || 0) : null;
     return `<div><span class="side ${t.position === 'BUY' ? 'buy' : 'sell'}">${t.position}</span> ${fmt(t.volume)}lot <span class="muted">${tdShort(t.open_time)}</span><span class="sp"></span>${pl == null ? '<span class="muted">보유 중</span>' : `<span class="num ${cls(pl)}">${signed(pl)}</span>`}<button class="btn small ghost" data-taout="${t.id}" title="이 거래만 묶음에서 빼기">빼기</button></div>`; }).join('')}</div>` : '';
   $('taBody').innerHTML = members + TAG_TYPES.map(([type, label]) => {
-    const list = (allTags || []).filter((g) => g.type === type);
+    const list = (allTags || []).filter((g) => g.type === type).sort(tagCmp);
     return `<div class="tgsec"><h4>${label} 근거</h4>
       <div class="tachips">${list.map((g) => { const st = TA.cur.get(g.id) || 'none'; return `<button data-ta="${g.id}" class="${st === 'all' ? 'on' : st === 'some' ? 'some' : ''}">${esc(g.name)}${st === 'some' ? ' <small>일부</small>' : ''}</button>`; }).join('') || '<span class="muted" style="font-size:12.5px">없음</span>'}</div>
       <div class="tgadd"><input data-tanew="${type}" placeholder="새 ${label} 근거" maxlength="40" autocomplete="off"><button class="btn small" data-tanewbtn="${type}">추가</button></div></div>`;
@@ -3745,7 +3756,7 @@ $('dClose').onclick = () => {
 function renderDetail() {
   const t = cur, n = t.note || {}, o = dt(t.open_time), c = dt(t.close_time);
   $('dTitle').textContent = `${t.symbol} ${t.position}`;
-  const tagRow = (type) => (allTags || []).filter((g) => g.type === type).map((g) =>
+  const tagRow = (type) => (allTags || []).filter((g) => g.type === type).sort(tagCmp).map((g) =>
     `<button data-tag="${g.id}" class="${curTags.has(g.id) ? 'on' : ''}">${esc(g.name)}</button>`).join('') +
     `<button class="add" data-newtag="${type}">+ 추가</button>`;
   $('dBody').innerHTML = `
@@ -4186,6 +4197,7 @@ let stRaw = null;        // { trades, report }
 let stEqDD = null;       // 평가금 기준 최대 낙폭 (/accounts/{n}/equity-drawdown)
 let stMode = 'symbol';
 let stShow = 50;
+let stTagSort = (() => { try { return localStorage.getItem('stTagSort') === 'count' ? 'count' : 'name'; } catch { return 'name'; } })();   /* 근거별 성과 정렬: name = 시간봉 · 이름순, count = 많이 쓴 순 */
 let stTagType = 'entry', stTagPick = null;     // 근거별 성과: 보는 종류 / 눌러서 목록을 거른 근거 (id, 0 = 근거 없음)
 
 // 기간: week(이번 주, 월요일 06:00부터) / 1m / 3m (지금부터 거꾸로) / year(연도별)
@@ -4729,7 +4741,7 @@ function tagStats(ts, type) {
     if (!tags.size) { none.push(t); continue; }
     for (const [id, name] of tags) { if (!b.has(id)) b.set(id, { id, name, ts: [] }); b.get(id).ts.push(t); }
   }
-  const rows = [...b.values()].map((r) => ({ ...r, s: summarize(r.ts) })).sort((a, c) => c.ts.length - a.ts.length || c.s.net - a.s.net);
+  const rows = [...b.values()].map((r) => ({ ...r, s: summarize(r.ts) })).sort((a, c) => stTagSort === 'count' ? (c.ts.length - a.ts.length || c.s.net - a.s.net) : tagCmp(a, c));
   return { rows, none: none.length ? { id: 0, name: '근거 없음', ts: none, s: summarize(none) } : null };
 }
 function tagStatsHtml(ts) {
@@ -4748,6 +4760,7 @@ function tagStatsHtml(ts) {
   return `<h3 class="sec">근거별 성과</h3>
     <section class="panel">
       <div class="seg" id="sTagType">${TAG_TYPES.map(([k, l]) => `<button data-tt="${k}" class="${k === stTagType ? 'on' : ''}">${l} 근거</button>`).join('')}</div>
+      <div class="seg" id="sTagSort" style="margin-top:6px">${[['name', '🔤 시간봉 · 이름순'], ['count', '🔢 많이 쓴 순']].map(([k, l]) => `<button data-tsort="${k}" class="${k === stTagSort ? 'on' : ''}">${l}</button>`).join('')}</div>
       <p class="hint2">${loss ? '손실 근거(실수)마다 손익 합계 - 어떤 실수가 가장 비쌌는지.' : `${TAG_TYPES.find(([k]) => k === stTagType)[1]} 근거를 단 트레이드 ${tagged}건 / 전체 ${ts.length}건.`}
         한 트레이드에 근거가 여럿이면 각 근거에 모두 셉니다${$('sGroup').checked ? ' · 분할 진입은 묶은 거래들의 근거를 합쳐서' : ''}. 누르면 아래 트레이드 목록을 그 근거로 거릅니다.</p>
       ${rows.length ? rows.map(row).join('') : `<div class="empty" style="padding:10px">이 기간에 ${TAG_TYPES.find(([k]) => k === stTagType)[1]} 근거를 단 트레이드가 없습니다.</div>`}
@@ -4851,6 +4864,7 @@ $('sBody').addEventListener('click', (e) => {
   const m = e.target.closest('button[data-m]'); if (m) { stMode = m.dataset.m; renderStats(); return; }
   if (e.target.id === 'sMore') { stShow += 100; renderStats(); return; }
   const tt = e.target.closest('button[data-tt]'); if (tt) { stTagType = tt.dataset.tt; stTagPick = null; renderStats(); return; }
+  const tso = e.target.closest('button[data-tsort]'); if (tso) { stTagSort = tso.dataset.tsort; try { localStorage.setItem('stTagSort', stTagSort); } catch {} renderStats(); return; }
   if (e.target.id === 'sTagClear') { stTagPick = null; renderStats(); return; }
   const tp = e.target.closest('[data-tagpick]');
   if (tp) {

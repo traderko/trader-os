@@ -113,13 +113,34 @@ struct Tag {
     ty: String,
 }
 
+/// 근거 정렬 - 시간봉(5m · 1h …) 없는 것 먼저, 그다음 짧은 시간봉부터, 같은 시간봉 안에서는 이름 가나다 · abc 순
+/// (웹 index.html 의 tagCmp 와 같은 규칙)
+pub fn tag_key(name: &str) -> (u32, String, String) {
+    let n = name.trim();
+    let d = n.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if d > 0 && d < 5 {
+        let mut it = n[d..].chars();
+        if let Some(u) = it.next() {
+            let unit = match u.to_ascii_lowercase() { 'm' => 1, 'h' => 60, 'd' => 1440, 'w' => 10080, _ => 0 };
+            let rest = it.as_str();
+            if unit > 0 && !rest.trim().is_empty() {
+                if let Ok(k) = n[..d].parse::<u32>() {
+                    return (k.max(1) * unit, rest.trim().to_lowercase(), n.to_string());
+                }
+            }
+        }
+    }
+    (0, n.to_lowercase(), n.to_string())
+}
+
 fn tags_of(c: &Connection, types: &[&str]) -> Option<Vec<Tag>> {
     let mut st = c.prepare(&format!("SELECT id, name, type FROM trade_tags WHERE type IN ({}) ORDER BY type, id", qs(types.len()))).ok()?;
-    let v = st.query_map(params_from_iter(types.iter()), |r| Ok(Tag { id: r.get(0)?, name: r.get::<_, Option<String>>(1)?.unwrap_or_default(), ty: r.get(2)? })).ok()?
+    let mut v = st.query_map(params_from_iter(types.iter()), |r| Ok(Tag { id: r.get(0)?, name: r.get::<_, Option<String>>(1)?.unwrap_or_default(), ty: r.get(2)? })).ok()?
         .collect::<rusqlite::Result<Vec<_>>>().ok()?;
     if v.iter().any(|t| !["entry", "exit", "loss"].contains(&t.ty.as_str())) {
         return None;
     }
+    v.sort_by(|a, b| a.ty.cmp(&b.ty).then_with(|| tag_key(&a.name).cmp(&tag_key(&b.name))).then(a.id.cmp(&b.id)));
     Some(v)
 }
 
@@ -654,4 +675,15 @@ pub fn trusted(data: &Path, main_chat: &str, cid: &str) -> bool {
         }
     }
     chats.iter().any(|c| c == cid)
+}
+
+#[cfg(test)]
+mod tag_sort_tests {
+    use super::tag_key;
+    #[test]
+    fn order() {
+        let mut v = vec!["1hBOB", "KTR", "2mBOB", "5m기본더블비", "10/100p추가진입", "뇌동매매", "4h원비", "1h원비", "10mBOB", "5mBOB", "2h원비", "3m장기이평", "1h20이평"];
+        v.sort_by_key(|n| tag_key(n));
+        assert_eq!(v, vec!["10/100p추가진입", "KTR", "뇌동매매", "2mBOB", "3m장기이평", "5mBOB", "5m기본더블비", "10mBOB", "1h20이평", "1hBOB", "1h원비", "2h원비", "4h원비"]);
+    }
 }

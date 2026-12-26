@@ -315,7 +315,10 @@ async fn trade_tags(State(s): State<Shared>) -> Response {
                 "created_at": iso_utc(r.get::<_, Option<String>>(3)?),
             }))
         })?;
-        rows.collect::<rusqlite::Result<Vec<Value>>>()
+        let mut v = rows.collect::<rusqlite::Result<Vec<Value>>>()?;
+        // 근거 정렬 - 종류별 · 시간봉 없는 것 먼저 · 짧은 시간봉부터 · 이름순
+        v.sort_by_cached_key(|g| (g["type"].as_str().unwrap_or("").to_string(), crate::tgtag::tag_key(g["name"].as_str().unwrap_or("")), g["id"].as_i64().unwrap_or(0)));
+        Ok(v)
     })
     .await;
     match r {
@@ -688,7 +691,7 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 138] = [
+const ROUTES: [&str; 137] = [
     "POST /accounts",
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
@@ -735,7 +738,7 @@ const ROUTES: [&str; 138] = [
     "GET /journal",
     "GET /live/regime",
     "GET /live/retrace",
-    "GET /journal/rank", "GET /journal/periods",
+    "GET /journal/rank",
     "GET /live/{account_number}/check",
     "GET /backtest", "GET /backtest/{key}", "GET /trade-tags", "GET /trade-tags/usage",
     "GET /accounts/{number}/positions", "PUT /trade-tags/{id}",
@@ -2066,23 +2069,6 @@ async fn journal_rank(State(s): State<Shared>, axum::extract::Query(q): Q) -> Re
     }
 }
 
-/// 📈 GET /rs/journal/periods?days=&account_number=&money= - 잘한 시기 · 못한 시기 (src/jn.rs periods_json)
-async fn journal_periods(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
-    let (Some(days), Some(money)) = (q_int(&q, "days", 90), q_bool(&q, "money")) else { return err(StatusCode::UNPROCESSABLE_ENTITY, "days · money 가 숫자 · 참거짓이 아님") };
-    let aid = match q_int(&q, "account_number", 0) {
-        None => return err(StatusCode::UNPROCESSABLE_ENTITY, "account_number 가 숫자가 아님"),
-        Some(0) => None,
-        Some(a) => match account_id(&s, a.to_string()).await { Ok(v) => Some(v), Err(_) => return err(StatusCode::NOT_FOUND, "없는 계좌") },
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let now = if std::env::var("TRADEROS_DEBUG").ok().as_deref() == Some("1") { q.get("_now").and_then(|x| x.parse().ok()).unwrap_or(now) } else { now };
-    let data = s.data.clone();
-    match tokio::task::spawn_blocking(move || jn::periods_json(&data, days, aid, money, now)).await {
-        Ok(Some(v)) => Json(v).into_response(),
-        _ => err(StatusCode::INTERNAL_SERVER_ERROR, "시기를 계산하지 못했어요"),
-    }
-}
-
 /// 🕰 GET /rs/market/sessions?account_number= - 받은 거래 시간 · 3일 안 종료 (src/views.rs)
 async fn market_sessions(State(s): State<Shared>, axum::extract::Query(q): Q) -> Response {
     let Some(n) = q.get("account_number").cloned() else { return err(StatusCode::CONFLICT, "Python 이") };
@@ -3276,7 +3262,6 @@ fn app(state: Shared) -> Router {
         .route("/rs/mt5/positions/all", get(mt5_positions_all))
         .route("/rs/live/forecast", get(live_forecast))
         .route("/rs/journal/rank", get(journal_rank))
-        .route("/rs/journal/periods", get(journal_periods))
         .route("/rs/live/retrace", get(live_retrace))
         .route("/rs/live/regime", get(live_regime))
         .route("/rs/hook/tv", axum::routing::post(hook_tv))
