@@ -4917,6 +4917,7 @@ function ccWasmLoad() {
   })();
   return ccWasmP;
 }
+ccWasmLoad();
 async function ccShow() {
   await ccWasmLoad();
   const box = $('aCc');
@@ -5169,15 +5170,10 @@ function bmOpt() {
   return { bal: o.bal || 1000, mode: o.mode || 'fix', lg: o.lg || 0.01, ln: o.ln || 0.1, step: o.step || 1000, rat: o.rat || 'eq',
     xg: d0(o.xg, 1), xn: d0(o.xn, 10), rk: d0(o.rk, 5), rf: d0(o.rf, 0) };
 }
-function bmCalc() {
-  if (!$('bmOut')) return;
-  const num = (id, d) => { const x = parseFloat($(id).value); return x > 0 ? x : d; };
-  const z = (id) => { const x = parseFloat($(id).value); return x > 0 ? x : 0; };
-  const o = { bal: num('bmBal', 1000), mode: $('bmMode').value, lg: num('bmLg', 0.01), ln: num('bmLn', 0.1), step: num('bmStep', 1000), rat: $('bmRat').value,
-    xg: z('bmXg'), xn: z('bmXn'), rk: z('bmRk'), rf: z('bmRf') };
-  lsSet('traderos:btm', JSON.stringify(o));
-  document.querySelectorAll('.bmA').forEach((e) => { e.hidden = o.mode !== 'auto'; });
-  const v = bm.v || [], w = (k) => (o.rat === 'inc' ? k + 1 : 1);
+/* 🧪 자금 관리 계산 - Rust → 웹어셈블리 (rust/compound bm_run) 가 있으면 그걸로, 못 불러오면 bmSimJs (같은 답 - 시험으로 맞춤)
+   ev = [시각, 0 진입 / 1 청산, 거래 번호] (시각 순) · 결과 { bal, lo, ddp, deadE(깡통 난 ev 번호 · -1), done, capX, capR, lots{거래 번호: 랏} } */
+function bmSimJs(v, o, ev) {
+  const w = (k) => (o.rat === 'inc' ? k + 1 : 1);
   const base = (x) => (x.s === '나스닥' ? o.ln : o.lg), cs = (x) => (BM_SYM[x.s] || BM_SYM['골드']).cs;
   const fsU = (sn) => { const c = BM_SYM[sn] || BM_SYM['골드']; let L = 0; for (let j = 0; j < c.n; j++) L += (c.sl - c.g * j) * w(j); return L * c.cs; };   /* 1랏 · 다 체결 손절 $ */
   let capX = 0, capR = 0;
@@ -5193,20 +5189,54 @@ function bmCalc() {
     }
     return Math.round(lot * 100) / 100;
   };
-  const ev = [];
-  v.forEach((x, i) => { ev.push([x.t, 0, i]); ev.push([x.xt, 1, i]); });
-  ev.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
-  let bal = o.bal, pk = bal, lo = bal, ddp = 0, dead = '', mx = { '골드': 0, '나스닥': 0 }, done = 0;
+  let bal = o.bal, pk = bal, lo = bal, ddp = 0, deadE = -1, done = 0;
   const lots = {};
-  for (const [tm, k, i] of ev) {
-    const x = v[i];
-    if (k === 0) { lots[i] = lotOf(x, bal); mx[x.s] = Math.max(mx[x.s] || 0, lots[i]); continue; }
+  for (let e = 0; e < ev.length; e++) {
+    const [, k, i] = ev[e], x = v[i];
+    if (k === 0) { lots[i] = lotOf(x, bal); continue; }
     if (lots[i] == null) continue;
     const sd = x.d === '매수' ? 1 : -1;
     bal += x.f.reduce((a, f, j) => a + (x.x - f) * sd * w(j), 0) * lots[i] * cs(x);
     done++; pk = Math.max(pk, bal); lo = Math.min(lo, bal); ddp = Math.min(ddp, pk > 0 ? (bal - pk) / pk : 0);
-    if (bal <= 0) { dead = tm; break; }
+    if (bal <= 0) { deadE = e; break; }
   }
+  return { bal, lo, ddp, deadE, done, capX, capR, lots };
+}
+/* bm_run 입력 (rust/compound/src/lib.rs bm 설명과 같은 순서) */
+function bmPack(v, o, ev) {
+  const a = [o.bal, o.mode === 'auto' ? 1 : 0, o.lg, o.ln, o.step, o.rat === 'inc' ? 1 : 0, o.xg, o.xn, o.rk, o.rf];
+  for (const sn of ['골드', '나스닥']) { const c = BM_SYM[sn]; a.push(c.cs, c.n, c.sl, c.g, c.min); }
+  a.push(v.length, ev.length);
+  for (const x of v) { a.push(x.s === '나스닥' ? 1 : 0, x.d === '매수' ? 1 : -1, x.x, x.f.length); for (const f of x.f) a.push(f); }
+  for (const [, k, i] of ev) a.push(k, i);
+  return a;
+}
+function bmSimWasm(v, o, ev) {
+  const W = ccWasm, a = bmPack(v, o, ev);
+  new Float64Array(W.memory.buffer, W.buf(a.length), a.length).set(a);
+  const n = W.bm_run(), r = new Float64Array(W.memory.buffer, W.out_ptr(), n);
+  if (n < 7) return bmSimJs(v, o, ev);
+  const lots = {};
+  for (let i = 0; i < v.length; i++) if (!isNaN(r[7 + i])) lots[i] = r[7 + i];
+  return { bal: r[0], lo: r[1], ddp: r[2], deadE: r[3], done: r[4], capX: r[5], capR: r[6], lots };
+}
+function bmCalc() {
+  if (!$('bmOut')) return;
+  const num = (id, d) => { const x = parseFloat($(id).value); return x > 0 ? x : d; };
+  const z = (id) => { const x = parseFloat($(id).value); return x > 0 ? x : 0; };
+  const o = { bal: num('bmBal', 1000), mode: $('bmMode').value, lg: num('bmLg', 0.01), ln: num('bmLn', 0.1), step: num('bmStep', 1000), rat: $('bmRat').value,
+    xg: z('bmXg'), xn: z('bmXn'), rk: z('bmRk'), rf: z('bmRf') };
+  lsSet('traderos:btm', JSON.stringify(o));
+  document.querySelectorAll('.bmA').forEach((e) => { e.hidden = o.mode !== 'auto'; });
+  if (!ccWasmP) ccWasmLoad().then((W) => { if (W && W.bm_run) bmCalc(); });
+  const v = bm.v || [], w = (k) => (o.rat === 'inc' ? k + 1 : 1);
+  const ev = [];
+  v.forEach((x, i) => { ev.push([x.t, 0, i]); ev.push([x.xt, 1, i]); });
+  ev.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+  const r = ccWasm && ccWasm.bm_run ? bmSimWasm(v, o, ev) : bmSimJs(v, o, ev);
+  const { bal, lo, ddp, done, capX, capR } = r, dead = r.deadE >= 0 ? ev[r.deadE][0] : '';
+  const mx = { '골드': 0, '나스닥': 0 };
+  for (const i of Object.keys(r.lots)) { const x = v[i]; mx[x.s] = Math.max(mx[x.s] || 0, r.lots[i]); }
   const usd = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toLocaleString('en-US', { maximumFractionDigits: 0 });
   const ret = (bal - o.bal) / o.bal * 100;
   /* 다 체결되고 손절 한 번이면 (시작 랏) */
@@ -6156,7 +6186,21 @@ class TLPrim {
     });
   }
 }
-function tvAutoTL(cs) {
+/* 📈 자동 추세선 - Rust → 웹어셈블리 (rust/compound tl_run) 가 있으면 그걸로, 못 불러오면 tvAutoTLJs (같은 답 - 시험으로 맞춤) */
+function tvAutoTL(cs) { return ccWasm && ccWasm.tl_run ? tvAutoTLWasm(cs) : tvAutoTLJs(cs); }
+function tlPack(cs) {
+  const a = [LV_TL.L, LV_TL.R, LV_TL.max, LV_TL.brk, cs.length];
+  for (const c of cs) a.push(c.high, c.low, c.close);
+  return a;
+}
+function tvAutoTLWasm(cs) {
+  const W = ccWasm, a = tlPack(cs);
+  new Float64Array(W.memory.buffer, W.buf(a.length), a.length).set(a);
+  const n = W.tl_run(), r = new Float64Array(W.memory.buffer, W.out_ptr(), n), out = [];
+  for (let k = 0; k < r[0]; k++) { const b = 1 + k * 5; out.push({ side: r[b], i1: r[b + 1], p1: r[b + 2], i2: r[b + 3], p2: r[b + 4] }); }
+  return out;
+}
+function tvAutoTLJs(cs) {
   const n = cs.length, { L, R, max, brk } = LV_TL, out = [];
   const atr = tvRma(cs.map((c, i) => i ? Math.max(c.high - c.low, Math.abs(c.high - cs[i - 1].close), Math.abs(c.low - cs[i - 1].close)) : null), 14);   // ta.atr(14)
   let ph = null, pl = null;
