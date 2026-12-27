@@ -1290,6 +1290,19 @@ pub(crate) async fn entry_note(data: &Path, http: &reqwest::Client, aid: i64, sy
 static TV_RECENT: std::sync::Mutex<Vec<(String, f64)>> = std::sync::Mutex::new(Vec::new());
 const TV_DUP_SEC: f64 = 90.0;
 
+/// 웹훅 받은 기록 - data/tv_hook.log (시각 · 결과 · 내용 앞부분). token 은 절대 안 적음. 1MB 넘으면 .prev 로 넘김
+pub fn tv_log(data: &Path, msg: &str) {
+    use std::io::Write;
+    let p = data.join("tv_hook.log");
+    if std::fs::metadata(&p).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&p, data.join("tv_hook.prev.log"));
+    }
+    let line: String = msg.replace(['\r', '\n'], " ").chars().take(300).collect();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "[{}] {line}", &kst_iso_f(now_s())[..19].replace('T', " "));
+    }
+}
+
 /// token 확인 - None = 맞음 (그 뒤는 뒤에서)
 pub fn tv_secret(data: &Path) -> String {
     load(data).get("tv_secret").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default()
@@ -1345,6 +1358,7 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     let st = load(data);
     let src = st.get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into());
     if src != "tv" && src != "both" {
+        tv_log(data, &format!("안 보냄 - /매물대 알림원이 서버 계산 (트뷰 · 둘다로 바꿔야 함) | {}", raw.chars().take(120).collect::<String>()));
         return;
     }
     let d: Map<String, Value> = match serde_json::from_str::<Value>(raw) {
@@ -1357,6 +1371,7 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     };
     let txt = d.get("text").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str).unwrap_or_default().trim_matches(crate::tgset::py_space).to_string();
     if txt.is_empty() {
+        tv_log(data, "안 보냄 - 알림 내용이 비어 있음");
         return;
     }
     let wall = now_s();
@@ -1364,6 +1379,7 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
         let mut r = TV_RECENT.lock().unwrap();
         r.retain(|(_, t)| wall - t <= TV_DUP_SEC);
         if r.iter().any(|(k, _)| k == &txt) {
+            tv_log(data, &format!("안 보냄 - 90초 안에 같은 내용 (중복) | {}", txt.chars().take(120).collect::<String>()));
             return;
         }
         r.push((txt.clone(), wall));
@@ -1382,9 +1398,13 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
                 png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
             }
         }
-        if !crate::notify::push_photo(&nc, &title, &txt, &json!({"type": "tv_zone"}), None, png.as_deref()).await {
+        let ok = crate::notify::push_photo(&nc, &title, &txt, &json!({"type": "tv_zone"}), None, png.as_deref()).await;
+        if !ok {
             let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": txt, "type": "tv_zone"}), 30).await;
         }
+        tv_log(data, &format!("{} | {}", if ok { "텔레그램 보냄" } else { "텔레그램 보내기 실패 (Python 쪽으로 넘김)" }, txt.chars().take(160).collect::<String>()));
+    } else {
+        tv_log(data, &format!("안 보냄 - /매물대 알림이 꺼져 있음 | {}", txt.chars().take(120).collect::<String>()));
     }
     if let (Some(g), false) = (&group, side.is_empty()) {
         if st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {

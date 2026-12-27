@@ -3036,15 +3036,21 @@ async fn mt5_close(State(s): State<Shared>, Path((aid, ticket)): Path<(String, S
 
 /// 📍 POST /rs/hook/tv?token= - 트레이딩뷰 웹훅 (바로 답하고 알림은 뒤에서 - src/zn.rs tv_hook)
 async fn hook_tv(State(s): State<Shared>, axum::extract::Query(q): Q, body: axum::body::Bytes) -> Response {
+    let head: String = String::from_utf8_lossy(&body).chars().take(120).collect();
     if s.data.join("rust_tv.off").exists() {
+        zn::tv_log(&s.data, &format!("Python 으로 넘김 (rust_tv.off) | {head}"));
         return err(StatusCode::CONFLICT, "Python 이");
     }
     let secret = zn::tv_secret(&s.data);
     let tok = q.get("token").cloned().unwrap_or_default();
     let same = secret.len() == tok.len() && secret.bytes().zip(tok.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
     if secret.is_empty() || !same {
+        // token 값은 적지 않음 - 있었는지 · 길이만
+        let why = if secret.is_empty() { "서버에 token 이 없음 (/매물대 웹훅 먼저)".to_string() } else if tok.is_empty() { "주소에 token 이 없음".to_string() } else { format!("token 이 틀림 (보낸 것 {}자)", tok.chars().count()) };
+        zn::tv_log(&s.data, &format!("거절 - {why} | {head}"));
         return err(StatusCode::FORBIDDEN, "token 이 맞지 않습니다");
     }
+    zn::tv_log(&s.data, &format!("받음 | {head}"));
     let raw: String = String::from_utf8_lossy(&body).chars().take(4000).collect();
     let (data, http, py) = (s.data.clone(), s.http.clone(), py_base());
     let dnow: Option<f64> = q.get("_now").and_then(|x| x.parse().ok());
