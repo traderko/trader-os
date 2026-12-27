@@ -228,7 +228,7 @@ const ROOM_NAMES: [(&str, &str); 5] = [("reason", "📝 근거방"), ("tv", "�
 const FLOW_KINDS: [&str; 11] = ["oneway", "regime", "regime_brief", "edge_table", "double_pattern", "ma_touch", "retrace", "scenario", "forecast", "ktr_brief", "event"];
 
 fn kind_room(k: &str) -> Option<&'static str> {
-    if ["zone", "zone_tp", "tv_zone", "tv_zone_tp"].contains(&k) {
+    if ["zone", "zone_tp", "tv_zone", "tv_zone_tp", "tv_band"].contains(&k) {
         Some("tv")
     } else if FLOW_KINDS.contains(&k) {
         Some("flow")

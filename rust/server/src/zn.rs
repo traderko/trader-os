@@ -1391,16 +1391,26 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     let title = format!("📍 [트뷰] {} ", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() })
         + &if side.is_empty() { "알림".to_string() } else { format!("{side} 도착") };
     let nc = crate::notify::Ctx { data, http, py };
-    if crate::pyfmt::truthy(st.get("alert")) {
+    // 원비 · 더블비 (TOS 박스 kind wonbi* · dbb*) 는 매물대 도착과 따로 - /중요도 '매물대 · 120이평 도착' 을 꺼 둬도 옴 (📍 매물대방)
+    let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let typ = if kind.starts_with("wonbi") || kind.starts_with("dbb") { "tv_band" } else { "tv_zone" };
+    let title = if typ == "tv_band" {
+        format!("📈 [트뷰] {} {}", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() }, if kind.starts_with("wonbi") { "원비" } else { "더블비" })
+    } else {
+        title
+    };
+    if crate::notify::level_of(&stg, Some(typ)).as_deref() == Some("off") {
+        tv_log(data, &format!("안 보냄 - /중요도 '매물대 · 120이평 도착' 이 꺼짐 | {}", txt.chars().take(120).collect::<String>()));
+    } else if crate::pyfmt::truthy(st.get("alert")) {
         let mut png = None;
         if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) && !side.is_empty() {
             if let Some(g) = &group {
                 png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
             }
         }
-        let ok = crate::notify::push_photo(&nc, &title, &txt, &json!({"type": "tv_zone"}), None, png.as_deref()).await;
+        let ok = crate::notify::push_photo(&nc, &title, &txt, &json!({"type": typ}), None, png.as_deref()).await;
         if !ok {
-            let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": txt, "type": "tv_zone"}), 30).await;
+            let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": txt, "type": typ}), 30).await;
         }
         tv_log(data, &format!("{} | {}", if ok { "텔레그램 보냄" } else { "텔레그램 보내기 실패 (Python 쪽으로 넘김)" }, txt.chars().take(160).collect::<String>()));
     } else {
