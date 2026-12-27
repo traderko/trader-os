@@ -2275,6 +2275,21 @@ pub fn periods_json(data: &Path, days: i64, aid: Option<i64>, money: bool, now: 
         j["from"] = json!(iso_day(dlist[g.a]));
         j["to"] = json!(iso_day(dlist[g.b - 1]));
         j["ongoing"] = json!(g.ongoing);
+        // 차트로 볼 종목들 (묶음 많은 순) - 키 p_<시작일>_<끝일>_<계좌>_<종목>
+        let mut sy: Vec<(i64, String, usize, f64)> = vec![];
+        for k in g.a + 1..=g.b {
+            for x in &by_day[&dlist[k - 1]] {
+                match sy.iter_mut().find(|e| e.0 == x.account_id && e.1 == x.group) {
+                    Some(e) => { e.2 += 1; e.3 += x.val; }
+                    None => sy.push((x.account_id, x.group.clone(), 1, x.val)),
+                }
+            }
+        }
+        sy.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)).then(a.0.cmp(&b.0)));
+        let many_acc = sy.iter().any(|e| e.0 != sy[0].0);
+        let (fy, ty) = (iso_day(dlist[g.a]).replace('-', ""), iso_day(dlist[g.b - 1]).replace('-', ""));
+        j["syms"] = Value::Array(sy.iter().map(|(a, gg, n, v)| json!({"key": format!("p_{fy}_{ty}_{a}_{gg}"),
+            "label": if many_acc { format!("{} · {}", label_of(gg), acc_names(data, *a).1) } else { label_of(gg) }, "groups": n, "val": r2(*v)})).collect());
         periods.push(j);
     }
     let total_days = dlist.len();
@@ -2615,8 +2630,124 @@ async fn lead_m1(data: &Path, http: &reqwest::Client, st: &Value, aid: i64, g: &
     Some(cs)
 }
 
+/// 시기 차트 키 p_<시작일>_<끝일>_<계좌>_<종목> (날짜는 yyyymmdd) → (시작일, 끝일, 계좌, 종목)
+pub fn period_key(key: &str) -> Option<(i64, i64, i64, String)> {
+    let p: Vec<&str> = key.split('_').collect();
+    if p.len() != 5 || p[0] != "p" || p[4].is_empty() || !p[4].chars().all(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let day = |s: &str| if s.len() == 8 && all_digits(s) { parse_iso_day(&format!("{}-{}-{}", &s[..4], &s[4..6], &s[6..])) } else { None };
+    let (a, b) = (day(p[1])?, day(p[2])?);
+    let aid: i64 = if all_digits(p[3]) { p[3].parse().ok()? } else { return None };
+    if b < a || b - a > RANK_MAX_DAYS {
+        return None;
+    }
+    Some((a, b, aid, p[4].to_string()))
+}
+
+/// 시기 차트 봉 - 기간이 길면 굵은 봉으로 (1분봉은 1.5일 · 5분봉은 20일까지)
+fn period_tf(tf: &str, span: f64) -> &'static str {
+    let want = match tf { "1m" => 0, "5m" => 1, _ => 2 };
+    let need = if span <= 1.5 * 86400.0 { 0 } else if span <= 20.0 * 86400.0 { 1 } else { 2 };
+    ["1m", "5m", "1h"][want.max(need)]
+}
+
+/// 굵은 봉으로 최대 이익 · 최대 손실 (진입 봉 ~ 청산 봉)
+fn excursion_tf(r: &Row, bars: &[B], sec: f64) -> (f64, f64) {
+    let d = dir(&r.side);
+    let hs: Vec<&B> = bars.iter().filter(|c| c.t as f64 + sec > r.open && c.t as f64 <= r.close).collect();
+    if hs.is_empty() {
+        return (0.0, 0.0);
+    }
+    let hi = hs.iter().map(|c| c.h).fold(f64::NEG_INFINITY, f64::max);
+    let lo = hs.iter().map(|c| c.l).fold(f64::INFINITY, f64::min);
+    let fav = if d > 0.0 { hi - r.po } else { r.po - lo };
+    let adv = if d > 0.0 { r.po - lo } else { hi - r.po };
+    (0.0f64.max(fav), 0.0f64.max(adv))
+}
+
+/// 📈 잘한 · 못한 시기 하나를 차트로 (GET /journal/chart/p_…) - 그 시기 그 종목의 거래 전부를 한 차트에
+async fn period_chart(data: &Path, http: &reqwest::Client, key: &str, tf: &str, money: bool, now: f64) -> Result<Value, (u16, String)> {
+    let Some((d0, d1, aid, g)) = period_key(key) else { return Err((404, "잘못된 요청".into())) };
+    if !["1m", "5m", "1h"].contains(&tf) {
+        return Err((404, "잘못된 요청".into()));
+    }
+    let st = crate::settings::get(data).map_err(|_| (500, "설정을 읽지 못했어요".to_string()))?;
+    let mut sess_all: Vec<(i64, Vec<Tr>)> = vec![];
+    for d in d0..=d1 {
+        let (f, t) = day_range(d);
+        let tr = trades_for(data, &st, f, t, Some(aid)).ok_or((500, "거래를 읽지 못했어요".to_string()))?;
+        if let Some((_, ts)) = tr.into_iter().find(|x| x.0 == (aid, g.clone())) {
+            for s_ in sessions(&ts) {
+                sess_all.push((d, s_));
+            }
+        }
+    }
+    if sess_all.is_empty() {
+        return Err((404, "이 시기에 그 종목 거래가 없어요 (거래가 바뀌었으면 목록을 새로 여세요)".into()));
+    }
+    let t0 = sess_all.iter().flat_map(|(_, s)| s.iter().map(|x| x.open)).fold(f64::INFINITY, f64::min);
+    let t1 = sess_all.iter().flat_map(|(_, s)| s.iter().map(|x| x.close)).fold(f64::NEG_INFINITY, f64::max);
+    let tf = period_tf(tf, t1 - t0);
+    let sec = match tf { "1m" => 60.0, "5m" => 300.0, _ => 3600.0 };
+    let pad = sec * 40.0;
+    let end = now.min(t1 + pad);
+    let fail = |e: String| (502, format!("MT5 봉을 받지 못했어요 - MT5 가 켜져 있는지 봐 주세요 ({})", e.chars().take(80).collect::<String>()));
+    let cs: Vec<B> = if tf == "1m" {
+        lead_m1(data, http, &st, aid, &g, end, t0 - pad, now).await.ok_or_else(|| fail("1분봉".into()))?
+    } else {
+        to_b(&lead(http, aid, &g, tf, end, t0 - pad, sec, None).await.map_err(fail)?)
+    };
+    let csz = point_of(&st, &g);
+    let (mut out_rows, mut lines) = (vec![], vec![]);
+    let (mut tot, mut tot_r, mut r_ok, mut wins, mut losses) = (0.0f64, 0.0f64, true, 0, 0);
+    for (_, s_) in &sess_all {
+        let mut rs = rows(s_);
+        let rv = review(&g, s_, &mut rs, &[], csz, None, money);
+        let mul = r_of(1.0, rv.bal);
+        let pnl_s = fsum(s_.iter().map(|x| x.pnl));
+        tot += pnl_s;
+        match mul { Some(m) => tot_r += pnl_s * m, None => r_ok = false }
+        let st0 = s_.iter().map(|x| x.open).fold(f64::INFINITY, f64::min);
+        let w = rs.iter().filter(|r| r.pnl > 0.0).count();
+        let l = rs.iter().filter(|r| r.pnl < 0.0).count();
+        wins += w;
+        losses += l;
+        let first = out_rows.len() + 1;
+        for r in rs.iter() {
+            let (fav, adv) = if tf == "1m" { excursion(r, &cs) } else { excursion_tf(r, &cs, sec) };
+            let pnl = crate::settings::py_round(r.pnl, 2);
+            let pnl_v = if money { json!(pnl) } else { match mul { None => Value::Null, Some(x) => json!(crate::settings::py_round(pnl * x, 2)) } };
+            out_rows.push(json!({"n": out_rows.len() + 1, "side": r.side, "vol": crate::settings::py_round(r.vol, 2), "cnt": r.n, "open": r.open.trunc() as i64, "close": r.close.trunc() as i64,
+                                 "po": r.po, "pc": r.pc, "pnl": pnl_v, "pt": crate::settings::py_round((r.pc - r.po) * dir(&r.side), 2),
+                                 "fav": crate::settings::py_round(fav, 2), "adv": crate::settings::py_round(adv, 2), "x": crate::settings::py_round(r.x, 1), "over": r.over}));
+        }
+        let nums = if out_rows.len() > first { format!("#{first}~#{}", out_rows.len()) } else { format!("#{first}") };
+        let bad = rv.bad.filter(|b| !b.starts_with("묶음 손실"));
+        lines.push(format!("{} {nums} · {}건 · {w}승 {l}패 · {}{}", kst(st0, "%m/%d %H:%M"), s_.len(), pnl_txt(pnl_s, rv.bal, money).split(" (").next().unwrap_or(""),
+                           bad.map(|b| format!(" · 고칠 것: {b}")).unwrap_or_default()));
+    }
+    let sum = if money { format!("{}$", crate::live::fc(tot, 2, true)) } else if r_ok { format!("{:+.2}R", tot_r) } else { "R 생략 (잔고가 작은 묶음 있음)".into() };
+    lines.insert(0, format!("이 시기 {} · 묶음 {}개 · 줄 {}개 · {wins}승 {losses}패 · 합계 {sum}", label_of(&g), sess_all.len(), out_rows.len()));
+    let mut prev: Option<f64> = None;
+    let mut candles = vec![];
+    for c in &cs {
+        let o = match c.o { Some(o) => Some(o), None => if prev.is_some() { prev } else { c.c } };
+        candles.push(json!({"time": c.t, "open": o, "high": c.h, "low": c.l, "close": c.c}));
+        prev = c.c;
+    }
+    let boxes = if tf == "1h" { vec![] } else { ob_boxes(http, aid, &g, t0 - 86400.0, end).await.unwrap_or_default() };
+    Ok(json!({"group": g, "label": label_of(&g), "tf": tf, "digits": if g == "gold" || g == "oil" { 2 } else { 1 }, "boxes": boxes,
+              "t0": t0.trunc() as i64, "t1": t1.trunc() as i64, "candles": candles, "trades": out_rows, "levels": [],
+              "lines": lines, "good": Value::Null, "bad": Value::Null, "account": acc_names(data, aid).1, "bal": 0,
+              "unit": if money { "$" } else { "R" }, "offline": false, "period": true}))
+}
+
 /// 웹 GET /journal/chart/{key}?tf=&money= (journal.chart_data) - Err((상태, 글)) · Ok(None) = Python 이 (봉을 못 받음)
 pub async fn chart_json(data: &Path, http: &reqwest::Client, key: &str, tf: &str, money: bool, now: f64) -> Result<Option<Value>, (u16, String)> {
+    if key.starts_with("p_") {
+        return period_chart(data, http, key, tf, money, now).await.map(Some);
+    }
     let Some((before, after, sec)) = (match tf { "1m" => Some((3.0 * 3600.0, 2.0 * 3600.0, 60.0)), "5m" => Some((14.0 * 3600.0, 8.0 * 3600.0, 300.0)), "1h" => Some((10.0 * 86400.0, 3.0 * 86400.0, 3600.0)), _ => None }) else {
         return Err((404, "잘못된 요청".into()));
     };
@@ -2737,7 +2868,26 @@ pub async fn send_key(data: &Path, http: &reqwest::Client, tg: &reqwest::Client,
 
 #[cfg(test)]
 mod period_tests {
-    use super::zigzag;
+    use super::{period_key, period_tf, zigzag};
+
+    #[test]
+    fn pkey() {
+        assert!(period_key("p_20261201_20261210_1_nasdaq").is_some());
+        assert_eq!(period_key("p_20261201_20261210_2_gold").map(|x| (x.1 - x.0, x.2, x.3)), Some((9, 2, "gold".to_string())));
+        assert!(period_key("p_20261210_20261201_1_nasdaq").is_none());
+        assert!(period_key("p_20261301_20261310_1_nasdaq").is_none());
+        assert!(period_key("p_20261201_20261210_x_nasdaq").is_none());
+        assert!(period_key("p_20261201_20261210_1_Nas").is_none());
+        assert!(period_key("20261201_1_nasdaq_1_2_3").is_none());
+    }
+
+    #[test]
+    fn ptf() {
+        assert_eq!(period_tf("1m", 3600.0), "1m");
+        assert_eq!(period_tf("1m", 3.0 * 86400.0), "5m");
+        assert_eq!(period_tf("5m", 30.0 * 86400.0), "1h");
+        assert_eq!(period_tf("1h", 3600.0), "1h");
+    }
 
     fn legs(c: &[f64], thr: f64) -> Vec<(bool, usize, usize, bool)> {
         zigzag(c, thr).iter().map(|l| (l.good, l.a, l.b, l.ongoing)).collect()

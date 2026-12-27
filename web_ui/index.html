@@ -268,6 +268,7 @@
   .pd .pdtbl th, .pd .pdtbl td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }
   .pd .pdtbl td.num, .pd .pdtbl th.num { text-align: right; }
   .pd .pdit { border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 16px; line-height: 1.55; background: var(--card); cursor: pointer; }
+  .pdit .pdbtn { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .pdit .pdbtn .btn { font-size: 15px; } .pdit .pdbtn small { opacity: .75; font-size: 13px; }
   .pd .pdit:hover { outline: 2px solid var(--accent); }
   .pd .pdit.good { border-left-color: var(--up, #26a69a); } .pd .pdit.bad { border-left-color: var(--down, #ef5350); }
   .pd .pdit .v { font-size: 20px; font-weight: 800; margin-right: 8px; }
@@ -5858,7 +5859,8 @@ let jvPane = store.get('jvPane', 'trades');
 function jvSeg() {
   return `<div class="jvseg"><button data-p="trades" class="${jvPane === 'trades' ? 'on' : ''}">거래내역 ${jv.data ? jv.data.trades.length : ''}</button>`
     + `<button data-p="rules" class="${jvPane === 'rules' ? 'on' : ''}">규칙 점검</button></div>`
-    + (jv.data && jv.data.offline ? '<div class="m">⚠️ MT5 가 꺼져 있어 저장된 1분봉으로 그렸어요 (시가는 직전 종가 · 매물대 없음). MT5 를 켜면 원래대로.</div>' : '');
+    + (jv.data && jv.data.offline ? '<div class="m">⚠️ MT5 가 꺼져 있어 저장된 1분봉으로 그렸어요 (시가는 직전 종가 · 매물대 없음). MT5 를 켜면 원래대로.</div>' : '')
+    + (jv.data && jv.data.period && jv.data.tf !== jv.tf ? `<div class="m">기간이 길어 ${{ '5m': '5분', '1h': '1시간' }[jv.data.tf] || jv.data.tf}봉으로 그렸어요</div>` : '');
 }
 function jvSummary(sel) {
   const d = jv.data; if (!d) return;
@@ -5868,7 +5870,7 @@ function jvSummary(sel) {
       + '<br><span class="m">봉을 누르면 그 봉의 거래 · 두 손가락(휠)로 확대 · 끌어서 이동</span>';
     return;
   }
-  const f = (v) => v.toFixed(d.digits), hm = (t) => new Date(t * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
+  const f = (v) => v.toFixed(d.digits), hm = (t) => (d.period ? new Date(t * 1000).toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit', timeZone: 'Asia/Seoul' }).replace(/\.\s*/g, '/').replace(/\/$/, '') + ' ' : '') + new Date(t * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
   const sel_ = new Set(sel || []);
   $('jvInfo').innerHTML = jvSeg() + '<div class="jvtbw"><table class="jvtb"><tr><th>#</th><th>진입 → 청산</th><th>방향 · 랏</th><th>진입가</th><th>청산가</th><th>' + (d.unit === 'R' ? 'R' : '손익 $') + '</th><th>pt</th><th>최대 이익</th><th>최대 손실</th><th>1% 대비</th></tr>'
     + d.trades.map((r) => `<tr data-n="${r.n}" class="${sel_.has(r.n) ? 'sel' : ''}"><td>#${r.n}</td><td>${hm(r.open)} → ${hm(r.close)}</td>`
@@ -5904,6 +5906,7 @@ async function jvLoad() {
   let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf + (jrMoney ? '&money=1' : '')); } catch (e) { $('jvInfo').textContent = e.message; return; }
   if (tok !== jv.key + jv.tf || $('jv').hidden) return;
   jv.data = d;
+  if (d.tf !== jv.tf) document.querySelectorAll('#jvTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === d.tf));
   jvSubKill();
   if (jv.chart) { jv.chart.remove(); jv.chart = null; }
   jv.prim = null;
@@ -7624,19 +7627,29 @@ async function pdLoad() {
     + row('방향', side(g), side(b))
     + row('시간대', hr(g), hr(b))
     + row('많이 쓴 근거', tg(g, 4), tg(b, 4)) + `</table>`;
-  const card = (p) => `<div class="pdit ${p.kind}" data-day="${esc(p.from)}"><span class="v ${p.kind === 'good' ? 'rkg' : 'rkb'}">${p.kind === 'good' ? '👍' : '👎'} ${u(p.val)}</span>`
+  const pdTitle = (p, sy) => `${p.kind === 'good' ? '👍 잘한' : '👎 못한'} 시기 ${md(p.from)} ~ ${md(p.to)} · ${sy.label}`;
+  const card = (p) => { const sy = p.syms || [], top = sy[0];
+    return `<div class="pdit ${p.kind}" data-day="${esc(p.from)}"${top ? ` data-key="${esc(top.key)}" data-title="${esc(pdTitle(p, top))}"` : ''}><span class="v ${p.kind === 'good' ? 'rkg' : 'rkb'}">${p.kind === 'good' ? '👍' : '👎'} ${u(p.val)}</span>`
     + `<b>${md(p.from)} ~ ${md(p.to)}</b>${p.ongoing ? ' (지금)' : ''} · 거래한 날 ${p.days}일<br>`
-    + `<span class="m">묶음 ${p.groups}개 · ${p.trades}건 · 승률 ${Math.round(p.win_rate)}% · 묶음 평균 랏 ${p.vol_avg.toFixed(2)} · ${side(p)} · ${p.tags && p.tags.length ? '근거 ' + tg(p, 3) : '근거 없음'}</span></div>`;
+    + `<span class="m">묶음 ${p.groups}개 · ${p.trades}건 · 승률 ${Math.round(p.win_rate)}% · 묶음 평균 랏 ${p.vol_avg.toFixed(2)} · ${side(p)} · ${p.tags && p.tags.length ? '근거 ' + tg(p, 3) : '근거 없음'}</span>`
+    + `<div class="pdbtn">${sy.map((x) => `<button class="btn small" data-key="${esc(x.key)}" data-title="${esc(pdTitle(p, x))}">📈 ${esc(x.label)} 차트 <small>묶음 ${x.groups}개 · ${u(x.val)}</small></button>`).join('')}`
+    + `<button class="btn small ghost" data-jday="${esc(p.from)}">📒 첫날 일지</button></div></div>`; };
   $('pdBody').innerHTML = `<div class="pdsum">${d.from} ~ ${d.to} · 거래한 날 ${d.trading_days}일 · 👍 잘한 시기 ${goods.length}번 · 👎 못한 시기 ${bads.length}번</div>`
     + `<div class="pdchart">${pdChart(d)}</div>` + tbl
     + `<h3>시기 (최근 것이 위)</h3>${d.periods.slice().reverse().map(card).join('')}`
     + `<div class="rksum">날마다 더한 누적(${d.money ? '금액' : 'R'})에서 크게 오른 구간 = 잘한 시기 · 크게 내린 구간 = 못한 시기 (작은 흔들림 ${u(d.thr).replace('+', '')} 미만은 무시) · 쉬는 날은 빼고 거래한 날만`
-    + `${d.skipped ? ` · 잔고가 작아 R 이 없는 묶음 ${d.skipped}개 뺌` : ''}<br>시기를 누르면 그 시기 첫날 일지로 가요</div>`;
+    + `${d.skipped ? ` · 잔고가 작아 R 이 없는 묶음 ${d.skipped}개 뺌` : ''}<br>시기를 누르면 그 시기 거래를 차트로 (진입 · 청산 자리) · 종목이 여럿이면 버튼으로 골라요</div>`;
 }
 $('jrPeriod').onclick = () => { const p = $('pd'); p.hidden = !p.hidden; if (!p.hidden) pdLoad(); };
 $('pdClose').onclick = () => { $('pd').hidden = true; };
 $('pdDays').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; pdDays = +b.dataset.v; store.set('pdDays', pdDays); pdLoad(); };
-$('pdBody').onclick = (e) => { const it = e.target.closest('.pdit'); if (!it) return; jrDay = it.dataset.day; loadJournal(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+$('pdBody').onclick = (e) => {
+  const it = e.target.closest('.pdit'); if (!it) return;
+  const jd = e.target.closest('button[data-jday]');
+  if (jd) { jrDay = jd.dataset.jday; loadJournal(); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  const b = e.target.closest('button[data-key]') || (it.dataset.key ? it : null);
+  if (b) jvOpen(b.dataset.key, b.dataset.title);
+};
 $('cpClose').onclick = cpHide;
 $('cpMake').onclick = cpMake;
 $('cpPhoto').checked = !!store.get('cpPhoto', false);
