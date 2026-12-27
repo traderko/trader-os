@@ -421,8 +421,9 @@
   .jvbar button.on { background: #2962FF; border-color: #2962FF; color: #fff; }
   #jvChart { flex: 1; min-height: 0; position: relative; }
   #jvSubs { display: flex; flex-direction: column; flex: none; } #jvSubs[hidden] { display: none; }
-  .jvsub { height: 14vh; min-height: 80px; border-top: 2px solid #2A2E39; position: relative; }
-  @media (max-width: 600px) { .jvsub { height: 11vh; } }
+  .jvsub { height: 11vh; min-height: 64px; border-top: 2px solid #2A2E39; position: relative; }
+  @media (max-width: 600px) { .jvsub { height: 9vh; } }
+  #jvOsc.on { background: #2962FF; color: #fff; border-color: #2962FF; }
   .jvsub::before { content: attr(data-n); position: absolute; left: 8px; top: 4px; z-index: 3; font-size: 13px; color: #8A8F9C; pointer-events: none; }
   #jvInfo { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid #2A2E39; font-size: 14px; line-height: 1.55; max-height: 30vh; overflow: auto; }
   #jvInfo .u { color: #26C281; } #jvInfo .d { color: #F23645; } #jvInfo .m { color: #8A8F9C; }
@@ -1330,6 +1331,7 @@
   <div class="jvbar">
     <b id="jvTitle">차트</b>
     <span id="jvTf"><button data-tf="1m">1분</button> <button data-tf="5m">5분</button> <button data-tf="1h">1시간</button></span>
+    <button id="jvOsc" title="1시간봉 아래 RSI · DI 보조지표 켜기 · 끄기 (끄면 차트가 커짐)" hidden>RSI · DI</button>
     <button id="jvFit" title="이 묶음 거래 구간으로 맞추기">↔ 거래 구간</button>
     <button id="jvAll" title="받은 봉 전체 보기">전체</button>
     <button id="jvClose">✕ 닫기</button>
@@ -5730,7 +5732,7 @@ $('jrBody').addEventListener('click', async (e) => {
 //   확대 · 이동 · 십자선 · 1분/5분/1시간 · 진입 ▲▼ · 청산 ● · 점선 = 진입→청산 · 20/120 이평 · 볼린저 20,2(종가) · 4,4(시가) · 주요 가격선
 //   봉을 누르면 그 봉의 거래 내용 · 빈 곳을 누르면 규칙 점검
 const KST_SEC = 9 * 3600;
-let jv = { key: null, tf: store.get('jvTf', '5m'), chart: null, data: null, ro: null, subs: {} };
+let jv = { key: null, tf: store.get('jvTf', '5m'), chart: null, data: null, ro: null, subs: {}, osc: store.get('jvOsc', false) === true, loadedKey: null, sel: [] };
 function lwcLoad() {
   if (window.LightweightCharts) return Promise.resolve();
   return new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'vendor/lightweight-charts.js'; sc.onload = ok; sc.onerror = () => no(new Error('차트 라이브러리를 못 불러왔어요')); document.head.append(sc); });
@@ -5871,7 +5873,8 @@ function jvSummary(sel) {
     return;
   }
   const f = (v) => v.toFixed(d.digits), hm = (t) => (d.period ? new Date(t * 1000).toLocaleDateString('ko-KR', { month: '2-digit', day: '2-digit', timeZone: 'Asia/Seoul' }).replace(/\.\s*/g, '/').replace(/\/$/, '') + ' ' : '') + new Date(t * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Seoul' });
-  const sel_ = new Set(sel || []);
+  jv.sel = (sel || []).slice();
+  const sel_ = new Set(jv.sel);
   $('jvInfo').innerHTML = jvSeg() + '<div class="jvtbw"><table class="jvtb"><tr><th>#</th><th>진입 → 청산</th><th>방향 · 랏</th><th>진입가</th><th>청산가</th><th>' + (d.unit === 'R' ? 'R' : '손익 $') + '</th><th>pt</th><th>최대 이익</th><th>최대 손실</th><th>1% 대비</th></tr>'
     + d.trades.map((r) => `<tr data-n="${r.n}" class="${sel_.has(r.n) ? 'sel' : ''}"><td>#${r.n}</td><td>${hm(r.open)} → ${hm(r.close)}</td>`
       + `<td class="${r.side === 'BUY' ? 'u' : 'd'}">${r.side} ${r.vol}${r.cnt > 1 ? ` (${r.cnt}건)` : ''}</td><td>${f(r.po)}</td><td>${f(r.pc)}</td>`
@@ -5881,7 +5884,7 @@ function jvSummary(sel) {
   if (sel_.size) { const tr = $('jvInfo').querySelector('tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' }); }
 }
 $('jvInfo').addEventListener('click', (e) => {
-  const b = e.target.closest('.jvseg button'); if (b) { jvPane = b.dataset.p; store.set('jvPane', jvPane); return jvSummary(); }
+  const b = e.target.closest('.jvseg button'); if (b) { jvPane = b.dataset.p; store.set('jvPane', jvPane); return jvSummary(jv.sel); }
   const tr = e.target.closest('tr[data-n]'); if (!tr || !jv.data || !jv.chart) return;
   const r = jv.data.trades.find((x) => x.n === Number(tr.dataset.n)); if (!r) return;
   const sec = { '1m': 60, '5m': 300, '1h': 3600 }[jv.data.tf], bt = (t) => Math.floor(t / sec) * sec + KST_SEC, span = Math.max(sec * 20, bt(r.close) - bt(r.open));
@@ -5902,10 +5905,16 @@ function jvTradeInfo(ts) {
 async function jvLoad() {
   const tok = jv.key + jv.tf;
   document.querySelectorAll('#jvTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === jv.tf));
-  $('jvInfo').textContent = '불러오는 중…';
-  let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf + (jrMoney ? '&money=1' : '')); } catch (e) { $('jvInfo').textContent = e.message; return; }
+  /* 같은 묶음에서 봉만 바꿀 때는 아래 표 · 고른 줄 · 스크롤 · 보던 시간 구간을 그대로 둠 */
+  const same = jv.loadedKey === jv.key && !!jv.data;
+  let range = null; if (same && jv.chart) { try { range = jv.chart.timeScale().getVisibleRange(); } catch {} }
+  const keep = same ? { top: $('jvInfo').scrollTop, sel: (jv.sel || []).slice(), range } : null;
+  if (!same) $('jvInfo').textContent = '불러오는 중…'; else $('jvTf').style.opacity = '.5';
+  let d; try { await lwcLoad(); d = await api('/journal/chart/' + jv.key + '?tf=' + jv.tf + (jrMoney ? '&money=1' : '')); }
+  catch (e) { $('jvTf').style.opacity = ''; if (same) toast(e.message, true); else $('jvInfo').textContent = e.message; return; }
+  $('jvTf').style.opacity = '';
   if (tok !== jv.key + jv.tf || $('jv').hidden) return;
-  jv.data = d;
+  jv.data = d; jv.loadedKey = jv.key;
   if (d.tf !== jv.tf) document.querySelectorAll('#jvTf button').forEach((b) => b.classList.toggle('on', b.dataset.tf === d.tf));
   jvSubKill();
   if (jv.chart) { jv.chart.remove(); jv.chart = null; }
@@ -5947,12 +5956,19 @@ async function jvLoad() {
   mk.sort((a, b) => a.time - b.time);
   cand.setMarkers(mk);
   const pad = sec * 30;
-  try { ch.timeScale().setVisibleRange({ from: bt(d.t0) - pad, to: bt(d.t1) + pad }); } catch { ch.timeScale().fitContent(); }
+  try { if (keep && keep.range) ch.timeScale().setVisibleRange(keep.range); else ch.timeScale().setVisibleRange({ from: bt(d.t0) - pad, to: bt(d.t1) + pad }); } catch { ch.timeScale().fitContent(); }
   ch.subscribeClick((p) => { if (jv.prim && p && jv.prim.click(p.point)) return; if (p && p.time) jvTradeInfo(p.time); else jvSummary(); });
   if (jv.ro) jv.ro.disconnect();
   jv.ro = new ResizeObserver(() => ch.applyOptions({ width: el.clientWidth, height: el.clientHeight })); jv.ro.observe(el);
+  jv.cand = cand; jv.cs = cs;
+  $('jvOsc').hidden = d.tf !== '1h'; $('jvOsc').classList.toggle('on', jv.osc);
   jvSubBuild(ch, cand, cs);
-  jvSummary();
+  if (keep && keep.range) requestAnimationFrame(() => { if (jv.chart === ch) { try { ch.timeScale().setVisibleRange(keep.range); } catch {} } });
+  if (keep) {
+    const ns = new Set(d.trades.map((r) => r.n));
+    jvSummary(keep.sel.filter((n) => ns.has(n)));
+    $('jvInfo').scrollTop = keep.top;
+  } else jvSummary();
 }
 // 폰 뒤로가기 = 차트만 닫기 (열 때 방문 기록을 하나 넣어 둠 - 안 그러면 사이트를 나가 버림)
 function jvOpen(key, title) {
@@ -5960,7 +5976,7 @@ function jvOpen(key, title) {
   if (!(history.state && history.state.jv)) { try { history.pushState({ jv: 1 }, '', '#jr/chart'); } catch {} }
   jvLoad();
 }
-function jvShut() { $('jv').hidden = true; document.body.style.overflow = ''; jvSubKill(); if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
+function jvShut() { jv.loadedKey = null; jv.sel = []; $('jv').hidden = true; document.body.style.overflow = ''; jvSubKill(); if (jv.chart) { jv.chart.remove(); jv.chart = null; } if (jv.ro) jv.ro.disconnect(); }
 window.addEventListener('popstate', () => { if (!$('jv').hidden) jvShut(); });
 window.addEventListener('popstate', () => {    /* 백테스트 → 실시간 차트에서 뒤로가기 */
   if (!bt.back || !$('jv').hidden) return;
@@ -5970,6 +5986,10 @@ window.addEventListener('popstate', () => {    /* 백테스트 → 실시간 차
 });
 window.addEventListener('hashchange', () => { if (!$('jv').hidden && location.hash !== '#jr/chart') jvShut(); });
 $('jvClose').onclick = () => { if (history.state && history.state.jv) history.back(); else jvShut(); };
+$('jvOsc').onclick = () => {
+  jv.osc = !jv.osc; store.set('jvOsc', jv.osc); $('jvOsc').classList.toggle('on', jv.osc);
+  if (jv.chart && jv.cand && jv.cs) jvSubBuild(jv.chart, jv.cand, jv.cs);
+};
 $('jvTf').onclick = (e) => { const b = e.target.closest('button[data-tf]'); if (b && b.dataset.tf !== jv.tf) { jv.tf = b.dataset.tf; store.set('jvTf', jv.tf); jvLoad(); } };
 $('jvFit').onclick = () => { const d = jv.data; if (!d || !jv.chart) return; const sec = { '1m': 60, '5m': 300, '1h': 3600 }[d.tf]; jv.chart.timeScale().setVisibleRange({ from: Math.floor(d.t0 / sec) * sec + KST_SEC - sec * 30, to: Math.floor(d.t1 / sec) * sec + KST_SEC + sec * 30 }); };
 $('jvAll').onclick = () => jv.chart && jv.chart.timeScale().fitContent();
@@ -6151,7 +6171,7 @@ function jvSubKill() {
 }
 function jvSubBuild(a, cand, cs) {
   jvSubKill();
-  if (jv.tf !== '1h' || !cs.length) return;
+  if (!jv.data || jv.data.tf !== '1h' || !jv.osc || !cs.length) return;
   $('jvSubs').hidden = false;
   const LW = window.LightweightCharts;
   for (const k of ['rsi', 'di']) {
