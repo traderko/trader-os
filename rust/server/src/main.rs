@@ -4234,6 +4234,8 @@ async fn main() {
         tokio::spawn(fc::run(data.clone(), http.clone(), py.clone()));
         // 🧭 장 성격 신호 · 브리핑 (src/rg.rs) - data/rust_regime.off 가 있으면 안 함
         tokio::spawn(rg::run(data.clone(), http.clone(), py.clone()));
+        // 🧱 120이평 구간: 2개 이상 체결되면 첫 진입 TP 도 첫 진입가로 - 일괄 익절 (src/gp.rs) - data/rust_ma120_tp.off 가 있으면 안 함
+        tokio::spawn(gp::ma120_tp_loop(data.clone(), http.clone()));
         // 📍 매물대 지지 · 저항 도착 알림 (src/zn.rs) - data/rust_zones.off 가 있으면 안 함
         tokio::spawn(zn::run(data.clone(), http.clone(), py.clone()));
         // 📊 더캔이지추격깨 우위표 (src/et.rs) - data/rust_edge.off 가 있으면 안 함

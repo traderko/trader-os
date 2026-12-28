@@ -1336,3 +1336,43 @@ pub(crate) async fn apply_sltp(http: &reqwest::Client, aid: i64, field: &str, ti
     (ok, failed)
 }
 
+
+
+// ── 🧱 120이평 구간 일괄 익절 맞추기 ──
+//   2개 이상 체결되면 전부 첫 진입가에서 익절 (백테스트 · 미리보기 표 그대로) - 리밋들은 주문 때 TP 가 첫 진입가지만
+//   첫 진입 포지션 TP 는 +1칸에 남아 있어서 단계적으로 익절됨 → 10초마다 워커 /grid/sync_tp 로 첫 진입 TP 도 첫 진입가로 맞춤
+//   data/rust_ma120_tp.off 가 있으면 안 함 · 바꾼 것은 logs/ma120_tp.log 에
+pub async fn ma120_tp_loop(data: std::path::PathBuf, http: reqwest::Client) {
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    loop {
+        if !data.join("rust_ma120_tp.off").exists() {
+            let ids: Vec<i64> = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .ok()
+                .and_then(|c| {
+                    let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+                    let mut q = c.prepare("SELECT id FROM accounts").ok()?;
+                    let v = q.query_map([], |r| r.get::<_, i64>(0)).ok()?.filter_map(|x| x.ok()).collect::<Vec<_>>();
+                    Some(v)
+                })
+                .unwrap_or_default();
+            for aid in ids {
+                let url = format!("http://127.0.0.1:{}/grid/sync_tp", crate::WORKER_PORT_BASE + aid);
+                let Ok(Ok(r)) = tokio::time::timeout(std::time::Duration::from_secs(8), http.post(&url).json(&json!({})).send()).await else { continue };
+                if !r.status().is_success() {
+                    continue;
+                }
+                let Ok(v) = r.json::<Value>().await else { continue };
+                let Some(ch) = v.get("changed").and_then(|c| c.as_array()).filter(|c| !c.is_empty()) else { continue };
+                use std::io::Write;
+                let logs = data.parent().map(|p| p.join("logs")).unwrap_or_else(|| data.join("logs"));
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("ma120_tp.log")) {
+                    for c in ch {
+                        let _ = writeln!(f, "[{}] 계좌 {aid} · {} 포지션 {} TP {} → {} {}", &crate::lock::kst_iso(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0))[..19], c["symbol"].as_str().unwrap_or(""), c["ticket"],
+                                         c["from"], c["tp"], if c["ok"].as_bool() == Some(true) { "맞춤" } else { "실패" });
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    }
+}

@@ -5,6 +5,7 @@
 #
 #   POST /grid/place   {symbol, side, ktr, lots[], stop_dist, sl?, magic, comment, tp_first?, tp_rest_first?}  sl 이 있으면 그 손절가 그대로
 #                      🧱 120이평 구간 (services/grid.py MA120): tp_first = 첫 진입 TP 거리 · tp_rest_first = 리밋들 TP 를 첫 진입가로
+#   POST /grid/sync_tp  🧱 120이평 구간: 2개 이상 체결되면 첫 진입 포지션 TP 도 첫 진입가로 - 전부 한 포지션처럼 일괄 익절 (Rust 가 10초마다 부름)
 #   GET  /grid/list    진행 중인 구간매매 (magic 71700000~71799999) - 포지션·대기 주문 묶어서
 #   POST /grid/close   {magic, pending_only} 대기 주문 취소 (+ 포지션 청산)
 #   POST /grid/market  {symbol, side, lot, sl?}  랏만 넣고 바로 시장가 (웹 ⚡ 실시간 차트) - magic 0 = 직접 거래와 같게 (자동손절 · 비중 알림 그대로)
@@ -115,6 +116,37 @@ async def place(request: Request, body: dict):
         return {"symbol": name, "side": "buy" if buy else "sell", "entry": entry, "fill": fill, "sl": sl,
                 "magic": magic, "placed": placed, "failed": failed, "digits": d,
                 **({"tp_first": round(fill + (-sgn) * tp_first, d)} if tp_first > 0 else {})}
+
+    return await asyncio.to_thread(run)
+
+
+@router.post("/sync_tp")
+async def grid_sync_tp(request: Request):
+    """🧱 120이평 구간: 2개 이상 체결된 구간은 모든 포지션 TP 를 첫 진입가로 맞춤 (첫 진입 TP 가 +1칸에 남아 단계적으로 익절되지 않게)"""
+    state = _state(request)
+    mt5 = state.mt5
+
+    def run():
+        groups: dict[int, list] = {}
+        for p in mt5.positions_get() or []:
+            if MAGIC_LO <= p.magic <= MAGIC_HI and (p.comment or "").startswith("MA120"):
+                groups.setdefault(p.magic, []).append(p)
+        changed = []
+        for magic, ps in groups.items():
+            if len(ps) < 2:
+                continue
+            first = next((p for p in ps if (p.comment or "").strip() == "MA120 1"), None) or min(ps, key=lambda p: (p.time_msc, p.ticket))
+            info = mt5.symbol_info(first.symbol)
+            d = info.digits if info else 2
+            pt = info.point if info else 0.01
+            tp = round(first.price_open, d)
+            for p in ps:
+                if abs((p.tp or 0.0) - tp) > pt / 2:
+                    r = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "symbol": p.symbol, "position": p.ticket, "sl": p.sl, "tp": tp})
+                    changed.append({"magic": magic, "ticket": p.ticket, "symbol": p.symbol, "from": p.tp, "tp": tp,
+                                    "ok": r is not None and r.retcode == mt5.TRADE_RETCODE_DONE,
+                                    "error": "" if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE else f"{getattr(r, 'retcode', '?')} {getattr(r, 'comment', '')}"})
+        return {"changed": changed}
 
     return await asyncio.to_thread(run)
 
