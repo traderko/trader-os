@@ -5206,7 +5206,7 @@ function bmOpt() {
   return { bal: o.bal || 1000, mode: o.mode || 'fix', lg: o.lg || 0.01, ln: o.ln || 0.1, step: o.step || 1000, rat: o.rat || 'eq',
     xg: d0(o.xg, 1), xn: d0(o.xn, 10), rk: d0(o.rk, 5), rf: d0(o.rf, 0) };
 }
-/* 🧪 자금 관리 계산 - Rust → 웹어셈블리 (rust/compound bm_run) 가 있으면 그걸로, 못 불러오면 bmSimJs (같은 답 - 시험으로 맞춤)
+/* 🧪 자금 관리 계산 - 자바스크립트 (웹어셈블리로 옮겨 봤지만 데이터 넘기는 비용이 더 커서 되돌림, 2026-12-28)
    ev = [시각, 0 진입 / 1 청산, 거래 번호] (시각 순) · 결과 { bal, lo, ddp, deadE(깡통 난 ev 번호 · -1), done, capX, capR, lots{거래 번호: 랏} } */
 function bmSimJs(v, o, ev) {
   const w = (k) => (o.rat === 'inc' ? k + 1 : 1);
@@ -5238,26 +5238,6 @@ function bmSimJs(v, o, ev) {
   }
   return { bal, lo, ddp, deadE, done, capX, capR, lots };
 }
-/* bm_run 입력 (rust/compound/src/lib.rs bm 설명과 같은 순서) */
-function bmPack(v, o, ev) {
-  const a = [o.bal, o.mode === 'auto' ? 1 : 0, o.lg, o.ln, o.step, o.rat === 'inc' ? 1 : 0, o.xg, o.xn, o.rk, o.rf];
-  for (const sn of ['골드', '나스닥']) { const c = BM_SYM[sn]; a.push(c.cs, c.n, c.sl, c.g, c.min); }
-  a.push(v.length, ev.length);
-  for (const x of v) { a.push(x.s === '나스닥' ? 1 : 0, x.d === '매수' ? 1 : -1, x.x, x.f.length); for (const f of x.f) a.push(f); }
-  for (const [, k, i] of ev) a.push(k, i);
-  return a;
-}
-/* buf 가 메모리를 늘리면 그 전 memory.buffer 는 못 씀 - 칸을 먼저 받은 뒤에 배열을 만듦 */
-function bmSimWasm(v, o, ev) {
-  const W = ccWasm, a = bmPack(v, o, ev);
-  const at = W.buf(a.length);
-  new Float64Array(W.memory.buffer, at, a.length).set(a);
-  const n = W.bm_run(), r = new Float64Array(W.memory.buffer, W.out_ptr(), n);
-  if (n < 7) return bmSimJs(v, o, ev);
-  const lots = {};
-  for (let i = 0; i < v.length; i++) if (!isNaN(r[7 + i])) lots[i] = r[7 + i];
-  return { bal: r[0], lo: r[1], ddp: r[2], deadE: r[3], done: r[4], capX: r[5], capR: r[6], lots };
-}
 function bmCalc() {
   if (!$('bmOut')) return;
   const num = (id, d) => { const x = parseFloat($(id).value); return x > 0 ? x : d; };
@@ -5266,14 +5246,11 @@ function bmCalc() {
     xg: z('bmXg'), xn: z('bmXn'), rk: z('bmRk'), rf: z('bmRf') };
   lsSet('traderos:btm', JSON.stringify(o));
   document.querySelectorAll('.bmA').forEach((e) => { e.hidden = o.mode !== 'auto'; });
-  if (!ccWasmP) ccWasmLoad().then((W) => { if (W && W.bm_run) bmCalc(); });
   const v = bm.v || [], w = (k) => (o.rat === 'inc' ? k + 1 : 1);
   const ev = [];
   v.forEach((x, i) => { ev.push([x.t, 0, i]); ev.push([x.xt, 1, i]); });
   ev.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
-  let r = null;
-  if (ccWasm && ccWasm.bm_run) { try { r = bmSimWasm(v, o, ev); } catch (e) { r = null; } }
-  if (!r) r = bmSimJs(v, o, ev);
+  const r = bmSimJs(v, o, ev);
   const { bal, lo, ddp, done, capX, capR } = r, dead = r.deadE >= 0 ? ev[r.deadE][0] : '';
   const mx = { '골드': 0, '나스닥': 0 };
   for (const i of Object.keys(r.lots)) { const x = v[i]; mx[x.s] = Math.max(mx[x.s] || 0, r.lots[i]); }
