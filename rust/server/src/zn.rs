@@ -1391,11 +1391,11 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     let title = format!("📍 [트뷰] {} ", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() })
         + &if side.is_empty() { "알림".to_string() } else { format!("{side} 도착") };
     let nc = crate::notify::Ctx { data, http, py };
-    // 원비 · 더블비 (TOS 박스 kind wonbi* · dbb*) 는 매물대 도착과 따로 - /중요도 '매물대 · 120이평 도착' 을 꺼 둬도 옴 (📍 매물대방)
+    // 원비 · 더블비 · 장기이평 (TOS 박스 kind wonbi* · dbb* · lma* · ma) 는 매물대 도착과 따로 - /중요도 '매물대 · 120이평 도착' 을 꺼 둬도 옴 (📍 매물대방)
     let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    let typ = if kind.starts_with("wonbi") || kind.starts_with("dbb") { "tv_band" } else { "tv_zone" };
+    let typ = if kind.starts_with("wonbi") || kind.starts_with("dbb") || kind.starts_with("lma") || kind == "ma" { "tv_band" } else { "tv_zone" };
     let title = if typ == "tv_band" {
-        format!("📈 [트뷰] {} {}", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() }, if kind.starts_with("wonbi") { "원비" } else { "더블비" })
+        format!("📈 [트뷰] {} {}", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() }, if kind.starts_with("wonbi") { "원비" } else if kind.starts_with("lma") || kind == "ma" { "장기이평" } else { "더블비" })
     } else {
         title
     };
