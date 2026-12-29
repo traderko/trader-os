@@ -79,7 +79,7 @@ fn binw(g: &str) -> f64 {
 
 // ── 봉 (grid._candles_mt5 - 거래량 포함) ──
 pub(crate) async fn candles(http: &reqwest::Client, aid: i64, group: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Bar>, String> {
-    let code = match tf { "2m" => "M2", "5m" => "M5", "10m" => "M10", "1h" => "H1", "2h" => "H2", _ => return Err("tf".into()) };
+    let code = match tf { "2m" => "M2", "5m" => "M5", "10m" => "M10", "15m" => "M15", "30m" => "M30", "1h" => "H1", "2h" => "H2", "3h" => "H3", "4h" => "H4", "8h" => "H8", _ => return Err("tf".into()) };
     let url = format!("http://127.0.0.1:{}/rates", crate::WORKER_PORT_BASE + aid);
     let r = http.get(url).query(&[("symbol", group), ("timeframe", code), ("from_ts", &crate::sess::iso_utc(start)), ("to_ts", &crate::sess::iso_utc(end))])
         .timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
@@ -1353,6 +1353,140 @@ async fn tv_chart(data: &Path, http: &reqwest::Client, stg: &Value, group: &str,
     tokio::task::spawn_blocking(move || chart(&st2, &g2, &moved, &hit, &[], &side2, price, atr)).await.ok()?
 }
 
+/// 트뷰 원비 · 더블비 · 장기이평 알림 차트 - 그 시간봉 캔들 + 볼린저 20/2(종가) · 4/4(시가) (+ 장기이평) + 닿은 자리 + 지금 가격
+async fn tv_band_chart(data: &Path, http: &reqwest::Client, stg: &Value, group: &str, d: &Map<String, Value>, now: f64) -> Option<Vec<u8>> {
+    let txt = d.get("text").map(crate::settings::py_str).unwrap_or_default();
+    // 알림 글자에서 시간봉 (예: "3시간" · "5분")
+    let mut tf: Option<(&str, i64, String)> = None;
+    for w in txt.split_whitespace() {
+        if let Some(n) = w.strip_suffix("시간").and_then(|x| x.parse::<i64>().ok()) {
+            tf = match n { 1 => Some(("1h", 3600, w.to_string())), 2 => Some(("2h", 7200, w.to_string())), 3 => Some(("3h", 10800, w.to_string())),
+                           4 => Some(("4h", 14400, w.to_string())), 8 => Some(("8h", 28800, w.to_string())), _ => None };
+            break;
+        }
+        if let Some(n) = w.strip_suffix("분").and_then(|x| x.parse::<i64>().ok()) {
+            tf = match n { 2 => Some(("2m", 120, w.to_string())), 5 => Some(("5m", 300, w.to_string())), 10 => Some(("10m", 600, w.to_string())),
+                           15 => Some(("15m", 900, w.to_string())), 30 => Some(("30m", 1800, w.to_string())), _ => None };
+            break;
+        }
+    }
+    let (tfc, sec, tfname) = tf?;
+    let aid = lock_accounts(data).first()?.0;
+    let raw = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, group, tfc, now - 210.0 * sec as f64, now)).await.ok()?.ok()?;
+    let spec = band_spec(stg, group, d, raw, sec, &tfname)?;
+    tokio::task::spawn_blocking(move || crate::chart::spec_png(&spec)).await.ok()?
+}
+
+fn band_spec(stg: &Value, group: &str, d: &Map<String, Value>, raw: Vec<Bar>, sec: i64, tfname: &str) -> Option<Value> {
+    const SHOW: usize = 60;
+    let ma_len = 120usize;
+    let txt = d.get("text").map(crate::settings::py_str).unwrap_or_default();
+    let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let is_ma = kind.starts_with("lma") || kind == "ma";
+    let raw: Vec<Bar> = raw.into_iter().filter(|b| truthy_f(b.o) && truthy_f(b.c)).collect();
+    if raw.len() < 30 {
+        return None;
+    }
+    // 브로커 시세 차이 맞추기 (트뷰 가격 - MT5 종가, 1% 넘으면 안 맞춤)
+    let tvp = pf(d.get("price")).unwrap_or(0.0);
+    let last_c = raw.last()?.c?;
+    let mut off = if tvp != 0.0 { tvp - last_c } else { 0.0 };
+    if off.abs() > last_c * 0.01 {
+        off = 0.0;
+    }
+    let cs: Vec<Bar> = raw.iter().map(|b| Bar { t: b.t, h: b.h + off, l: b.l + off, c: b.c.map(|x| x + off), o: b.o.map(|x| x + off), v: b.v }).collect();
+    let close: Vec<f64> = cs.iter().map(|b| b.c.unwrap_or(0.0)).collect();
+    let open: Vec<f64> = cs.iter().map(|b| b.o.unwrap_or(0.0)).collect();
+    let bb = |src: &[f64], i: usize, n: usize, k: f64| -> Option<(f64, f64)> {
+        if i + 1 < n {
+            return None;
+        }
+        let w = &src[i + 1 - n..=i];
+        let m = w.iter().sum::<f64>() / n as f64;
+        let sd = (w.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / n as f64).sqrt();
+        Some((m + k * sd, m - k * sd))
+    };
+    let n = cs.len();
+    let s0 = n.saturating_sub(SHOW);
+    let w = &cs[s0..];
+    let nx = w.len() as f64;
+    let (mut u20, mut l20, mut u4, mut l4, mut ma) = (vec![], vec![], vec![], vec![], vec![]);
+    for (k, i) in (s0..n).enumerate() {
+        let x = k as f64;
+        if let Some((u, l)) = bb(&close, i, 20, 2.0) { u20.push(json!([x, u])); l20.push(json!([x, l])); }
+        if let Some((u, l)) = bb(&open, i, 4, 4.0) { u4.push(json!([x, u])); l4.push(json!([x, l])); }
+        if is_ma && i + 1 >= ma_len {
+            ma.push(json!([x, close[i + 1 - ma_len..=i].iter().sum::<f64>() / ma_len as f64]));
+        }
+    }
+    let up = txt.contains('▲') || txt.contains("지지");
+    let col = if up { "#26A69A" } else { "#F23645" };
+    let lv = pf(d.get("lo")).filter(|x| *x != 0.0).unwrap_or(if up { w.last()?.l } else { w.last()?.h });
+    let price = if tvp != 0.0 { tvp } else { w.last()?.c? };
+    let yv = |a: &[Value]| a.iter().filter_map(|p| p[1].as_f64()).collect::<Vec<f64>>();
+    let mut ys: Vec<f64> = w.iter().flat_map(|b| [b.h, b.l]).collect();
+    ys.push(lv);
+    ys.extend(yv(&u4));
+    ys.extend(yv(&l4));
+    ys.extend(yv(&u20));
+    ys.extend(yv(&l20));
+    let mut y0 = ys.iter().cloned().fold(f64::INFINITY, f64::min);
+    let mut y1 = ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    // 4/4 밴드가 너무 벌어진 봉 때문에 납작해지지 않게 캔들 범위의 1.6배까지만
+    let (cl, ch) = (w.iter().map(|b| b.l).fold(f64::INFINITY, f64::min).min(lv), w.iter().map(|b| b.h).fold(f64::NEG_INFINITY, f64::max).max(lv));
+    let span = (ch - cl).max(1e-9);
+    y0 = y0.max(cl - span * 0.3);
+    y1 = y1.min(ch + span * 0.3);
+    let pad = (y1 - y0) * 0.06;
+    let (y0, y1) = (y0 - pad, y1 + pad);
+    let mut items = vec![
+        json!({"type": "poly", "pts": u20, "color": "#FFFFFF", "width": 1.2, "alpha": 0.75}),
+        json!({"type": "poly", "pts": l20, "color": "#FFFFFF", "width": 1.2, "alpha": 0.75}),
+        json!({"type": "poly", "pts": u4, "color": "#F23645", "width": 1.2, "alpha": 0.9}),
+        json!({"type": "poly", "pts": l4, "color": "#F23645", "width": 1.2, "alpha": 0.9}),
+    ];
+    if is_ma {
+        items.push(json!({"type": "poly", "pts": ma, "color": "#FF9800", "width": 2.2}));
+    }
+    items.push(json!({"type": "hline", "y": lv, "color": col, "width": 1.6, "dash": "--"}));
+    let bars_at = items.len();
+    let lx = nx - 1.0;
+    items.push(json!({"type": "marker", "x": lx, "y": if up { w.last()?.l } else { w.last()?.h }, "shape": if up { "^" } else { "v" }, "r": 9, "color": col}));
+    items.push(json!({"type": "hline", "y": price, "color": "#FFFFFF", "width": 0.9, "dash": ":", "alpha": 0.8}));
+    let what = if is_ma { "장기이평" } else if kind.starts_with("wonbi") { "원비" } else { "더블비" };
+    items.push(json!({"type": "text", "x": 0.3, "y": lv, "s": format!(" {} {} {}", what, if up { "▲" } else { "▼" }, pz(lv, group)), "color": col, "size": 16, "bold": true,
+                      "va": if up { "top" } else { "bottom" }}));
+    items.push(json!({"type": "text", "x": nx + 1.6, "y": price, "s": format!("지금 {} ", pz(price, group)), "color": "#FFFFFF", "size": 15, "bold": true, "ha": "right", "va": "bottom"}));
+    items.push(json!({"type": "atext", "x": 0.01, "y": 0.04, "s": if is_ma { "흰색 20/2 · 빨강 4/4 · 주황 120이평" } else { "흰색 20/2 (종가) · 빨강 4/4 (시가)" }, "color": "#9AA0AA", "size": 12}));
+    let bars: Vec<Value> = w.iter().map(|x| json!({"t": x.t, "o": x.o, "h": x.h, "l": x.l, "c": x.c})).collect();
+    let spec = json!({"xlim": [-1, nx + 2.0], "ylim": [y0, y1], "bars": bars, "bar_min": span * 0.002, "wick": 1.1, "bars_at": bars_at, "items": items,
+                      "xticks": {"step": 1.max(w.len() / 6), "fmt": if sec >= 3600 { "%m/%d %H:%M" } else { "%H:%M" }, "size": 13}, "ytick_size": 14,
+                      "title": {"text": format!("{} {} {} · {tfname}봉", label(stg, group), what, if up { "▲" } else { "▼" }), "size": 20}});
+    Some(spec)
+}
+
+#[cfg(test)]
+mod band_chart_tests {
+    use super::*;
+    #[test]
+    fn render() {
+        let mut bars = vec![];
+        let mut p = 3600.0f64;
+        for i in 0..200i64 {
+            let o = p;
+            p += ((i as f64) * 0.7).sin() * 6.0 - 0.3;
+            let c = p;
+            bars.push(Bar { t: 1_798_000_000 + i * 10800, h: o.max(c) + 3.0, l: o.min(c) - 3.0, o: Some(o), c: Some(c), v: 1 });
+        }
+        let last = bars.last().unwrap().l;
+        let d: Map<String, Value> = serde_json::from_value(json!({"kind": "wonbi_touch", "lo": last, "hi": last, "price": bars.last().unwrap().c,
+            "text": "XAUUSD 3시간 원비 ▲ 4/4 하단 닿음"})).unwrap();
+        let spec = band_spec(&json!({}), "gold", &d, bars, 10800, "3시간").expect("spec");
+        let png = crate::chart::spec_png(&spec).expect("png");
+        std::fs::write("/tmp/band_test.png", png).unwrap();
+    }
+}
+
 /// 뒤에서 - 텔레그램(📍 매물대방) · 익절 자리 알림
 pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, now: f64) {
     let st = load(data);
@@ -1403,9 +1537,13 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
         tv_log(data, &format!("안 보냄 - /중요도 '매물대 · 120이평 도착' 이 꺼짐 | {}", txt.chars().take(120).collect::<String>()));
     } else if crate::pyfmt::truthy(st.get("alert")) {
         let mut png = None;
-        if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) && !side.is_empty() {
+        if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
             if let Some(g) = &group {
-                png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
+                if typ == "tv_band" {
+                    png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_band_chart(data, http, &stg, g, &d, now)).await.ok().flatten();
+                } else if !side.is_empty() {
+                    png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
+                }
             }
         }
         let ok = crate::notify::push_photo(&nc, &title, &txt, &json!({"type": typ}), None, png.as_deref()).await;
