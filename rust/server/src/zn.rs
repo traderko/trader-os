@@ -1102,8 +1102,8 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
                     }
                 }
             };
+            let mut png = None;
             if alert {
-                let mut png = None;
                 if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
                     if let Ok(cs) = candles(http, aid, g, "5m", now - 10.0 * 3600.0, now).await {
                         png = chart(&stg, g, &cs, l, &levels, side, price, atr);
@@ -1123,7 +1123,13 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
                     let title = format!("💰 {} 익절 자리 도착 ({side})", label(&stg, g));
                     let body = format!("{w} · 지금 {}\n{}\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {} 근처)으로 옮겨 이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
                                        pz(price, g), pos.join("\n"), if side == "저항" { "아래" } else { "위" });
-                    if !crate::notify::push(&nc, &title, &body, &json!({"type": "zone_tp"}), None).await {
+                    // 익절 자리 알림에도 같은 5분봉 차트 (도착 알림을 안 보냈으면 여기서 그림)
+                    if png.is_none() && st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+                        if let Ok(cs) = candles(http, aid, g, "5m", now - 10.0 * 3600.0, now).await {
+                            png = chart(&stg, g, &cs, l, &levels, side, price, atr);
+                        }
+                    }
+                    if !crate::notify::push_photo(&nc, &title, &body, &json!({"type": "zone_tp"}), None, png.as_deref()).await {
                         let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": body, "type": "zone_tp"}), 30).await;
                     }
                 }
@@ -1533,10 +1539,10 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     } else {
         title
     };
+    let mut png = None;
     if crate::notify::level_of(&stg, Some(typ)).as_deref() == Some("off") {
         tv_log(data, &format!("안 보냄 - /중요도 '매물대 · 120이평 도착' 이 꺼짐 | {}", txt.chars().take(120).collect::<String>()));
     } else if crate::pyfmt::truthy(st.get("alert")) {
-        let mut png = None;
         if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
             if let Some(g) = &group {
                 if typ == "tv_band" {
@@ -1563,7 +1569,11 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
                 let t2 = format!("💰 [트뷰] {} 익절 자리 도착 ({side})", label(&stg, g));
                 let body = format!("{txt}\n{}\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({edge} {} 근처)으로 옮겨 이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
                                    pos.join("\n"), if side == "저항" { "아래" } else { "위" });
-                if !crate::notify::push(&nc, &t2, &body, &json!({"type": "tv_zone_tp"}), None).await {
+                // 익절 자리 알림에도 차트 (도착 알림 차트를 그대로, 없으면 여기서 그림)
+                if png.is_none() && typ == "tv_zone" && st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+                    png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
+                }
+                if !crate::notify::push_photo(&nc, &t2, &body, &json!({"type": "tv_zone_tp"}), None, png.as_deref()).await {
                     let _ = crate::notify::push_json(&http, &py, &json!({"title": t2, "body": body, "type": "tv_zone_tp"}), 30).await;
                 }
             }
