@@ -1171,6 +1171,77 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
     }
 }
 
+/// 💰 익절 자리 - 1 · 2 · 3 · 4 · 8시간봉 20이평 (알림원 서버 · 트뷰 상관없이 · /매물대 익절알림 끄기 로 같이 꺼짐)
+/// 2분봉이 그 20이평에 닿고, 이익 중인 매수(위에서 닿음 = 저항) · 매도(아래에서 닿음 = 지지) 가 있으면 알림 - 시간봉 한 봉에 한 번
+pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
+    if data.join("rust_ma20_tp.off").exists() {
+        return;
+    }
+    let mut st = load(data);
+    if !st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+        return;
+    }
+    let Ok(stg) = crate::settings::get(data) else { return };
+    let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
+    let groups: Vec<String> = match st.get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => return };
+    let mut sent = match st.get("ma20_sent") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
+    let mut changed = false;
+    let nc = crate::notify::Ctx { data, http, py };
+    for g in &groups {
+        let Ok(Ok(m2)) = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, g, "2m", now - 1800.0, now)).await else { continue };
+        let m2: Vec<&Bar> = m2.iter().filter(|b| truthy_f(b.c)).collect();
+        if m2.len() < 2 || wall - m2[m2.len() - 1].t as f64 > 1800.0 {
+            continue;
+        }
+        let (last, prev) = (m2[m2.len() - 1], m2[m2.len() - 2]);
+        let (price, pc) = (last.c.unwrap_or(0.0), prev.c.unwrap_or(0.0));
+        for (tf, sec, tfname) in [("1h", 3600i64, "1시간"), ("2h", 7200, "2시간"), ("3h", 10800, "3시간"), ("4h", 14400, "4시간"), ("8h", 28800, "8시간")] {
+            let Ok(Ok(bs)) = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, g, tf, now - (30 * sec) as f64 - 4.0 * 86400.0, now)).await else { continue };
+            let cl: Vec<(i64, f64)> = bs.iter().filter_map(|b| b.c.map(|c| (b.t, c))).collect();
+            if cl.len() < 20 {
+                continue;
+            }
+            let ma = cl[cl.len() - 20..].iter().map(|x| x.1).sum::<f64>() / 20.0;
+            if !(last.l <= ma && ma <= last.h) {
+                continue;
+            }
+            let side = if pc < ma { "저항" } else { "지지" };
+            let bar_t = cl[cl.len() - 1].0;
+            let k = format!("{g}:{tf}:{bar_t}:{side}");
+            if sent.contains_key(&k) {
+                continue;
+            }
+            let pos = tokio::time::timeout(std::time::Duration::from_secs(20), profit_positions(data, http, &stg, g, side)).await.unwrap_or_default();
+            sent.insert(k, json!(wall));
+            changed = true;
+            if pos.is_empty() {
+                continue;
+            }
+            let title = format!("💰 {} 익절 자리 도착 ({side})", label(&stg, g));
+            let body = format!("{tfname} 20이평 {} {side} 도착 · 지금 {}\n{}\n여기서 일부(절반) 익절하거나, 나머지는 SL 을 이익 구간({} {} 근처)으로 옮겨 이익을 잠그세요. 뚫고 가면 남은 절반이 따라갑니다.",
+                               pz(ma, g), pz(price, g), pos.join("\n"), pz(ma, g), if side == "저항" { "아래" } else { "위" });
+            let mut png = None;
+            if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+                let mut d = Map::new();
+                d.insert("lo".into(), json!(ma));
+                d.insert("hi".into(), json!(ma));
+                d.insert("price".into(), json!(price));
+                d.insert("text".into(), json!(format!("· {tfname} 20이평 도착")));
+                png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
+            }
+            if !crate::notify::push_photo(&nc, &title, &body, &json!({"type": "zone_tp"}), None, png.as_deref()).await {
+                let _ = crate::notify::push_json(http, py, &json!({"title": title, "body": body, "type": "zone_tp"}), 30).await;
+            }
+        }
+    }
+    if changed {
+        let keep: Map<String, Value> = sent.into_iter().filter(|(_, v)| v.as_f64().map(|x| wall - x < 2.0 * 86400.0).unwrap_or(false)).collect();
+        st = load(data);
+        st.insert("ma20_sent".into(), Value::Object(keep));
+        save(data, &st);
+    }
+}
+
 pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
     if data.join("rust_zones.off").exists() {
         return;
@@ -1182,6 +1253,7 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
         if crate::notify::ALERT_FP_OK.load(Ordering::SeqCst) && crate::chart::font_ok() {
             let n = now_s();
             check_once(&data, &http, &py, n, n).await;
+            ma20_tp_once(&data, &http, &py, n, n).await;
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
