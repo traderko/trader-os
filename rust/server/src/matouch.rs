@@ -514,7 +514,9 @@ fn grid_button(st: &Value, g: &str, al: i64, ma: f64) -> Option<Value> {
             lot = v.clone();
         }
     }
-    let lot_t = if truthy(Some(&lot)) { crate::pyfmt::g(lot.as_f64()?) } else { "최소".into() };
+    let lot_t = if g == "nasdaq" && lot.as_f64().map(|x| x < crate::gp::NAS_MIN_LOT).unwrap_or(true) {
+        crate::pyfmt::g(crate::gp::NAS_MIN_LOT)
+    } else if truthy(Some(&lot)) { crate::pyfmt::g(lot.as_f64()?) } else { "최소".into() };
     let n_t = crate::settings::py_str(&n);
     let side = if al > 0 { "매수" } else { "매도" };
     Some(json!([[{"text": format!("🧱 이대로 구간 {side} ({lot_t}랏 × {n_t}개)"),

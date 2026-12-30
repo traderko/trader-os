@@ -1383,8 +1383,24 @@ async fn ma120_preview(c: &Ctx<'_>, cid: &str, group: &str, side: &str, ma: Opti
                 m.retain(|_, v| now - v.2 <= PENDING_TTL);
                 m.insert(pid.clone(), (b, num.clone(), now));
             }
-            say(c, cid, &format!("계좌 {}\n{text}", esc(&num)), Some(json!({"inline_keyboard": [[{"text": "✅ 주문 실행", "callback_data": format!("grid:go:{pid}")},
-                                                                                              {"text": "취소", "callback_data": format!("grid:no:{pid}")}]]}))).await;
+            // 비중 조절 - 구간마다 랏을 ½ · 2 · 3배로 바꿔 다시 미리보기 (m120:그룹:방향:이평:랏)
+            let cur = p.get("levels").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|x| self::num(x.get("lot"))).unwrap_or(0.0f64);
+            let ma_s = match ma { Some(x) => format!("{x:.2}"), None => "-".into() };
+            let mut lots: Vec<Value> = vec![];
+            for (lab, k) in [("½배", 0.5f64), ("2배", 2.0), ("3배", 3.0)] {
+                let l = (cur * k * 100.0).round() / 100.0;
+                let floor = if group == "nasdaq" { crate::gp::NAS_MIN_LOT } else { 0.01 };
+                if cur <= 0.0 || l < floor - 1e-9 || (l - cur * k).abs() > 1e-9 {
+                    continue;
+                }
+                lots.push(json!({"text": format!("{lab} ({}랏)", g(l)), "callback_data": format!("m120:{group}:{side}:{ma_s}:{l}")}));
+            }
+            let mut kb = vec![json!([{"text": "✅ 주문 실행", "callback_data": format!("grid:go:{pid}")},
+                                     {"text": "취소", "callback_data": format!("grid:no:{pid}")}])];
+            if !lots.is_empty() {
+                kb.push(Value::Array(lots));
+            }
+            say(c, cid, &format!("계좌 {}\n{text}{}", esc(&num), if kb.len() > 1 { "\n<i>비중 바꾸기: 아래 버튼 → 그 랏으로 다시 미리보기</i>" } else { "" }), Some(json!({"inline_keyboard": kb}))).await;
             true
         }
     }
@@ -1435,7 +1451,7 @@ pub async fn cmd_ma120(c: &Ctx<'_>, cid: &str, args: &str) -> bool {
         let Some(st2) = ok else { return false };
         let Ok(Some((sv, nv, lv))) = crate::gp::ma120_cfg(&st2, g) else { return true };
         let Some(sf) = sv.as_f64().filter(|_| sv.is_number()) else { return true };
-        let lot_t = if crate::pyfmt::truthy(Some(&lv)) { crate::settings::py_str(&lv) } else { "최소".into() };
+        let lot_t = if g == "nasdaq" && lv.as_f64().map(|x| x < crate::gp::NAS_MIN_LOT).unwrap_or(true) { "0.1".to_string() } else if crate::pyfmt::truthy(Some(&lv)) { crate::settings::py_str(&lv) } else { "최소".into() };
         say(c, cid, &format!("✅ {g} 120이평 구간 기본값: {}pt 간격 × {}개 · 랏 {lot_t}", crate::tgrid::g_pub(sf), crate::settings::py_str(&nv)), None).await;
         return true;
     }
@@ -1457,7 +1473,7 @@ pub async fn cmd_ma120(c: &Ctx<'_>, cid: &str, args: &str) -> bool {
             let Ok(Some((s, n, l))) = crate::gp::ma120_cfg(c.st, k) else { return false };
             let (Some(sf), Value::Number(nn)) = (s.as_f64().filter(|_| s.is_number()), &n) else { return false };
             let nf = nn.as_f64().unwrap_or(0.0);
-            let lot_t = if crate::pyfmt::truthy(Some(&l)) { if l.is_number() { crate::settings::py_str(&l) } else { return false } } else { "최소".into() };
+            let lot_t = if k == "nasdaq" && l.as_f64().map(|x| x < crate::gp::NAS_MIN_LOT).unwrap_or(!crate::pyfmt::truthy(Some(&l))) { "0.1".to_string() } else if crate::pyfmt::truthy(Some(&l)) { if l.is_number() { crate::settings::py_str(&l) } else { return false } } else { "최소".into() };
             lines.push(format!("• {k}: {}pt 간격 × {}개 · 손절 첫 진입에서 {}pt · 랏 {lot_t}", g(sf), crate::settings::py_str(&n), g((nf - 0.5) * sf)));
         }
         say(c, cid, &format!("{}\n{MA120_HELP}", lines.join("\n")), None).await;
@@ -1476,7 +1492,12 @@ pub async fn ma120_button(c: &Ctx<'_>, cid: &str, data: &str) -> Option<String> 
         Some(x) => pyf(x).ok()?,
         None => None,
     };
-    if !ma120_preview(c, cid, parts[1], parts[2], ma, None).await {
+    // 비중 버튼 (m120:그룹:방향:이평:랏)
+    let lot = match parts.get(4) {
+        Some(x) => pyf(x).ok()?.filter(|l| *l > 0.0 && *l <= 100.0),
+        None => None,
+    };
+    if !ma120_preview(c, cid, parts[1], parts[2], ma, lot).await {
         return None;
     }
     Some("미리보기".into())

@@ -561,6 +561,9 @@ pub async fn make_plan(data: &std::path::Path, http: &reqwest::Client, aid: i64,
 pub const MA120_COMMENT: &str = "MA120";
 
 /// grid.ma120_cfg - (step, n, lot) 그대로의 값 · None = 골드 · 나스닥이 아님 · Err = 설정이 이상함 (Python 500)
+/// 🧱 120이평 구간 - 나스닥 최소 랏 (사용자 기준 1칸 = 0.1랏)
+pub const NAS_MIN_LOT: f64 = 0.1;
+
 pub fn ma120_cfg(st: &Value, g: &str) -> R<Option<(Value, Value, Value)>> {
     let (mut step, mut n, mut lot) = match g {
         "gold" => (json!(10.0), json!(6), Value::Null),
@@ -610,10 +613,14 @@ fn ma120_body_of(st: &Value, body: &Value) -> R<Value> {
     if !(step > 0.0 && 1 <= n && n <= MAX_LEVELS) {
         return Err(GE::Err("간격 · 구간 수가 잘못됐습니다.".into()));
     }
-    let lot = match f_(body.get("lot"))? {
+    let mut lot = match f_(body.get("lot"))? {
         Some(x) if x != 0.0 => json!(x),
         _ => if crate::pyfmt::truthy(Some(&cl)) { json!(plain_num(&cl)?) } else { Value::Null },
     };
+    // 나스닥 최소 랏 = 0.1 (브로커 최소보다 작게 넣지 않음)
+    if key.as_deref() == Some("nasdaq") && lot.as_f64().map(|x| x < NAS_MIN_LOT).unwrap_or(true) {
+        lot = json!(NAS_MIN_LOT);
+    }
     let mut b = body.as_object().cloned().ok_or(GE::Py)?;
     for (k, v) in [("mode", json!("avg")), ("ktr", json!(step)), ("n", json!(n)), ("n_auto", json!(false)), ("stop_mode", json!("ktr")),
                    ("stop_ktr", json!(n as f64 - 0.5)), ("lot", lot), ("preset", json!("ma120"))] {
