@@ -477,7 +477,8 @@ async def cmd(live, client, token, cid: str, args: str) -> None:
         if w and w[0] in m:
             st["source"] = m[w[0]]
             _save(st)
-        url = f"https://starxtrading.com/trading-api/hook/tv?token={tv_secret()}"
+        base = (st.get("tv_base") or "http://(내 서버 주소):8000").rstrip("/")
+        url = f"{base}/hook/tv?token={tv_secret()}"
         src = st.get("source", "server")
         await live._send(client, token, cid,
                          f"📡 매물대 알림원: <b>{SOURCES.get(src, src)}</b>\n"

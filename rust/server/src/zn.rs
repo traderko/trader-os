@@ -934,6 +934,25 @@ fn settings_cmd(data: &Path, a: &str) -> Option<String> {
         save(data, &st);
         return Some(format!("📊 매물대 기본 기간: <b>최근 {d}거래일</b> (알림도 이 기간으로)"));
     }
+    // 웹훅 주소 앞부분 (내 서버 주소 - 공개 코드에 개인 주소를 넣지 않음)
+    if a.starts_with("웹훅주소") || a.starts_with("웹훅 주소") {
+        let v = a.replacen("웹훅 주소", "웹훅주소", 1);
+        let w: Vec<&str> = v.split_whitespace().skip(1).collect();
+        match w.first() {
+            Some(x) if x.starts_with("http://") || x.starts_with("https://") => {
+                let base = x.trim_end_matches('/').trim_end_matches("/hook/tv").trim_end_matches('/').to_string();
+                st.insert("tv_base".into(), json!(base));
+                save(data, &st);
+                return Some(format!("🔗 웹훅 주소 앞부분: <code>{}</code>\n/매물대 알림원 으로 전체 주소를 확인하세요.", base.replace('&', "&amp;").replace('<', "&lt;")));
+            }
+            Some(&"지우기") => {
+                st.remove("tv_base");
+                save(data, &st);
+                return Some("🔗 웹훅 주소 앞부분을 지웠어요.".into());
+            }
+            _ => return Some("예: <code>/매물대 웹훅주소 https://내도메인</code> (밖에서 서버 8000번에 닿는 주소 · 뒤에 /hook/tv 는 자동)\n지우기: <code>/매물대 웹훅주소 지우기</code>".into()),
+        }
+    }
     if a.starts_with("알림원") || a.starts_with("웹훅") {
         let w: Vec<&str> = if a.starts_with("알림원") { a.split_whitespace().skip(1).collect() } else { vec![] };
         let m = [("서버", "server"), ("server", "server"), ("트뷰", "tv"), ("트레이딩뷰", "tv"), ("tv", "tv"), ("웹훅", "tv"), ("둘다", "both"), ("both", "both")];
@@ -950,7 +969,8 @@ fn settings_cmd(data: &Path, a: &str) -> Option<String> {
             save(data, &st);
         }
         let sec = crate::settings::py_str(st.get("tv_secret")?);
-        let url = format!("https://starxtrading.com/trading-api/hook/tv?token={sec}");
+        let base = st.get("tv_base").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str);
+        let url = format!("{}/hook/tv?token={sec}", base.clone().unwrap_or_else(|| "http://(내 서버 주소):8000".into()));
         let src = st.get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into());
         let srck = [("server", "서버 계산"), ("tv", "트레이딩뷰 웹훅"), ("both", "둘 다")].iter().find(|x| x.0 == src).map(|x| x.1.to_string()).unwrap_or(src.clone());
         let e = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
@@ -961,9 +981,10 @@ fn settings_cmd(data: &Path, a: &str) -> Option<String> {
 <b>트뷰 웹훅 설정</b>\n\
 1) 지표 설정 → 알림 → '알림 내용을 웹훅용 JSON 으로' 켜기\n\
 2) 알림 만들기 → 조건: TOS 박스 · 'alert() 함수 호출만' → 알림 탭 '웹훅 URL' 에 아래 주소\n\
-<code>{}</code>\n\
+<code>{}</code>{}\n\
 3) /매물대 알림원 트뷰 (또는 둘다)\n\
-<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 서버 · 트뷰 · 둘다</i>", e(&url)));
+<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 서버 · 트뷰 · 둘다</i>", e(&url),
+            if base.is_none() { "\n<i>(내 서버 주소) 를 바꿔 넣거나 /매물대 웹훅주소 https://내도메인 으로 한 번 정해 두세요. 트뷰는 밖에서 닿는 주소(80 · 443 포트)만 받아요.</i>" } else { "" }));
     }
     for (pre, key) in [("진입알림", "entry_note"), ("익절알림", "tp_alert")] {
         let a2 = a.replace(if key == "entry_note" { "진입 알림" } else { "익절 알림" }, pre);
