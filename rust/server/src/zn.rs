@@ -1189,8 +1189,25 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
 //   닿음 여유 = 그 시간봉 ATR(14) × 0.05 · 장기이평 = 120 SMA · 지금 봉 포함 (트뷰와 같음)
 //   알림원 MT5 · 둘다 일 때만 · 시간봉 한 봉에 한 가지 한 번
 
-struct WbNow {
-    u20: f64, l20: f64, u4: f64, l4: f64, sq: bool, sl: f64, tol: f64, ma120: Option<f64>, open: f64,
+pub(crate) struct WbNow {
+    pub u20: f64, pub l20: f64, pub u4: f64, pub l4: f64, pub sq: bool, pub sl: f64, pub tol: f64, pub ma120: Option<f64>, pub open: f64,
+}
+
+// 📡 신호 성적표 (sig.rs) 에서 씀
+pub(crate) fn wb_now_pub(bars: &[Bar]) -> Option<WbNow> {
+    wb_now(bars)
+}
+pub(crate) fn wb_events_pub(w: &WbNow, h: f64, l: f64) -> Vec<(u8, bool, &'static str, &'static str, f64)> {
+    wb_events(w, h, l)
+}
+pub(crate) async fn candles_pub(http: &reqwest::Client, aid: i64, group: &str, tf: &str, start: f64, end: f64) -> Result<Vec<Bar>, String> {
+    candles(http, aid, group, tf, start, end).await
+}
+pub(crate) fn first_account(data: &Path) -> Option<i64> {
+    lock_accounts(data).first().map(|x| x.0)
+}
+pub(crate) fn groups_pub(data: &Path) -> Vec<String> {
+    match load(data).get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => vec![] }
 }
 
 fn sma_at(v: &[f64], n: usize, i: usize) -> Option<f64> {
@@ -1260,9 +1277,8 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
         return;
     }
     let mut st = load(data);
-    if st.get("source").and_then(|v| v.as_str()) == Some("tv") || !crate::pyfmt::truthy(st.get("alert")) {
-        return;
-    }
+    // 알림은 알림원 MT5 · 둘다 + 매물대 알림 켜짐일 때만 · 📡 신호 성적표 기록은 늘
+    let send_ok = st.get("source").and_then(|v| v.as_str()) != Some("tv") && crate::pyfmt::truthy(st.get("alert"));
     let Ok(stg) = crate::settings::get(data) else { return };
     let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
     let groups: Vec<String> = match st.get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => return };
@@ -1283,17 +1299,18 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
             let Ok(Ok(bs)) = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, g, tf, now - (180 * sec) as f64 - 6.0 * 86400.0, now)).await else { continue };
             let Some(w) = wb_now(&bs) else { continue };
             let Some(bar_t) = bs.last().map(|b| b.t) else { continue };
-            let mut hits: Vec<(String, String, &'static str, f64)> = vec![];      // (기억 키, 글, kind, 자리)
+            let mut hits: Vec<(String, String, &'static str, f64, String)> = vec![];      // (기억 키, 글, kind, 자리, 성적표 k)
             for (ev, _up, fam, what, y) in wb_events(&w, h, l) {
-                hits.push((format!("{g}:{tf}:{bar_t}:w{ev}"), what.to_string(), if fam == "wonbi" { "wonbi_touch" } else { "dbb_touch" }, y));
+                hits.push((format!("{g}:{tf}:{bar_t}:w{ev}"), what.to_string(), if fam == "wonbi" { "wonbi_touch" } else { "dbb_touch" }, y, format!("w{ev}")));
             }
             if let Some(ma) = w.ma120 {
                 if l <= ma + w.tol && h >= ma - w.tol {
                     let up = w.open >= ma;
-                    hits.push((format!("{g}:{tf}:{bar_t}:m{}", up as u8), format!("장기이평(120) {} 닿음", if up { "지지 ▲" } else { "저항 ▼" }), "lma_touch", ma));
+                    hits.push((format!("{g}:{tf}:{bar_t}:m{}", up as u8), format!("장기이평(120) {} 닿음", if up { "지지 ▲" } else { "저항 ▼" }), "lma_touch", ma, if up { "lu" } else { "ld" }.into()));
                 }
             }
-            for (k, what, kind, y) in hits {
+            let tb5 = m2[m2.len() - 1].t.div_euclid(300) * 300;
+            for (k, what, kind, y, sk) in hits {
                 if sent.contains_key(&k) {
                     continue;
                 }
@@ -1301,6 +1318,10 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
                 changed = true;
                 if first {
                     continue;                                  // 처음 켤 때 이미 닿아 있던 것은 보내지 않음
+                }
+                crate::sig::record(data, &crate::sig::Sig { g, tf, k: &sk, y, r: w.tol / 0.05 * 0.5, tb: tb5, htf_t: bar_t, wall, src: "live" });
+                if !send_ok {
+                    continue;
                 }
                 let txt = format!("{} {tfname} {what} {} · 지금 {} (봉 마감 전)", label(&stg, g), pz(y, g), pz(price, g));
                 let band = kind != "lma_touch";
@@ -1362,12 +1383,8 @@ pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f6
         return;
     }
     let mut st = load(data);
-    if !st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
-        return;
-    }
-    if st.get("source").and_then(|v| v.as_str()) == Some("tv") {
-        return;                                        // 알림원 트뷰 - MT5 계산 알림은 안 보냄
-    }
+    // 알림은 익절알림 켜짐 + 알림원 MT5 · 둘다 일 때만 · 📡 신호 성적표 기록은 늘
+    let send_ok = st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) && st.get("source").and_then(|v| v.as_str()) != Some("tv");
     let Ok(stg) = crate::settings::get(data) else { return };
     let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
     let groups: Vec<String> = match st.get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => return };
@@ -1398,9 +1415,16 @@ pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f6
             if sent.contains_key(&k) {
                 continue;
             }
-            let pos = tokio::time::timeout(std::time::Duration::from_secs(20), profit_positions(data, http, &stg, g, side)).await.unwrap_or_default();
             sent.insert(k, json!(wall));
             changed = true;
+            if let Some(w) = wb_now(&bs) {
+                crate::sig::record(data, &crate::sig::Sig { g, tf, k: if side == "저항" { "td" } else { "tu" }, y: ma, r: w.tol / 0.05 * 0.5,
+                                                             tb: last.t.div_euclid(300) * 300, htf_t: bar_t, wall, src: "live" });
+            }
+            if !send_ok {
+                continue;
+            }
+            let pos = tokio::time::timeout(std::time::Duration::from_secs(20), profit_positions(data, http, &stg, g, side)).await.unwrap_or_default();
             if pos.is_empty() {
                 continue;
             }

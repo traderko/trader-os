@@ -76,6 +76,7 @@ mod dbl;
 mod fc;
 mod rg;
 mod zn;
+mod sig;
 mod et;
 mod sc;
 mod jn;
@@ -691,7 +692,7 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 142] = [
+const ROUTES: [&str; 144] = [
     "POST /accounts",
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
@@ -714,6 +715,7 @@ const ROUTES: [&str; 142] = [
     "POST /donations", "PUT /donations/{did}", "DELETE /donations/{did}", "DELETE /trade-images/{image_id}",
     "PUT /fx", "PUT /accounts/{account_number}/grid/ma120",
     "GET /zones/source", "PUT /zones/source", "GET /admin/api/zones/source", "PUT /admin/api/zones/source",
+    "GET /signals/stats", "POST /signals/backfill",
     "PUT /backtest/{key}/tags",
     "GET /admin/api/events",
     "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /symbols", "GET /debug-check", "GET /events/week", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
@@ -3387,6 +3389,23 @@ fn app(state: Shared) -> Router {
         .route("/rs/live/{account_number}", get(live_snap))
         .route("/rs/zones/compute", get(zones_compute))
         .route("/rs/zones/source", get(zones_source_get).put(zones_source_put))
+        .route("/rs/signals/stats", get(|State(s): State<Shared>, axum::extract::Query(q): Q| async move {
+            let days = q.get("days").and_then(|x| x.parse::<f64>().ok()).unwrap_or(30.0).clamp(1.0, 365.0);
+            let g = q.get("group").filter(|x| !x.is_empty() && x.as_str() != "all").cloned();
+            let src = q.get("src").filter(|x| x.as_str() == "live" || x.as_str() == "back").cloned();
+            Json(sig::stats(&s.data, days, g.as_deref(), src.as_deref())).into_response()
+        }))
+        .route("/rs/signals/backfill", axum::routing::post(|State(s): State<Shared>, body: axum::body::Bytes| async move {
+            let days = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["days"].as_i64()).unwrap_or(30).clamp(1, 90);
+            let (d, h) = (s.data.clone(), s.http.clone());
+            tokio::spawn(async move {
+                match sig::backfill(&d, &h, days).await {
+                    Ok(n) => { sig::log(&d, &format!("백필 {days}일 - {n}개")); sig::score_once(&d, &h).await; }
+                    Err(e) => sig::log(&d, &format!("백필 실패 - {e}")),
+                }
+            });
+            Json(json!({"started": true, "days": days})).into_response()
+        }))
         .route("/rs/admin/api/zones/source", get(zones_source_get).put(zones_source_put))
         .route("/rs/live/{account_number}/edge", get(live_edge))
         .route("/rs/live/{account_number}/boxes", get(live_boxes))
@@ -4256,6 +4275,7 @@ async fn main() {
         tokio::spawn(gp::ma120_tp_loop(data.clone(), http.clone()));
         // 📍 매물대 지지 · 저항 도착 알림 (src/zn.rs) - data/rust_zones.off 가 있으면 안 함
         tokio::spawn(zn::run(data.clone(), http.clone(), py.clone()));
+        tokio::spawn(sig::run(data.clone(), http.clone()));
         // 📊 더캔이지추격깨 우위표 (src/et.rs) - data/rust_edge.off 가 있으면 안 함
         tokio::spawn(et::run(data.clone(), http.clone(), py.clone()));
         // 🧭 아침 시나리오 카드 (src/sc.rs) - data/rust_scenario.off 가 있으면 안 함

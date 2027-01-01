@@ -1796,6 +1796,15 @@ fn collect_items(data: &Path, d_from: i64, d_to: i64, aid: Option<i64>, money: b
     Some((items, skipped, d_from))
 }
 
+/// 📡 신호 성적표 - 기간 안 내 매매 묶음 (종목, 진입 시각, 방향 +1 매수 · -1 매도, R)
+pub(crate) fn my_sessions(data: &Path, from: f64, to: f64) -> Vec<(String, f64, i64, f64)> {
+    let Some((items, _, _)) = collect_items(data, trading_day(from), trading_day(to), None, false) else { return vec![] };
+    items.into_iter().filter_map(|x| {
+        let d = match x.side { "매수" => 1, "매도" => -1, _ => return None };
+        Some((x.group, x.t0, d, x.r?))
+    }).collect()
+}
+
 async fn ranked_for(data: &Path, http: &reqwest::Client, d_from: i64, d_to: i64, aid: Option<i64>, n: usize, money: bool, now: f64) -> Option<Ranked> {
     let (mut items, skipped, d_from) = collect_items(data, d_from, d_to, aid, money)?;
     items.sort_by(|a, b| b.val.partial_cmp(&a.val).unwrap());

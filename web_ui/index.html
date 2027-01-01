@@ -267,6 +267,14 @@
   .pd .pdtbl { width: 100%; border-collapse: collapse; font-size: 17px; margin: 0 0 14px; }
   .pd .pdtbl th, .pd .pdtbl td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; }
   .pd .pdtbl td.num, .pd .pdtbl th.num { text-align: right; }
+  .sgp h3 { margin: 4px 0 8px; font-size: 18px; }
+  .sgp .sgtbl { width: 100%; border-collapse: collapse; font-size: 17px; }
+  .sgp .sgtbl th, .sgp .sgtbl td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+  .sgp .sgtbl th:first-child, .sgp .sgtbl td:first-child { text-align: left; }
+  .sgp .sgtbl .gd { color: var(--green, #22c55e); font-weight: 600; }
+  .sgp .sgtbl .bd { color: var(--red, #ef4444); }
+  .sgp .sgwrap { overflow-x: auto; }
+  .sgp .sgbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   .pd .pdit { border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 16px; line-height: 1.55; background: var(--card); cursor: pointer; }
   .pdit .pdbtn { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .pdit .pdbtn .btn { font-size: 15px; } .pdit .pdbtn small { opacity: .75; font-size: 13px; }
   .pd .pdit:hover { outline: 2px solid var(--accent); }
@@ -1162,6 +1170,16 @@
     <button class="btn small ghost" id="sShot" title="요약~근거별 성과 + 분해 종류마다 PNG 여러 장으로 저장 (폰에서는 공유 창)" style="margin-left:auto">이미지로 저장</button>
   </div>
   <div id="sBody"><div class="empty">불러오는 중…</div></div>
+  <section class="panel sgp" id="sgPanel">
+    <h3>📡 신호 성적표 <small class="muted" style="font-weight:400;font-size:14px">MT5 로 계산한 닿음 알림 - 닿은 자리에서 들어갔다면</small></h3>
+    <div class="sgbar">
+      <div class="seg mini" id="sgGroup"><button data-v="all">전체</button></div>
+      <div class="seg mini" id="sgDays"><button data-v="7">7일</button><button data-v="30">30일</button><button data-v="90">90일</button></div>
+      <div class="seg mini" id="sgSrc" title="실시간 = 서버가 켜져 있을 때 잡은 것 · 지난 봉 = 지난 5분봉으로 다시 계산해 채운 것"><button data-v="">전부</button><button data-v="live">실시간</button><button data-v="back">지난 봉</button></div>
+      <button class="btn small ghost" id="sgFill" title="지난 90일 5분봉으로 다시 계산해서 채움 (몇 분 걸림)">↻ 90일 채우기</button>
+    </div>
+    <div id="sgBody"><div class="empty">불러오는 중…</div></div>
+  </section>
 </section>
 
 <!-- 구간매매 -->
@@ -2380,7 +2398,8 @@ const busy = () => document.hidden || !$('unlockModal').hidden || !$('askModal')
 function refreshAll() { if (tab === 'trades') return loadTrades(); if (tab === 'pnl') return loadPnl(); if (tab === 'stats') return loadStats(); if (tab === 'ana') return loadAna(); if (tab === 'jr') return loadJournal(); if (tab === 'grid') return gridEnter(); if (tab === 'events') return loadEvents(); if (tab === 'notes') return loadNotes(); if (tab === 'lv') { rgLoad(); return lvEnter(); } loadLock(); loadRisk(); loadPositions(); rgLoad(); }
 setInterval(() => { if (!busy() && !window.PANE2) loadLock(); }, 3000);
 setInterval(() => { if (!busy() && !window.PANE2) { loadPositions(); loadRisk(); } }, 5000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
+/* 탭으로 돌아오면 새로고침 - 일지는 바뀐 게 있을 때만 다시 그림 (그림이 다시 그려지면서 스크롤이 튀지 않게) */
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (tab === 'jr') loadJournal(true); else refreshAll(); });
 
 // ══════════════ 장 성격 (services/regime.py · /live/regime) ══════════════
 let RG = null, rgSel = null, rgBusy = false;
@@ -2508,6 +2527,39 @@ $('lvSrc').onclick = async (e) => {
   } catch (er) { toast(er.message, true); }
 };
 srcLoad();
+/* 📡 신호 성적표 - /signals/stats (금액 없이 R · 비율만) */
+const SG = { g: 'all', days: '30', src: '' };
+const SG_LAB = { gold: '🧈 골드', nasdaq: '🗽 나스닥', btc: '₿ 비트', oil: '🛢 오일' };
+function sgSeg(id, v) { document.querySelectorAll('#' + id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
+function sgPct(a, n) { return n ? Math.round(a * 100 / n) + '%' : '-'; }
+async function sgLoad() {
+  let d;
+  try { d = await api('/signals/stats?days=' + SG.days + '&group=' + SG.g + '&src=' + SG.src); }
+  catch (er) { $('sgBody').innerHTML = '<div class="empty">아직 못 불러옴 - 서버를 업데이트하면 나와요</div>'; return; }
+  const gs = ['all'].concat(d.groups || []);
+  $('sgGroup').innerHTML = gs.map(g => `<button data-v="${g}">${g === 'all' ? '전체' : (SG_LAB[g] || esc(g))}</button>`).join('');
+  sgSeg('sgGroup', SG.g); sgSeg('sgDays', SG.days); sgSeg('sgSrc', SG.src);
+  const rows = d.rows || [];
+  if (!rows.length) { $('sgBody').innerHTML = '<div class="empty">아직 기록이 없어요 - 서버가 켜지면 지난 30일을 채우고, 그 뒤로 닿을 때마다 쌓여요</div>'; return; }
+  let h = '<div class="sgwrap"><table class="sgtbl"><thead><tr><th>신호</th><th>횟수</th><th>1R</th><th>2R</th><th>손절</th><th title="2R 익절 · -1R 손절로만 했다면 한 번에 평균 몇 R (48시간 안에 어느 쪽도 안 닿으면 0R)">평균 R</th><th title="신호 뒤 20분 안에 같은 종목 · 같은 방향으로 실제 들어간 내 매매 묶음 - 횟수 · 승 · R 합">내 매매</th></tr></thead><tbody>';
+  for (const r of rows) {
+    const e = r.exp, ec = r.n >= 5 ? (e > 0.15 ? 'gd' : e < -0.15 ? 'bd' : '') : 'muted';
+    h += `<tr><td>${esc(r.tfname)} ${esc(r.name)}</td><td>${r.n}${r.pending ? ` <small class="muted">+${r.pending}</small>` : ''}</td>`
+      + `<td>${sgPct(r.r1, r.n)}</td><td>${sgPct(r.r2, r.n)}</td><td>${sgPct(r.stop, r.n)}</td>`
+      + `<td class="${ec}">${r.n ? (e >= 0 ? '+' : '') + e.toFixed(2) : '-'}</td>`
+      + `<td>${r.my_n ? `${r.my_n}번 ${r.my_win}승 <span class="${r.my_r > 0 ? 'gd' : r.my_r < 0 ? 'bd' : ''}">${r.my_r >= 0 ? '+' : ''}${r.my_r.toFixed(1)}R</span>` : '<span class="muted">-</span>'}</td></tr>`;
+  }
+  h += '</tbody></table></div>';
+  h += `<p class="hint2">1R · 2R · 손절 = 그쪽에 먼저 닿은 비율 · ${esc(d.rule || '')} · +숫자 = 아직 채점 중 · 5번 미만은 흐리게 (표본이 적어서) · 내 매매 = 신호 뒤 20분 안에 같은 방향으로 들어간 묶음 (여러 시간봉 신호에 같이 셀 수 있음)</p>`;
+  $('sgBody').innerHTML = h;
+}
+$('sgGroup').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.g = b.dataset.v; sgLoad(); };
+$('sgDays').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.days = b.dataset.v; sgLoad(); };
+$('sgSrc').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.src = b.dataset.v; sgLoad(); };
+$('sgFill').onclick = async () => {
+  try { await api('/signals/backfill', { method: 'POST', body: JSON.stringify({ days: 90 }) }); toast('지난 90일을 다시 계산하는 중이에요 - 몇 분 뒤 다시 열어 보세요'); }
+  catch (er) { toast(er.message, true); }
+};
 $('rgSetBtn').onclick = () => {
   const el = $('rgSet');
   if (!el.hidden) { el.hidden = true; return; }
@@ -4495,6 +4547,7 @@ $('sShot').onclick = async () => {
 $('sGroup').onchange = () => { stShow = 50; stTagPick = null; renderStats(); };
 
 async function loadStats() {
+  sgLoad();
   if (!acc) return;
   $('sLabel').textContent = `${stYear}년`;
   renderPeriod();
@@ -5678,11 +5731,15 @@ function jrRes(s) {
   const v = jrMoney && s.pnl != null ? s.pnl : s.r, u = jrMoney && s.pnl != null ? '$' : 'R';
   return `<span style="color:${v >= 0 ? 'var(--up, #26a69a)' : 'var(--down, #ef5350)'}">${v >= 0 ? '+' : ''}${v.toFixed(2)}${u}</span>`;
 }
-async function loadJournal() {
-  const tok = ++jrToken;
+let jrSig = '';
+async function loadJournal(soft) {
+  const tok = soft ? jrToken : ++jrToken;
   const q = new URLSearchParams(); if (jrDay) q.set('day', jrDay); if (acc) q.set('account_number', acc.account_number); if (jrMoney) q.set('money', '1');
   let d; try { d = await api('/journal?' + q); } catch (e) { $('jrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
   if (tok !== jrToken) return;
+  const sig = d.day + '|' + jrMoney + '|' + d.sessions.map((s) => s.key + ':' + s.n + ':' + s.win + ':' + s.loss).join(',');
+  if (soft) { if (sig === jrSig) return; return loadJournal(); }
+  jrSig = sig;
   jrDay = d.day; jrToday = d.today; $('jrDay').value = d.day; $('jrNext').disabled = d.day >= d.today;
   if (ss.get('cpOpen', false) && !cp.started) cpShow();
   if (!d.sessions.length) { $('jrBody').innerHTML = '<div class="empty">이 날 청산한 거래가 없어요</div>'; return; }
