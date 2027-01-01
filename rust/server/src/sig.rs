@@ -295,6 +295,34 @@ fn detect(g: &str, tf: &str, sec: i64, m5: &[Bar], htf: &[Bar], off: f64) -> Vec
     found
 }
 
+/// 알림에 붙이는 한 줄 - 이 신호(종목 · 시간봉 · 종류)의 지난 90일 성적
+pub fn brief(data: &Path, g: &str, tf: &str, k: &str) -> Option<String> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let v = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load(data)
+    };
+    let (mut n, mut r1, mut r2, mut st) = (0i64, 0i64, 0i64, 0i64);
+    for x in &v {
+        if x["g"].as_str() != Some(g) || x["tf"].as_str() != Some(tf) || x["k"].as_str() != Some(k) || x["res"].is_null() {
+            continue;
+        }
+        if now - x["wall"].as_f64().unwrap_or(0.0) > 90.0 * 86400.0 {
+            continue;
+        }
+        n += 1;
+        if x["res"]["r1"].as_bool() == Some(true) { r1 += 1 }
+        if x["res"]["r2"].as_bool() == Some(true) { r2 += 1 }
+        if x["res"]["stop"].as_bool() == Some(true) || x["res"]["stop_after1"].as_bool() == Some(true) { st += 1 }
+    }
+    if n == 0 {
+        return None;
+    }
+    let exp = (2.0 * r2 as f64 - st as f64) / n as f64;
+    let head = format!("📊 이 신호 지난 90일 {n}번 · 1R {}% · 평균 {}{:.2}R", r1 * 100 / n, if exp >= 0.0 { "+" } else { "" }, exp);
+    Some(if n < 5 { format!("{head} <i>(표본 적음)</i>") } else { head })
+}
+
 // ── 성적표 ──
 
 pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> Value {

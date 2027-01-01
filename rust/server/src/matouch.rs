@@ -408,6 +408,10 @@ fn avoid_check(side: i64, price: f64, t: f64, kan: f64, b: &Bars4) -> Option<Vec
             out.push(Flag { ok: false, txt: "1시간봉 볼린저 수축 - 어느 쪽으로 터질지 모름".into() });
         }
     }
+    // 고영향 지표 앞뒤 1시간 (지표 일정 - ktrbrief 가 30초마다 채움)
+    if let Some(t2) = crate::ktrbrief::ev_flag(t) {
+        out.push(Flag { ok: false, txt: t2 });
+    }
     Some(out)
 }
 

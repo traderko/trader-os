@@ -1323,7 +1323,14 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
                 if !send_ok {
                     continue;
                 }
+                if let Some(first) = band_dup(g, tf, &sk, "MT5") {
+                    tv_log(data, &format!("MT5 계산 안 보냄 - {first} 에서 먼저 보냄 (둘 다 잡음) | {g} {tfname} {what}"));
+                    continue;
+                }
                 let mut txt = format!("{} {tfname} {what} {} · 지금 {} (봉 마감 전)", label(&stg, g), pz(y, g), pz(price, g));
+                if let Some(line) = crate::sig::brief(data, g, tf, &sk) {
+                    txt = format!("{txt}\n{line}");
+                }
                 if let Some(note) = crate::matouch::avoid_note(http, aid, g, crate::sig::dir_of(&sk) > 0, price, now_s()).await {
                     txt = format!("{txt}\n{note}");
                 }
@@ -1453,6 +1460,49 @@ pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f6
         st = load(data);
         st.insert("ma20_sent".into(), Value::Object(keep));
         save(data, &st);
+    }
+}
+
+/// 트뷰 원비 · 더블비 · 장기이평 글 → (시간봉, 신호 성적표 k) - "XAUUSD 2시간 ⭐ 수축원비 ▲ …"
+pub(crate) fn tv_band_key(kind: &str, txt: &str) -> Option<(String, String)> {
+    let h = txt.split("시간").next()?.chars().rev().take_while(|c| c.is_ascii_digit()).collect::<String>().chars().rev().collect::<String>();
+    let tf = format!("{}h", h.parse::<i64>().ok().filter(|x| [1, 2, 3, 4, 8].contains(x))?);
+    let up = txt.contains('▲') || txt.contains("지지");
+    let dn = txt.contains('▼') || txt.contains("저항");
+    if up == dn {
+        return None;
+    }
+    let k = if kind.starts_with("lma") || kind == "ma" {
+        if up { "lu" } else { "ld" }
+    } else if txt.contains("수축원비") {
+        if up { "w0" } else { "w1" }
+    } else if txt.contains("기본더블비") {
+        if up { "w2" } else { "w3" }
+    } else if txt.contains("찌름") {
+        if up { "w4" } else { "w5" }
+    } else if txt.contains("원비") {
+        if up { "w6" } else { "w7" }
+    } else {
+        return None;
+    };
+    Some((tf, k.to_string()))
+}
+
+/// 알림원 '둘다' - 같은 종목 · 시간봉 · 신호가 5분 안에 트뷰 · MT5 양쪽에서 오면 먼저 온 것만 보냄 → 먼저 보낸 쪽 이름
+static BAND_SEEN: Mutex<Option<HashMap<String, (f64, &'static str)>>> = Mutex::new(None);
+pub(crate) fn band_dup(g: &str, tf: &str, k: &str, src: &'static str) -> Option<&'static str> {
+    let now = now_s();
+    let mut m = BAND_SEEN.lock().unwrap();
+    let m = m.get_or_insert_with(HashMap::new);
+    m.retain(|_, v| now - v.0 < 600.0);
+    let key = format!("{g}:{tf}:{k}");
+    match m.get(&key) {
+        Some((t, first)) if now - *t < 300.0 && *first != src => Some(*first),
+        Some((t, _)) if now - *t < 300.0 => None,
+        _ => {
+            m.insert(key, (now, src));
+            None
+        }
     }
 }
 
@@ -1941,6 +1991,15 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
         // 원비 · 더블비 · 장기이평: ⚠️ 피해야 할 구간 점검 (▲ = 매수 · ▼ = 매도 자리)
         let mut txt = txt.clone();
         if band {
+            if let (Some(g), Some((btf, bk))) = (&group, tv_band_key(kind, &txt)) {
+                if let Some(first) = band_dup(g, &btf, &bk, "트뷰") {
+                    tv_log(data, &format!("안 보냄 - {first} 에서 먼저 보냄 (둘 다 잡음) | {}", txt.chars().take(120).collect::<String>()));
+                    return;
+                }
+                if let Some(line) = crate::sig::brief(data, g, &btf, &bk) {
+                    txt = format!("{txt}\n{line}");
+                }
+            }
             if let (Some(g), Some(buy)) = (&group, if txt.contains('▲') { Some(true) } else if txt.contains('▼') { Some(false) } else { None }) {
                 if let Some(aid) = lock_accounts(data).first().map(|x| x.0) {
                     let price = pf(d.get("price")).unwrap_or(0.0);

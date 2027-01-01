@@ -398,8 +398,36 @@ fn ev_state_path(data: &Path) -> PathBuf {
     data.join("ev_ktr.json")
 }
 
+/// ⚠️ 피해야 할 구간용 - 앞뒤 몇 시간 안 지표 (30초마다 ev_refresh 가 채움 · matouch::avoid_check 가 읽음)
+pub static EV_NEAR: std::sync::Mutex<Vec<(i64, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+
+fn ev_refresh(data: &Path, now: f64) {
+    let v = ev_range(data, now - 2.0 * 3600.0, now + 3.0 * 3600.0);
+    *EV_NEAR.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+/// t 앞뒤 1시간 안 고영향 지표 → 체크리스트 한 줄 (가장 가까운 것)
+pub fn ev_flag(t: f64) -> Option<String> {
+    let v = EV_NEAR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (at, names) = v.into_iter().filter(|x| ((x.0 as f64) - t).abs() <= 3600.0).min_by_key(|x| ((x.0 as f64) - t).abs() as i64)?;
+    let nm = names.iter().take(2).cloned().collect::<Vec<_>>().join(", ") + if names.len() > 2 { " 외" } else { "" };
+    let (_, _, _, h, mi) = kst(at);
+    let d = ((at as f64 - t) / 60.0).round() as i64;
+    Some(if d > 0 {
+        format!("{h:02}:{mi:02} {nm} 발표 {d}분 전 - 고영향 지표 앞뒤 1시간은 쉬기")
+    } else if d == 0 {
+        format!("{h:02}:{mi:02} {nm} 지금 발표 - 고영향 지표 앞뒤 1시간은 쉬기")
+    } else {
+        format!("{h:02}:{mi:02} {nm} 발표 {}분 지남 - 지표 직후라 크게 흔들림", -d)
+    })
+}
+
 /// 최근 3시간 안에 발표된 지표 (발표 시각 UTC 초, 이름들)
 fn ev_recent(data: &Path, now: f64) -> Vec<(i64, Vec<String>)> {
+    ev_range(data, now - 3.0 * 3600.0, now + 1.0)
+}
+
+fn ev_range(data: &Path, from: f64, to: f64) -> Vec<(i64, Vec<String>)> {
     let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
     let _ = c.busy_timeout(std::time::Duration::from_secs(5));
     let fmt = |t: i64| {
@@ -407,7 +435,7 @@ fn ev_recent(data: &Path, now: f64) -> Vec<(i64, Vec<String>)> {
         let r = t.rem_euclid(86400);
         format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", r / 3600, r % 3600 / 60, r % 60)
     };
-    let (a, b) = (fmt(now as i64 - 3 * 3600), fmt(now as i64 + 1));
+    let (a, b) = (fmt(from as i64), fmt(to as i64));
     let Ok(mut q) = c.prepare("SELECT event_time, event_name FROM economic_events WHERE event_time >= ? AND event_time <= ? ORDER BY event_time") else { return vec![] };
     let rows: Vec<(String, String)> = q.query_map(rusqlite::params![a, b], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
@@ -558,6 +586,7 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
     RUNNING.store(true, Ordering::SeqCst);
     tokio::time::sleep(std::time::Duration::from_secs(std::env::var("TRADEROS_KTR_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(40))).await;
     loop {
+        ev_refresh(&data, now_s());
         check_once(&data, &http, &py, now_s()).await;
         ev_check_once(&data, &http, &py, now_s()).await;
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
