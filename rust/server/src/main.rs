@@ -691,7 +691,7 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 140] = [
+const ROUTES: [&str; 142] = [
     "POST /accounts",
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
@@ -713,7 +713,7 @@ const ROUTES: [&str; 140] = [
     "POST /trade-notes/copy", "POST /trade-tags",
     "POST /donations", "PUT /donations/{did}", "DELETE /donations/{did}", "DELETE /trade-images/{image_id}",
     "PUT /fx", "PUT /accounts/{account_number}/grid/ma120",
-    "GET /zones/source", "PUT /zones/source",
+    "GET /zones/source", "PUT /zones/source", "GET /admin/api/zones/source", "PUT /admin/api/zones/source",
     "PUT /backtest/{key}/tags",
     "GET /admin/api/events",
     "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /symbols", "GET /debug-check", "GET /events/week", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
@@ -1877,6 +1877,21 @@ async fn grid_detail(State(s): State<Shared>, axum::extract::Path(n): axum::extr
         Ok(v) => Json(v).into_response(),
         Err(gp::GE::Err(m)) => (StatusCode::BAD_REQUEST, Json(json!({"detail": m}))).into_response(),
         Err(_) => err(StatusCode::CONFLICT, "워커 - Python 이"),
+    }
+}
+
+/// 📡 GET · PUT /rs/zones/source (웹 · 관리자) - 텔레그램 알림원 server(MT5) · tv · both
+async fn zones_source_get(State(s): State<Shared>) -> Response {
+    Json(json!({"source": zn::source(&s.data)})).into_response()
+}
+
+async fn zones_source_put(State(s): State<Shared>, Json(v): Json<Value>) -> Response {
+    match v["source"].as_str().filter(|x| ["server", "tv", "both"].contains(x)) {
+        Some(x) => {
+            zn::set_source(&s.data, x);
+            Json(json!({"source": zn::source(&s.data)})).into_response()
+        }
+        None => err(StatusCode::BAD_REQUEST, "source 는 server · tv · both"),
     }
 }
 
@@ -3371,13 +3386,8 @@ fn app(state: Shared) -> Router {
         }))
         .route("/rs/live/{account_number}", get(live_snap))
         .route("/rs/zones/compute", get(zones_compute))
-        .route("/rs/zones/source", get(|State(s): State<Shared>| async move { Json(json!({"source": zn::source(&s.data)})).into_response() })
-            .put(|State(s): State<Shared>, Json(v): Json<Value>| async move {
-                match v["source"].as_str().filter(|x| ["server", "tv", "both"].contains(x)) {
-                    Some(x) => { zn::set_source(&s.data, x); Json(json!({"source": zn::source(&s.data)})).into_response() }
-                    None => err(StatusCode::BAD_REQUEST, "source 는 server · tv · both"),
-                }
-            }))
+        .route("/rs/zones/source", get(zones_source_get).put(zones_source_put))
+        .route("/rs/admin/api/zones/source", get(zones_source_get).put(zones_source_put))
         .route("/rs/live/{account_number}/edge", get(live_edge))
         .route("/rs/live/{account_number}/boxes", get(live_boxes))
         .route("/rs/journal/chart/{key}", get(journal_chart))

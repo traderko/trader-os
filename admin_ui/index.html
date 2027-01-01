@@ -590,6 +590,8 @@
       <p class="hint">알림마다 얼마나 눈에 띄게 보낼지, 어느 텔레그램 방으로 보낼지 정합니다. 텔레그램 <code>/중요도</code> · <code>/알림방</code> 에서도 바꿀 수 있습니다.<br>
         🔴 <b>긴급</b> — 맨 위 큰 머리말 + [✅ 확인] 버튼, 누를 때까지 아래 간격마다 다시 보냄 ·
         🟠 <b>중요</b> — 머리말 · ⚪ <b>보통</b> — 그대로 · 🔕 <b>조용</b> — 알림음 없이</p>
+      <div class="row"><label class="name">📡 알림원<small>📍 매물대방 · 📈 흐름방 - 웹 차트 탭 · 텔레그램 /매물대 알림원 과 같은 설정 · 누르면 바로 저장</small></label>
+        <select id="alSrc"><option value="server">MT5 - 서버가 MT5 봉으로 계산 (매물대 · 익절 자리 · 원비 · 더블비 · 장기이평 · 5분 120이평)</option><option value="tv">트뷰 - 트뷰 웹훅 알림만</option><option value="both">둘다 - 전부 (같은 신호가 두 번 올 수 있음)</option></select></div>
       <div class="row"><label class="name">긴급 전용 대화방 chat id<small>그룹을 만들어 봇을 넣고 그 그룹에서 /id → 폰에서 이 그룹만 알림음을 크게</small></label>
         <input class="wide" id="alChat" placeholder="비우면 안 씀 (그룹이면 -100 으로 시작)" autocomplete="off"></div>
       <div class="row"><label class="name">긴급 다시 알림</label>
@@ -1302,7 +1304,12 @@ $('rmAdd').onclick = () => {
   alData.rooms_extra.push({ key: 'x' + n, name: '내 방 ' + n, chat: '' }); renderAlerts();
   toast('방 이름과 chat id 를 넣고 저장을 누르세요');
 };
-async function loadAlerts() { try { alData = await api('alerts'); renderAlerts(); } catch (e) { $('alList').textContent = '불러오지 못했습니다: ' + e.message; } }
+async function loadAlerts() { try { alData = await api('alerts'); renderAlerts(); } catch (e) { $('alList').textContent = '불러오지 못했습니다: ' + e.message; } loadSrc(); }
+async function loadSrc() { try { const r = await api('zones/source'); $('alSrc').value = r.source; } catch (e) { $('alSrc').disabled = true; } }
+$('alSrc').onchange = async () => {
+  try { const r = await api('zones/source', { method: 'PUT', body: JSON.stringify({ source: $('alSrc').value }) }); $('alSrc').value = r.source; toast('알림원을 바꿨습니다. 바로 적용됩니다.'); }
+  catch (e) { toast(e.message, true); loadSrc(); }
+};
 $('alSave').onclick = async () => {
   readRooms();
   const levels = {}, routes = {}, rooms = {};
