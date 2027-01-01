@@ -1323,7 +1323,10 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
                 if !send_ok {
                     continue;
                 }
-                let txt = format!("{} {tfname} {what} {} · 지금 {} (봉 마감 전)", label(&stg, g), pz(y, g), pz(price, g));
+                let mut txt = format!("{} {tfname} {what} {} · 지금 {} (봉 마감 전)", label(&stg, g), pz(y, g), pz(price, g));
+                if let Some(note) = crate::matouch::avoid_note(http, aid, g, crate::sig::dir_of(&sk) > 0, price, now_s()).await {
+                    txt = format!("{txt}\n{note}");
+                }
                 let band = kind != "lma_touch";
                 let typ = if band { "tv_band" } else { "ma_touch" };
                 let title = format!("📈 [MT5] {} {}", label(&stg, g), if kind == "wonbi_touch" { "원비" } else if kind == "lma_touch" { "장기이평" } else { "더블비" });
@@ -1453,6 +1456,55 @@ pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f6
     }
 }
 
+/// 📡 트뷰 웹훅 끊김 감지 - 알림원 트뷰 · 둘다 이고 장이 열려 있는데 3시간째 웹훅이 한 건도 없으면 알림 (6시간에 한 번)
+static TV_WATCH: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));   // (서버 켠 시각, 마지막으로 알린 시각)
+const TV_SILENT_SEC: f64 = 3.0 * 3600.0;
+
+pub async fn tv_watch_once(data: &Path, http: &reqwest::Client, py: &str, wall: f64) {
+    if data.join("rust_tv_watch.off").exists() {
+        return;
+    }
+    let st = load(data);
+    if !matches!(st.get("source").and_then(|v| v.as_str()), Some("tv") | Some("both")) || !crate::pyfmt::truthy(st.get("alert")) {
+        return;
+    }
+    let (boot, told) = {
+        let mut w = TV_WATCH.lock().unwrap();
+        if w.0 == 0.0 {
+            w.0 = wall;
+        }
+        *w
+    };
+    let last = std::fs::read_to_string(data.join("tv_last.txt")).ok().and_then(|x| x.trim().parse::<f64>().ok()).unwrap_or(0.0);
+    let since = last.max(boot);
+    if wall - since < TV_SILENT_SEC || wall - told < 6.0 * 3600.0 {
+        return;
+    }
+    // 장이 열려 있나 - 첫 종목 2분봉이 30분 안에 있어야
+    let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
+    let Some(g) = (match st.get("groups") { Some(Value::Array(a)) => a.first().map(crate::settings::py_str), _ => None }) else { return };
+    let Ok(Ok(m2)) = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, &g, "2m", wall - 7200.0, wall)).await else { return };
+    let Some(lb) = m2.last() else { return };
+    // MT5 봉 시각은 브로커 시간 - 마지막 봉이 최근 2시간 안으로 받아졌으면 열림 (받는 범위가 최근 2시간)
+    if m2.len() < 10 || lb.c.is_none() {
+        return;
+    }
+    TV_WATCH.lock().unwrap().1 = wall;
+    let hrs = ((wall - since) / 3600.0).floor();
+    let title = "📡 트뷰 알림이 안 와요".to_string();
+    let body = format!("장이 열려 있는데 {}시간째 트레이딩뷰 웹훅이 한 건도 안 왔어요{}.\n\
+• 트뷰 알림 목록에서 알림이 '멈춤'(자주 울려서 막힘 · 만료)인지\n\
+• 알림 설정에 웹훅 URL 이 켜져 있는지 (계정 2단계 인증 필요)\n\
+• /매물대 알림원 으로 주소 · 상태 확인\n\
+<i>MT5 계산으로 받으려면 /매물대 알림원 mt5 · 트뷰 알림이 원래 뜸한 시간대면 무시해도 돼요</i>",
+                       hrs, if last > 0.0 { format!(" (마지막 {})", { let k = crate::lock::kst_iso(last as i64 * 1_000_000); k.get(5..16).unwrap_or(&k).replace('T', " ") }) } else { String::new() });
+    let nc = crate::notify::Ctx { data, http, py };
+    if !crate::notify::push_photo(&nc, &title, &body, &json!({"type": "market"}), None, None).await {
+        let _ = crate::notify::push_json(http, py, &json!({"title": title, "body": body, "type": "market"}), 30).await;
+    }
+    tv_log(data, &format!("끊김 알림 보냄 - {hrs}시간째 없음"));
+}
+
 pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
     if data.join("rust_zones.off").exists() {
         return;
@@ -1466,6 +1518,7 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
             check_once(&data, &http, &py, n, n).await;
             ma20_tp_once(&data, &http, &py, n, n).await;
             band_mt5_once(&data, &http, &py, n, n).await;
+            tv_watch_once(&data, &http, &py, n).await;
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
@@ -1800,6 +1853,7 @@ mod band_chart_tests {
 
 /// 뒤에서 - 텔레그램(📍 매물대방) · 익절 자리 알림
 pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, now: f64) {
+    let _ = std::fs::write(data.join("tv_last.txt"), format!("{}", now_s() as i64));   // 📡 트뷰 웹훅 끊김 감지용
     let st = load(data);
     let src = st.get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into());
     if src != "tv" && src != "both" {
@@ -1856,6 +1910,20 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
                     png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_band_chart(data, http, &stg, g, &d, now)).await.ok().flatten();
                 } else if !side.is_empty() {
                     png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();
+                }
+            }
+        }
+        // 원비 · 더블비 · 장기이평: ⚠️ 피해야 할 구간 점검 (▲ = 매수 · ▼ = 매도 자리)
+        let mut txt = txt.clone();
+        if band {
+            if let (Some(g), Some(buy)) = (&group, if txt.contains('▲') { Some(true) } else if txt.contains('▼') { Some(false) } else { None }) {
+                if let Some(aid) = lock_accounts(data).first().map(|x| x.0) {
+                    let price = pf(d.get("price")).unwrap_or(0.0);
+                    if price > 0.0 {
+                        if let Some(note) = crate::matouch::avoid_note(http, aid, g, buy, price, now_s()).await {
+                            txt = format!("{txt}\n{note}");
+                        }
+                    }
                 }
             }
         }
