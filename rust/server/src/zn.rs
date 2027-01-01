@@ -725,6 +725,18 @@ pub(crate) async fn price2(http: &reqwest::Client, aid: i64, g: &str, now: f64, 
     Some((p, prev))
 }
 
+/// /매물대 알림원 - "server"(MT5) · "tv" · "both"
+pub fn source(data: &Path) -> String {
+    load(data).get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into())
+}
+
+/// 웹에서 알림원 바꾸기 (server · tv · both)
+pub fn set_source(data: &Path, v: &str) {
+    let mut st = load(data);
+    st.insert("source".into(), json!(v));
+    save(data, &st);
+}
+
 fn load(data: &Path) -> Map<String, Value> {
     let mut d: Map<String, Value> = serde_json::from_str(r#"{"alert": true, "tp_alert": true, "entry_note": true, "chart": true, "groups": ["nasdaq", "gold"], "days": 20, "source": "server", "tv_secret": ""}"#).unwrap();
     if let Some(Value::Object(m)) = std::fs::read(data.join("zones.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
@@ -955,7 +967,7 @@ fn settings_cmd(data: &Path, a: &str) -> Option<String> {
     }
     if a.starts_with("알림원") || a.starts_with("웹훅") {
         let w: Vec<&str> = if a.starts_with("알림원") { a.split_whitespace().skip(1).collect() } else { vec![] };
-        let m = [("서버", "server"), ("server", "server"), ("트뷰", "tv"), ("트레이딩뷰", "tv"), ("tv", "tv"), ("웹훅", "tv"), ("둘다", "both"), ("both", "both")];
+        let m = [("서버", "server"), ("server", "server"), ("mt5", "server"), ("MT5", "server"), ("Mt5", "server"), ("트뷰", "tv"), ("트레이딩뷰", "tv"), ("tv", "tv"), ("웹훅", "tv"), ("둘다", "both"), ("both", "both")];
         if let Some(v) = w.first().and_then(|x| m.iter().find(|y| y.0 == *x)) {
             st.insert("source".into(), json!(v.1));
             save(data, &st);
@@ -972,18 +984,19 @@ fn settings_cmd(data: &Path, a: &str) -> Option<String> {
         let base = st.get("tv_base").filter(|v| crate::pyfmt::truthy(Some(v))).map(crate::settings::py_str);
         let url = format!("{}/hook/tv?token={sec}", base.clone().unwrap_or_else(|| "http://(내 서버 주소):8000".into()));
         let src = st.get("source").map(crate::settings::py_str).unwrap_or_else(|| "server".into());
-        let srck = [("server", "서버 계산"), ("tv", "트레이딩뷰 웹훅"), ("both", "둘 다")].iter().find(|x| x.0 == src).map(|x| x.1.to_string()).unwrap_or(src.clone());
+        let srck = [("server", "MT5 (서버 계산)"), ("tv", "트레이딩뷰 웹훅"), ("both", "둘 다")].iter().find(|x| x.0 == src).map(|x| x.1.to_string()).unwrap_or(src.clone());
         let e = |x: &str| x.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;");
-        return Some(format!("📡 매물대 알림원: <b>{srck}</b>\n\
-• 서버 계산 = 서버가 MT5 봉으로 트뷰 지표와 같은 규칙(박스 · 횡보 구간 · AM · BOB · 전일/저번주 고저 · 오늘 시가 · 120이평)으로 계산. 데이터 출처 차이로 몇 달러 다를 수 있음\n\
-• 트레이딩뷰 웹훅 = 트뷰 지표 alert() 를 그대로 받음 - 트뷰 화면과 똑같은 자리 (유료 플랜)\n\
-• 둘 다 = 둘 다 받음 (같은 자리면 두 번 올 수 있음)\n\n\
+        return Some(format!("📡 알림원 (📍 매물대방 · 📈 흐름방): <b>{srck}</b>\n\
+• MT5 = 서버가 MT5 봉으로 계산 - 매물대(박스 · 횡보 · AM · BOB · 전일/저번주 고저 · 시가 · 120이평) · 20이평 익절 자리 · 5분 120이평 터치. 데이터 출처 차이로 트뷰와 몇 달러 다를 수 있음\n\
+• 트뷰 = 트뷰 지표 alert() 를 그대로 받음 - 매물대 · 원비 · 더블비는 📍 매물대방, 장기이평은 📈 흐름방. MT5 쪽 위 알림은 안 옴 (유료 플랜)\n\
+• 둘 다 = 둘 다 받음 (같은 자리면 두 번 올 수 있음)\n\
+<i>원웨이 · 장성격 · 되돌림 같은 흐름방 분석은 트뷰에 없어서 언제나 MT5</i>\n\n\
 <b>트뷰 웹훅 설정</b>\n\
 1) 지표 설정 → 알림 → '알림 내용을 웹훅용 JSON 으로' 켜기\n\
 2) 알림 만들기 → 조건: TOS 박스 · 'alert() 함수 호출만' → 알림 탭 '웹훅 URL' 에 아래 주소\n\
 <code>{}</code>{}\n\
 3) /매물대 알림원 트뷰 (또는 둘다)\n\
-<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 서버 · 트뷰 · 둘다</i>", e(&url),
+<i>주소의 token 은 비밀번호예요. 남에게 보이지 마세요.\n바꾸기: /매물대 알림원 mt5 · 트뷰 · 둘다</i>", e(&url),
             if base.is_none() { "\n<i>(내 서버 주소) 를 바꿔 넣거나 /매물대 웹훅주소 https://내도메인 으로 한 번 정해 두세요. 트뷰는 밖에서 닿는 주소(80 · 443 포트)만 받아요.</i>" } else { "" }));
     }
     for (pre, key) in [("진입알림", "entry_note"), ("익절알림", "tp_alert")] {
@@ -1171,7 +1184,178 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64,
     }
 }
 
-/// 💰 익절 자리 - 1 · 2 · 3 · 4 · 8시간봉 20이평 (알림원 서버 · 트뷰 상관없이 · /매물대 익절알림 끄기 로 같이 꺼짐)
+// ── 📡 MT5 로 계산하는 원비 · 수축원비 · 더블비 · 장기이평 (TOS 박스 '닿으면 바로' 와 같은 규칙) ──
+//   볼린저 20/2 (종가) · 4/4 (시가) · 수축 = 4/4 폭 ≤ 최근 20봉 평균 × 0.5 · 기본더블비 이평 20 SMA 기울기 (3봉 전과 비교)
+//   닿음 여유 = 그 시간봉 ATR(14) × 0.05 · 장기이평 = 120 SMA · 지금 봉 포함 (트뷰와 같음)
+//   알림원 MT5 · 둘다 일 때만 · 시간봉 한 봉에 한 가지 한 번
+
+struct WbNow {
+    u20: f64, l20: f64, u4: f64, l4: f64, sq: bool, sl: f64, tol: f64, ma120: Option<f64>, open: f64,
+}
+
+fn sma_at(v: &[f64], n: usize, i: usize) -> Option<f64> {
+    if i + 1 < n { return None }
+    Some(v[i + 1 - n..=i].iter().sum::<f64>() / n as f64)
+}
+
+fn stdev_at(v: &[f64], n: usize, i: usize) -> Option<f64> {
+    let m = sma_at(v, n, i)?;
+    Some((v[i + 1 - n..=i].iter().map(|x| (x - m) * (x - m)).sum::<f64>() / n as f64).sqrt())   // ta.stdev = 모표준편차
+}
+
+/// 끝 봉(지금 봉) 기준 밴드 · 수축 · 기울기 · ATR · 장기이평
+fn wb_now(bars: &[Bar]) -> Option<WbNow> {
+    let b: Vec<&Bar> = bars.iter().filter(|x| x.o.is_some() && x.c.is_some()).collect();
+    let n = b.len();
+    if n < 30 {
+        return None;
+    }
+    let c: Vec<f64> = b.iter().map(|x| x.c.unwrap()).collect();
+    let o: Vec<f64> = b.iter().map(|x| x.o.unwrap()).collect();
+    let i = n - 1;
+    let (m20, s20) = (sma_at(&c, 20, i)?, stdev_at(&c, 20, i)?);
+    let (m4, s4) = (sma_at(&o, 4, i)?, stdev_at(&o, 4, i)?);
+    // 4/4 폭의 최근 20봉 평균
+    let mut ws = vec![];
+    for j in (i + 1 - 20)..=i {
+        ws.push(8.0 * stdev_at(&o, 4, j)?);
+    }
+    let avg = ws.iter().sum::<f64>() / 20.0;
+    let w = 8.0 * s4;
+    let ma_now = sma_at(&c, 20, i)?;
+    let ma_3 = sma_at(&c, 20, i - 3)?;
+    // ATR(14) = RMA (처음 14개는 단순 평균)
+    let mut tr = vec![];
+    for j in 0..n {
+        let pc = if j > 0 { c[j - 1] } else { c[j] };
+        tr.push(if j == 0 { b[j].h - b[j].l } else { (b[j].h - b[j].l).max((b[j].h - pc).abs()).max((b[j].l - pc).abs()) });
+    }
+    let mut atr = tr[..14].iter().sum::<f64>() / 14.0;
+    for t in &tr[14..] {
+        atr = (atr * 13.0 + t) / 14.0;
+    }
+    Some(WbNow { u20: m20 + 2.0 * s20, l20: m20 - 2.0 * s20, u4: m4 + 4.0 * s4, l4: m4 - 4.0 * s4, sq: avg > 0.0 && w <= 0.5 * avg,
+                 sl: (ma_now - ma_3).signum() * if ma_now == ma_3 { 0.0 } else { 1.0 }, tol: atr * 0.05, ma120: sma_at(&c, 120, i), open: o[i] })
+}
+
+/// (이름 번호, 위로?, 원비?, 글, 그 자리) - 2분봉 고가 · 저가 (h · l) 로 닿음
+fn wb_events(w: &WbNow, h: f64, l: f64) -> Vec<(u8, bool, &'static str, &'static str, f64)> {
+    let (b_lo, b_up, x_lo, x_up) = (w.l20.max(w.l4), w.u20.min(w.u4), w.l20.min(w.l4), w.u20.max(w.u4));
+    let mut v = vec![];
+    let lo4 = l <= w.l4 + w.tol;
+    let up4 = h >= w.u4 - w.tol;
+    if w.sq && lo4 { v.push((0, true, "wonbi", "⭐ 수축원비 ▲ 오므라든 4/4 하단 닿음 (상방 자리)", w.l4)) }
+    if w.sq && up4 { v.push((1, false, "wonbi", "⭐ 수축원비 ▼ 오므라든 4/4 상단 닿음 (하방 자리)", w.u4)) }
+    if w.sl > 0.0 && l <= b_lo + w.tol { v.push((2, true, "dbb", "기본더블비 ▲ 이평 우상향 · 하단 닿음 (되돌림 매수 자리)", b_lo)) }
+    if w.sl < 0.0 && h >= b_up - w.tol { v.push((3, false, "dbb", "기본더블비 ▼ 이평 우하향 · 상단 닿음 (되돌림 매도 자리)", b_up)) }
+    if l <= x_lo + w.tol { v.push((4, true, "dbb", "두 밴드 하단 찌름 - 안으로 마감하면 변곡더블비 ▲ · 밖이면 이탈", x_lo)) }
+    if h >= x_up - w.tol { v.push((5, false, "dbb", "두 밴드 상단 찌름 - 안으로 마감하면 변곡더블비 ▼ · 밖이면 돌파", x_up)) }
+    if !w.sq && lo4 { v.push((6, true, "wonbi", "원비 ▲ 4/4 하단 닿음", w.l4)) }
+    if !w.sq && up4 { v.push((7, false, "wonbi", "원비 ▼ 4/4 상단 닿음", w.u4)) }
+    v
+}
+
+pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
+    if data.join("rust_band_mt5.off").exists() {
+        return;
+    }
+    let mut st = load(data);
+    if st.get("source").and_then(|v| v.as_str()) == Some("tv") || !crate::pyfmt::truthy(st.get("alert")) {
+        return;
+    }
+    let Ok(stg) = crate::settings::get(data) else { return };
+    let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
+    let groups: Vec<String> = match st.get("groups") { Some(Value::Array(a)) => a.iter().map(crate::settings::py_str).collect(), _ => return };
+    let mut sent = match st.get("band_sent") { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
+    let first = sent.is_empty() && st.get("band_sent").is_none();
+    let mut changed = false;
+    let nc = crate::notify::Ctx { data, http, py };
+    for g in &groups {
+        let Ok(Ok(m2)) = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, g, "2m", now - 1200.0, now)).await else { continue };
+        let m2: Vec<&Bar> = m2.iter().filter(|b| truthy_f(b.c)).collect();
+        if m2.len() < 2 || wall - m2[m2.len() - 1].t as f64 > 1800.0 {
+            continue;
+        }
+        // 지난 검사(1분) 뒤로 움직인 범위 = 마지막 2분봉 둘
+        let (h, l) = (m2[m2.len() - 2].h.max(m2[m2.len() - 1].h), m2[m2.len() - 2].l.min(m2[m2.len() - 1].l));
+        let price = m2[m2.len() - 1].c.unwrap_or(0.0);
+        for (tf, sec, tfname) in [("1h", 3600i64, "1시간"), ("2h", 7200, "2시간"), ("3h", 10800, "3시간"), ("4h", 14400, "4시간"), ("8h", 28800, "8시간")] {
+            let Ok(Ok(bs)) = tokio::time::timeout(std::time::Duration::from_secs(20), candles(http, aid, g, tf, now - (180 * sec) as f64 - 6.0 * 86400.0, now)).await else { continue };
+            let Some(w) = wb_now(&bs) else { continue };
+            let Some(bar_t) = bs.last().map(|b| b.t) else { continue };
+            let mut hits: Vec<(String, String, &'static str, f64)> = vec![];      // (기억 키, 글, kind, 자리)
+            for (ev, _up, fam, what, y) in wb_events(&w, h, l) {
+                hits.push((format!("{g}:{tf}:{bar_t}:w{ev}"), what.to_string(), if fam == "wonbi" { "wonbi_touch" } else { "dbb_touch" }, y));
+            }
+            if let Some(ma) = w.ma120 {
+                if l <= ma + w.tol && h >= ma - w.tol {
+                    let up = w.open >= ma;
+                    hits.push((format!("{g}:{tf}:{bar_t}:m{}", up as u8), format!("장기이평(120) {} 닿음", if up { "지지 ▲" } else { "저항 ▼" }), "lma_touch", ma));
+                }
+            }
+            for (k, what, kind, y) in hits {
+                if sent.contains_key(&k) {
+                    continue;
+                }
+                sent.insert(k, json!(wall));
+                changed = true;
+                if first {
+                    continue;                                  // 처음 켤 때 이미 닿아 있던 것은 보내지 않음
+                }
+                let txt = format!("{} {tfname} {what} {} · 지금 {} (봉 마감 전)", label(&stg, g), pz(y, g), pz(price, g));
+                let band = kind != "lma_touch";
+                let typ = if band { "tv_band" } else { "ma_touch" };
+                let title = format!("📈 [MT5] {} {}", label(&stg, g), if kind == "wonbi_touch" { "원비" } else if kind == "lma_touch" { "장기이평" } else { "더블비" });
+                let mut png = None;
+                if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
+                    let mut d = Map::new();
+                    d.insert("kind".into(), json!(kind));
+                    d.insert("lo".into(), json!(y));
+                    d.insert("hi".into(), json!(y));
+                    d.insert("price".into(), json!(price));
+                    d.insert("text".into(), json!(txt));
+                    png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_band_chart(data, http, &stg, g, &d, now)).await.ok().flatten();
+                }
+                if !crate::notify::push_photo(&nc, &title, &txt, &json!({"type": typ}), None, png.as_deref()).await {
+                    let _ = crate::notify::push_json(http, py, &json!({"title": title, "body": txt, "type": typ}), 30).await;
+                }
+                tv_log(data, &format!("MT5 계산 보냄 | {}", txt.chars().take(160).collect::<String>()));
+            }
+        }
+    }
+    if changed || first {
+        let keep: Map<String, Value> = sent.into_iter().filter(|(_, v)| v.as_f64().map(|x| wall - x < 2.0 * 86400.0).unwrap_or(false)).collect();
+        st = load(data);
+        st.insert("band_sent".into(), Value::Object(keep));
+        save(data, &st);
+    }
+}
+
+#[cfg(test)]
+mod wb_tests {
+    use super::*;
+    fn bar(t: i64, o: f64, h: f64, l: f64, c: f64) -> Bar { Bar { t, o: Some(o), h, l, c: Some(c), v: 1 } }
+    #[test]
+    fn squeeze_and_touch() {
+        // 흔들리다가 시가가 거의 같아지면 4/4 폭이 줄어 수축
+        let mut v = vec![];
+        for i in 0..150i64 {
+            let base = 100.0 + if i < 130 { ((i as f64) * 1.3).sin() * 5.0 } else { 0.05 * ((i % 2) as f64) };
+            v.push(bar(i * 3600, base, base + 1.0, base - 1.0, base + 0.2));
+        }
+        let w = wb_now(&v).expect("w");
+        assert!(w.sq, "수축이어야 함");
+        let ev = wb_events(&w, w.u4 - 10.0, w.l4 - 0.01);
+        assert!(ev.iter().any(|e| e.0 == 0), "수축원비 ▲");
+        assert!(!ev.iter().any(|e| e.0 == 6), "수축이면 그냥 원비 아님");
+        assert!(w.ma120.is_some());
+        let w2 = WbNow { sq: false, ..w };
+        let ev2 = wb_events(&w2, w2.u4 + 1.0, w2.l4 + 100.0);
+        assert!(ev2.iter().any(|e| e.0 == 7), "원비 ▼");
+    }
+}
+
+/// 💰 익절 자리 - 1 · 2 · 3 · 4 · 8시간봉 20이평 (알림원 MT5 · 둘다 일 때 · /매물대 익절알림 끄기 로 같이 꺼짐)
 /// 2분봉이 그 20이평에 닿고, 이익 중인 매수(위에서 닿음 = 저항) · 매도(아래에서 닿음 = 지지) 가 있으면 알림 - 시간봉 한 봉에 한 번
 pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f64, wall: f64) {
     if data.join("rust_ma20_tp.off").exists() {
@@ -1180,6 +1364,9 @@ pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f6
     let mut st = load(data);
     if !st.get("tp_alert").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
         return;
+    }
+    if st.get("source").and_then(|v| v.as_str()) == Some("tv") {
+        return;                                        // 알림원 트뷰 - MT5 계산 알림은 안 보냄
     }
     let Ok(stg) = crate::settings::get(data) else { return };
     let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return };
@@ -1254,6 +1441,7 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
             let n = now_s();
             check_once(&data, &http, &py, n, n).await;
             ma20_tp_once(&data, &http, &py, n, n).await;
+            band_mt5_once(&data, &http, &py, n, n).await;
         }
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
@@ -1626,8 +1814,10 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     let nc = crate::notify::Ctx { data, http, py };
     // 원비 · 더블비 · 장기이평 (TOS 박스 kind wonbi* · dbb* · lma* · ma) 는 매물대 도착과 따로 - /중요도 '매물대 · 120이평 도착' 을 꺼 둬도 옴 (📍 매물대방)
     let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    let typ = if kind.starts_with("wonbi") || kind.starts_with("dbb") || kind.starts_with("lma") || kind == "ma" { "tv_band" } else { "tv_zone" };
-    let title = if typ == "tv_band" {
+    let band = kind.starts_with("wonbi") || kind.starts_with("dbb") || kind.starts_with("lma") || kind == "ma";
+    // 장기이평 = 📈 흐름방 (5분 120이평 터치와 같은 방 · /매물대 알림원 트뷰면 MT5 쪽은 꺼짐)
+    let typ = if kind.starts_with("lma") || kind == "ma" { "ma_touch" } else if band { "tv_band" } else { "tv_zone" };
+    let title = if band {
         format!("📈 [트뷰] {} {}", match &group { Some(g) => label(&stg, g), None => sym.clone().unwrap_or_default() }, if kind.starts_with("wonbi") { "원비" } else if kind.starts_with("lma") || kind == "ma" { "장기이평" } else { "더블비" })
     } else {
         title
@@ -1638,7 +1828,7 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     } else if crate::pyfmt::truthy(st.get("alert")) {
         if st.get("chart").map(|v| crate::pyfmt::truthy(Some(v))).unwrap_or(true) {
             if let Some(g) = &group {
-                if typ == "tv_band" {
+                if band {
                     png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_band_chart(data, http, &stg, g, &d, now)).await.ok().flatten();
                 } else if !side.is_empty() {
                     png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_chart(data, http, &stg, g, &d, side, now)).await.ok().flatten();

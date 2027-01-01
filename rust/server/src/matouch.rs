@@ -540,8 +540,8 @@ pub fn reset() {
 pub async fn check_at(data: &Path, http: &reqwest::Client, py: &str, now: f64) -> usize {
     let Ok(st) = crate::settings::get(data) else { return 0 };
     let Some(c) = cfg(&st) else { return 0 };
-    if !c.enabled {
-        return 0;
+    if !c.enabled || crate::zn::source(data) == "tv" {
+        return 0;                                      // /매물대 알림원 트뷰 - 트뷰 장기이평 알림이 대신 옴
     }
     if c.night && (2..8).contains(&kst_hour(now)) {
         return 0;

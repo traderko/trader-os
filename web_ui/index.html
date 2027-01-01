@@ -1033,6 +1033,7 @@
     <button class="btn small ghost" id="lvMeas" title="트뷰 가격 레인지처럼 - 시작 점 · 끝 점을 누르면 가격 차 · % · 틱 · 봉 수 · 시간">📏 재기</button>
     <button class="btn small ghost" id="lvAtl" title="트뷰 TOS 박스 지표와 같은 자동 추세선 (변곡 왼쪽 · 오른쪽 5봉, 낮아지는 고점 = 빨강 저항 · 높아지는 저점 = 청록 지지)">📐 자동 추세선</button>
     <button class="btn small ghost" id="lvPine" title="트레이딩뷰 'TOS 박스' 지표 (매물대 · AM · BOB · 추세선) 코드를 그대로 복사 - Pine 편집기에 붙여 넣기">📋 트뷰 지표 복사</button>
+    <div class="seg mini" id="lvSrc" title="텔레그램 알림원 (📍 매물대방 · 📈 흐름방) - MT5 = 서버가 MT5 봉으로 계산 (매물대 · 20이평 익절 · 5분 120이평 터치) · 트뷰 = 트뷰 지표 알림만 (장기이평은 흐름방) · 둘다 = 전부"><button data-v="server">📡 MT5</button><button data-v="tv">트뷰</button><button data-v="both">둘다</button></div>
   </div>
   <div class="lvdbar lvgo" id="lvGoBox" hidden><span>📅 이동할 날짜 · 시각 (한국 시간)</span>
     <input type="datetime-local" id="lvGoT" step="60"><button class="btn small" id="lvGoOk">이동</button><button class="btn small ghost" id="lvGoX">닫기</button></div>
@@ -2494,6 +2495,19 @@ $('fcEn').onchange = async () => {
   try { await api('/live/forecast/cfg', { method: 'PUT', body: JSON.stringify({ enabled: $('fcEn').checked }) }); toast($('fcEn').checked ? '아침 예측 메시지를 켰어요.' : '아침 예측 메시지를 껐어요.'); }
   catch (er) { toast(er.message, true); $('fcEn').checked = !$('fcEn').checked; }
 };
+/* 📡 텔레그램 알림원 (MT5 · 트뷰 · 둘다) - /매물대 알림원 과 같은 설정 */
+const SRC_KR = { server: 'MT5', tv: '트뷰', both: '둘다' };
+function srcShow(v) { document.querySelectorAll('#lvSrc button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
+async function srcLoad() { try { const r = await api('/zones/source'); srcShow(r.source); } catch (er) { /* 옛 서버 */ } }
+$('lvSrc').onclick = async (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  try {
+    const r = await api('/zones/source', { method: 'PUT', body: JSON.stringify({ source: b.dataset.v }) });
+    srcShow(r.source);
+    toast('알림원: ' + (SRC_KR[r.source] || r.source) + (r.source === 'tv' ? ' - MT5 매물대 · 20이평 익절 · 5분 120이평 터치는 안 와요' : r.source === 'server' ? ' - 트뷰 알림은 안 받아요' : ''));
+  } catch (er) { toast(er.message, true); }
+};
+srcLoad();
 $('rgSetBtn').onclick = () => {
   const el = $('rgSet');
   if (!el.hidden) { el.hidden = true; return; }
