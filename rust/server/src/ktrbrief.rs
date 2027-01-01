@@ -388,6 +388,169 @@ pub async fn check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64)
     }
 }
 
+// ── 📏 지표 KTR - 고영향 USD 지표가 나온 봉의 크기 (2분 · 5분 · 10분 · 1시간) ──
+//   DB economic_events 의 발표 시각(같은 시각은 하나로 묶음)이 들어 있는 봉이 끝날 때마다 한 메시지를 고쳐 가며 채움
+//   평소 = 발표 직전 같은 시간봉들의 봉 크기 평균 (2분 · 5분 · 10분 200개 · 1시간 48개) · 📈 흐름방 (ktr_brief 와 같은 중요도 · 방)
+//   data/ev_ktr.json · data/rust_ev_ktr.off 가 있으면 안 함
+const EV_TFS: [&str; 4] = ["2m", "5m", "10m", "1h"];
+
+fn ev_state_path(data: &Path) -> PathBuf {
+    data.join("ev_ktr.json")
+}
+
+/// 최근 3시간 안에 발표된 지표 (발표 시각 UTC 초, 이름들)
+fn ev_recent(data: &Path, now: f64) -> Vec<(i64, Vec<String>)> {
+    let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
+    let _ = c.busy_timeout(std::time::Duration::from_secs(5));
+    let fmt = |t: i64| {
+        let (y, m, d) = crate::lock::civil_from_days(t.div_euclid(86400));
+        let r = t.rem_euclid(86400);
+        format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", r / 3600, r % 3600 / 60, r % 60)
+    };
+    let (a, b) = (fmt(now as i64 - 3 * 3600), fmt(now as i64 + 1));
+    let Ok(mut q) = c.prepare("SELECT event_time, event_name FROM economic_events WHERE event_time >= ? AND event_time <= ? ORDER BY event_time") else { return vec![] };
+    let rows: Vec<(String, String)> = q.query_map(rusqlite::params![a, b], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
+    let mut out: Vec<(i64, Vec<String>)> = vec![];
+    for (t, name) in rows {
+        // 'YYYY-MM-DD HH:MM:SS(.ffffff)' UTC
+        let head: String = t.chars().take(19).collect();
+        let Some(k) = crate::lock::parse_kst(&head) else { continue };          // KST 로 읽음 → 9시간 되돌려 UTC
+        let ts = (k + 9 * 3_600_000_000).div_euclid(1_000_000);
+        match out.iter_mut().find(|x| x.0 == ts) {
+            Some(x) => if !x.1.contains(&name) { x.1.push(name) },
+            None => out.push((ts, vec![name])),
+        }
+    }
+    out
+}
+
+struct EvG {
+    key: String,
+    v: Vec<(String, Option<f64>, Option<f64>)>,     // (시간봉, 지표봉 크기, 평소)
+}
+
+fn ev_text(st: &Value, at: i64, names: &[String], groups: &[EvG]) -> String {
+    let (_, mo, d, h, mi) = kst(at);
+    let nm = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ") + if names.len() > 4 { " 외" } else { "" };
+    let mut out = vec![format!("📏 <b>지표 KTR</b> · {mo:02}/{d:02} {h:02}:{mi:02} · {}", esc(&nm))];
+    for g in groups {
+        let mut lines = vec![pad(&label(st, &g.key), 7, false) + &pad("지표봉", 9, true) + &pad("평소", 8, true) + &pad("배", 6, true)];
+        for (tf, t, a) in &g.v {
+            match t {
+                None => {
+                    let span = sess::tf_min(tf) * 60;
+                    let (_, _, _, dh, dm) = kst(at.div_euclid(span) * span + span);
+                    lines.push(pad(tf_kr(tf), 7, false) + &pad("…", 9, true) + &pad(&k(*a), 8, true) + &pad(&format!("{dh:02}:{dm:02}"), 7, true));
+                }
+                Some(t) => {
+                    let r = a.filter(|a| *a != 0.0).map(|a| t / a);
+                    let rs = match r { Some(r) if r != 0.0 => format!("{r:.1}"), _ => "-".into() };
+                    lines.push(pad(tf_kr(tf), 7, false) + &pad(&k(Some(*t)), 9, true) + &pad(&k(*a), 8, true) + &pad(&rs, 6, true) + mark(r));
+                }
+            }
+        }
+        out.push(format!("<pre>{}</pre>", lines.iter().map(|x| esc(x)).collect::<Vec<_>>().join("\n")));
+    }
+    out.push(format!("<i>지표봉 = 발표 시각이 들어 있는 봉의 고가 - 저가 · 평소 = 발표 직전 같은 시간봉 평균 · 🔥 {HOT}배 넘음 · … = 그 봉이 끝나는 시각에 채움 · 지표 앞뒤로는 쉬는 게 기본</i>"));
+    out.join("\n")
+}
+
+/// (지표봉 크기, 평소) - 봉이 아직 안 끝났으면 None
+async fn ev_one(http: &reqwest::Client, aid: i64, g: &str, tf: &str, at: i64, now: f64) -> (Option<f64>, Option<f64>) {
+    let span = sess::tf_min(tf) * 60;
+    let start = at.div_euclid(span) * span;
+    let n_avg: i64 = if tf == "1h" { 48 } else { 200 };
+    let Ok(cs) = sess::candles(http, aid, g, tf, (start - span * (n_avg + 40)) as f64 - 3.0 * 86400.0, (start + span * 2) as f64).await else { return (None, None) };
+    let before: Vec<&sess::Candle> = cs.iter().filter(|c| c.t < start && c.h > c.l).collect();
+    let tail = &before[before.len().saturating_sub(n_avg as usize)..];
+    let avg = if tail.len() >= 10 { Some(tail.iter().map(|c| c.h - c.l).sum::<f64>() / tail.len() as f64) } else { None };
+    if now < (start + span) as f64 {
+        return (None, avg);
+    }
+    let bar = cs.iter().find(|c| c.t == start).map(|c| c.h - c.l).filter(|x| *x > 0.0);
+    (bar, avg)
+}
+
+pub async fn ev_check_once(data: &Path, http: &reqwest::Client, py: &str, now: f64) {
+    if data.join("rust_ev_ktr.off").exists() {
+        return;
+    }
+    let nc = crate::notify::Ctx { data, http, py };
+    let Some((st, token, main)) = crate::notify::tg(&nc) else { return };
+    let Some(c) = cfg(&st) else { return };
+    if !c.enabled || c.groups.is_empty() || token.is_empty() || main.is_empty() {
+        return;
+    }
+    let evs = ev_recent(data, now);
+    if evs.is_empty() {
+        return;
+    }
+    let mut state: Map<String, Value> = std::fs::read(ev_state_path(data)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    state.retain(|k, _| k.parse::<i64>().map(|t| now - (t as f64) < 3.0 * 86400.0).unwrap_or(false));
+    let mut changed = false;
+    for (at, names) in evs {
+        let key = at.to_string();
+        let mut s = match state.get(&key) { Some(Value::Object(m)) => m.clone(), _ => Map::new() };
+        if crate::pyfmt::truthy(s.get("done")) {
+            continue;
+        }
+        let Some(aid) = worker_account(data, http).await else { return };
+        let mut groups = vec![];
+        for g in &c.groups {
+            let mut v = vec![];
+            for tf in EV_TFS {
+                let (t, a) = ev_one(http, aid, g, tf, at, now).await;
+                v.push((tf.to_string(), t, a));
+            }
+            groups.push(EvG { key: g.clone(), v });
+        }
+        if !groups.iter().any(|g| g.v.iter().any(|x| x.1.is_some())) {
+            continue;                                                     // 첫 2분봉이 아직 · 휴장
+        }
+        let mut filled: Vec<String> = groups.iter().flat_map(|g| g.v.iter().filter(|x| x.1.is_some()).map(|x| format!("{}{}", g.key, x.0))).collect();
+        filled.sort();
+        if s.get("filled") == Some(&json!(filled)) {
+            continue;
+        }
+        let Some(lv) = crate::notify::level_of(&st, Some("ktr_brief")) else { return };
+        let body = ev_text(&st, at, &names, &groups);
+        let text = match lv.as_str() {
+            "off" => return,
+            "high" => format!("🟠 <b>중요</b> · {body}"),
+            "urgent" => format!("<b>🔴🔴🔴 긴급 🔴🔴🔴</b>\n{body}"),
+            _ => body,
+        };
+        if crate::pyfmt::truthy(s.get("mid")) {
+            let cid = match s.get("cid") { Some(v) if crate::pyfmt::truthy(Some(v)) => v.clone(), _ => json!(main) };
+            crate::notify::call(&nc, &token, "editMessageText", &json!({"chat_id": cid, "message_id": s["mid"], "text": text, "parse_mode": "HTML", "disable_web_page_preview": true})).await;
+        } else {
+            let Some(room) = crate::notify::rooms_to(&st, "ktr_brief", "") else { return };
+            let cid = if room.is_empty() { json!(main) } else { json!(room) };
+            let mut b = json!({"chat_id": cid, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true});
+            if lv == "quiet" {
+                b["disable_notification"] = json!(true);
+            }
+            let r = crate::notify::call(&nc, &token, "sendMessage", &b).await;
+            s.insert("cid".into(), cid);
+            s.insert("mid".into(), r.and_then(|r| r.get("result").and_then(|x| x.get("message_id")).cloned()).unwrap_or(Value::Null));
+        }
+        s.insert("filled".into(), json!(filled));
+        s.insert("done".into(), json!(groups.iter().all(|g| g.v.iter().all(|x| x.1.is_some())) || now - at as f64 > 2.0 * 3600.0));
+        state.insert(key, Value::Object(s));
+        changed = true;
+    }
+    if changed {
+        let tmp = data.join("ev_ktr.json.tmp");
+        if let Ok(b) = serde_json::to_vec(&Value::Object(state)) {
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(&tmp, ev_state_path(data));
+            }
+        }
+    }
+}
+
 pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
     if data.join("rust_ktr_brief.off").exists() {
         return;
@@ -396,6 +559,7 @@ pub async fn run(data: PathBuf, http: reqwest::Client, py: String) {
     tokio::time::sleep(std::time::Duration::from_secs(std::env::var("TRADEROS_KTR_WAIT").ok().and_then(|x| x.parse().ok()).unwrap_or(40))).await;
     loop {
         check_once(&data, &http, &py, now_s()).await;
+        ev_check_once(&data, &http, &py, now_s()).await;
         tokio::time::sleep(std::time::Duration::from_secs(LOOP_SEC)).await;
     }
 }

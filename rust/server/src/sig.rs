@@ -226,11 +226,8 @@ pub async fn backfill(data: &Path, http: &reqwest::Client, days: i64) -> Result<
         if m5.len() < 50 {
             continue;
         }
-        // MT5 봉 시각 - 실제 시각 (시간 단위로 반올림)
-        let mut off = ((m5.last().unwrap().t as f64 - now) / 3600.0).round() * 3600.0;
-        if off.abs() > 14.0 * 3600.0 {
-            off = 7200.0;                                  // 장이 닫혀 마지막 봉이 오래됨 - 보통 브로커 시간(GMT+2)
-        }
+        // 워커 /rates 는 봉 시각을 실제 UTC 로 돌려줌 → 어긋남 없음
+        let off = 0.0;
         let mut found: Vec<Value> = vec![];
         for (tf, sec, _) in TFS {
             let htf = bars_range(http, aid, g, tf, from - (200 * sec) as f64 - 8.0 * 86400.0, now, 60.0).await.ok_or("시간봉을 못 받음")?;
@@ -384,6 +381,27 @@ pub async fn run(data: std::path::PathBuf, http: reqwest::Client) {
     tokio::time::sleep(std::time::Duration::from_secs(90)).await;
     if data.join("rust_signals.off").exists() {
         return;
+    }
+    // 처음 백필(v0.18.357)이 장 닫힌 날 브로커 시간(+2시간)으로 잘못 보고 실제 시각을 2시간 당겨 적음 → 한 번 고침
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = load(&data);
+        let mut n = 0;
+        for x in v.iter_mut() {
+            if x["src"] == "back" {
+                if let (Some(tb), Some(w)) = (x["tb"].as_i64(), x["wall"].as_f64()) {
+                    if (tb as f64 - w - 7200.0).abs() < 1.0 {
+                        x["wall"] = json!(tb as f64);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        if n > 0 {
+            save(&data, &v);
+            drop(_g);
+            log(&data, &format!("지난 봉 기록 시각 고침 {n}개 (+2시간)"));
+        }
     }
     if !data.join(FILE).exists() {
         match backfill(&data, &http, 30).await {
