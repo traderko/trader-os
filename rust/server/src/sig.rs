@@ -382,7 +382,7 @@ pub async fn run(data: std::path::PathBuf, http: reqwest::Client) {
     if data.join("rust_signals.off").exists() {
         return;
     }
-    // 처음 백필(v0.18.357)이 장 닫힌 날 브로커 시간(+2시간)으로 잘못 보고 실제 시각을 2시간 당겨 적음 → 한 번 고침
+    // 처음 백필(v0.18.357)이 장 닫힌 날 마지막 봉과 지금의 차이를 시간대로 잘못 보고 실제 시각을 어긋나게 적음 → 지난 봉 기록은 봉 시각 그대로 (워커가 UTC 로 줌)
     {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut v = load(&data);
@@ -390,7 +390,7 @@ pub async fn run(data: std::path::PathBuf, http: reqwest::Client) {
         for x in v.iter_mut() {
             if x["src"] == "back" {
                 if let (Some(tb), Some(w)) = (x["tb"].as_i64(), x["wall"].as_f64()) {
-                    if (tb as f64 - w - 7200.0).abs() < 1.0 {
+                    if (tb as f64 - w).abs() >= 1.0 {
                         x["wall"] = json!(tb as f64);
                         n += 1;
                     }
@@ -400,7 +400,7 @@ pub async fn run(data: std::path::PathBuf, http: reqwest::Client) {
         if n > 0 {
             save(&data, &v);
             drop(_g);
-            log(&data, &format!("지난 봉 기록 시각 고침 {n}개 (+2시간)"));
+            log(&data, &format!("지난 봉 기록 시각 고침 {n}개"));
         }
     }
     if !data.join(FILE).exists() {
