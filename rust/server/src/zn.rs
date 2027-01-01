@@ -1456,6 +1456,24 @@ pub async fn ma20_tp_once(data: &Path, http: &reqwest::Client, py: &str, now: f6
     }
 }
 
+/// MT5 에서 그 종목 장이 열려 있나 - 최근 30분 안에 2분봉이 있으면 열림 (1분 동안 기억 · 못 물어보면 열린 것으로)
+static MKT_OPEN: Mutex<Option<HashMap<String, (f64, bool)>>> = Mutex::new(None);
+pub(crate) async fn market_open(data: &Path, http: &reqwest::Client, g: &str) -> bool {
+    let now = now_s();
+    if let Some((t, ok)) = MKT_OPEN.lock().unwrap().as_ref().and_then(|m| m.get(g).cloned()) {
+        if now - t < 60.0 {
+            return ok;
+        }
+    }
+    let Some(aid) = lock_accounts(data).first().map(|x| x.0) else { return true };
+    let ok = match tokio::time::timeout(std::time::Duration::from_secs(15), candles(http, aid, g, "2m", now - 1800.0, now)).await {
+        Ok(Ok(v)) => v.iter().any(|b| b.c.is_some() && b.h > b.l),
+        _ => return true,
+    };
+    MKT_OPEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(g.to_string(), (now, ok));
+    ok
+}
+
 /// 📡 트뷰 웹훅 끊김 감지 - 알림원 트뷰 · 둘다 이고 장이 열려 있는데 3시간째 웹훅이 한 건도 없으면 알림 (6시간에 한 번)
 static TV_WATCH: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));   // (서버 켠 시각, 마지막으로 알린 시각)
 const TV_SILENT_SEC: f64 = 3.0 * 3600.0;
@@ -1893,6 +1911,13 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
     // 원비 · 더블비 · 장기이평 (TOS 박스 kind wonbi* · dbb* · lma* · ma) 는 매물대 도착과 따로 - /중요도 '매물대 · 120이평 도착' 을 꺼 둬도 옴 (📍 매물대방)
     let kind = d.get("kind").and_then(|v| v.as_str()).unwrap_or("");
     let band = kind.starts_with("wonbi") || kind.starts_with("dbb") || kind.starts_with("lma") || kind == "ma";
+    // 휴장 · 주말에 트뷰가 고가 = 저가인 빈 봉을 만들면 밴드 폭이 0 이 되어 ▲ · ▼ 가 한꺼번에 울림 → MT5 장이 닫혀 있으면 안 보냄
+    if let Some(g) = &group {
+        if !market_open(data, http, g).await {
+            tv_log(data, &format!("안 보냄 - MT5 에서 장이 닫혀 있음 (휴장 · 주말 빈 봉) | {}", txt.chars().take(120).collect::<String>()));
+            return;
+        }
+    }
     // 장기이평 = 📈 흐름방 (5분 120이평 터치와 같은 방 · /매물대 알림원 트뷰면 MT5 쪽은 꺼짐)
     let typ = if kind.starts_with("lma") || kind == "ma" { "ma_touch" } else if band { "tv_band" } else { "tv_zone" };
     let title = if band {
