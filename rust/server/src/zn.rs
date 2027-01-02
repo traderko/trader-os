@@ -1337,6 +1337,9 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
                 if let Some(line) = crate::sig::brief(data, g, tf, &sk) {
                     txt = format!("{txt}\n{line}");
                 }
+                if let Some(line) = crate::sig::conf_line(data, g, tf, &sk, wall) {
+                    txt = format!("{txt}\n{line}");
+                }
                 if let Some(note) = crate::matouch::avoid_note(http, aid, g, crate::sig::dir_of(&sk) > 0, price, now_s()).await {
                     txt = format!("{txt}\n{note}");
                 }
@@ -2015,6 +2018,9 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
                     }
                 }
                 if let Some(line) = crate::sig::brief(data, g, &btf, &bk) {
+                    txt = format!("{txt}\n{line}");
+                }
+                if let Some(line) = crate::sig::conf_line(data, g, &btf, &bk, now_s()) {
                     txt = format!("{txt}\n{line}");
                 }
             }

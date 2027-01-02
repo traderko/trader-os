@@ -296,6 +296,77 @@ fn detect(g: &str, tf: &str, sec: i64, m5: &[Bar], htf: &[Bar], off: f64) -> Vec
 }
 
 /// 알림에 붙이는 한 줄 - 이 신호(종목 · 시간봉 · 종류)의 지난 90일 성적
+// ── 🔗 겹친 신호 - 같은 종목 · 같은 방향 · 다른 시간봉 신호가 30분 안에 (매물대 신호만: 원비 · 수축원비 · 더블비 · 찌름 · 장기이평 · 20이평 익절 자리는 뺌) ──
+pub const CONF_SEC: f64 = 1800.0;
+
+fn conf_kind(k: &str) -> bool {
+    k.starts_with('w') || k == "lu" || k == "ld"
+}
+
+/// 겹친 신호인 기록 번호들
+fn conf_set(v: &[Value]) -> std::collections::HashSet<usize> {
+    let mut ix: Vec<(f64, usize)> = v.iter().enumerate()
+        .filter(|(_, x)| x["k"].as_str().map(conf_kind).unwrap_or(false))
+        .map(|(i, x)| (x["wall"].as_f64().unwrap_or(0.0), i)).collect();
+    ix.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = std::collections::HashSet::new();
+    for a in 0..ix.len() {
+        let (wa, ia) = ix[a];
+        for &(wb, ib) in ix[a + 1..].iter() {
+            if wb - wa > CONF_SEC {
+                break;
+            }
+            let (x, y) = (&v[ia], &v[ib]);
+            if x["g"] == y["g"] && x["dir"] == y["dir"] && x["tf"] != y["tf"] {
+                out.insert(ia);
+                out.insert(ib);
+            }
+        }
+    }
+    out
+}
+
+/// 알림에 붙일 줄 - 지금 이 신호와 30분 안에 같은 방향 다른 시간봉 신호가 있으면
+pub fn conf_line(data: &Path, g: &str, tf: &str, k: &str, wall: f64) -> Option<String> {
+    if !conf_kind(k) {
+        return None;
+    }
+    let dir = dir_of(k);
+    let v = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load(data)
+    };
+    let mut tfs: Vec<usize> = v.iter().filter(|x| {
+        x["g"].as_str() == Some(g) && x["dir"].as_i64() == Some(dir) && x["tf"].as_str() != Some(tf)
+            && x["k"].as_str().map(conf_kind).unwrap_or(false) && (x["wall"].as_f64().unwrap_or(0.0) - wall).abs() <= CONF_SEC
+    }).filter_map(|x| x["tf"].as_str().and_then(|t| TFS.iter().position(|y| y.0 == t))).collect();
+    if tfs.is_empty() {
+        return None;
+    }
+    if let Some(i) = TFS.iter().position(|y| y.0 == tf) {
+        tfs.push(i);
+    }
+    tfs.sort();
+    tfs.dedup();
+    let names: Vec<&str> = tfs.iter().map(|i| TFS[*i].2).collect();
+    // 이 종목 지난 90일 - 겹친 신호 vs 혼자인 신호 평균 R
+    let cs = conf_set(&v);
+    let (mut a, mut b) = ([0i64; 3], [0i64; 3]);
+    for (i, x) in v.iter().enumerate() {
+        if x["g"].as_str() != Some(g) || x["res"].is_null() || !x["k"].as_str().map(conf_kind).unwrap_or(false) || wall - x["wall"].as_f64().unwrap_or(0.0) > 90.0 * 86400.0 {
+            continue;
+        }
+        let e = if cs.contains(&i) { &mut a } else { &mut b };
+        e[0] += 1;
+        if x["res"]["r2"].as_bool() == Some(true) { e[1] += 1 }
+        if x["res"]["stop"].as_bool() == Some(true) || x["res"]["stop_after1"].as_bool() == Some(true) { e[2] += 1 }
+    }
+    let ex = |e: [i64; 3]| if e[0] > 0 { (2.0 * e[1] as f64 - e[2] as f64) / e[0] as f64 } else { 0.0 };
+    let sg = |x: f64| format!("{}{:.2}R", if x >= 0.0 { "+" } else { "" }, x);
+    let tail = if a[0] >= 5 { format!(" · 이 종목 겹친 신호 90일 {}번 평균 {} (혼자일 때 {})", a[0], sg(ex(a)), sg(ex(b))) } else { String::new() };
+    Some(format!("🔗 <b>겹침</b> {} 같은 방향 (30분 안){tail}", names.join(" · ")))
+}
+
 // ── ⚠️ 성적 나쁜 신호 - 지난 90일 20번 이상 · 평균 R 마이너스 ──
 pub const BAD_N: i64 = 20;
 
@@ -373,7 +444,7 @@ pub fn brief(data: &Path, g: &str, tf: &str, k: &str) -> Option<String> {
 // ── 성적표 ──
 
 pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> Value {
-    stats_f(data, days, group, src, None, None)
+    stats_f(data, days, group, src, None, None, None)
 }
 
 /// 시간대 (한국 시각) - 아시아 08~16시 · 유럽 16~22시 · 미장 22~08시
@@ -383,7 +454,7 @@ pub fn sess_of(t: f64) -> &'static str {
 }
 
 /// 성적표 + 거르기: sess = asia · europe · us · ev = near(지표 발표 ±1시간) · far(그 밖)
-pub fn stats_f(data: &Path, days: f64, group: Option<&str>, src: Option<&str>, sess: Option<&str>, ev: Option<&str>) -> Value {
+pub fn stats_f(data: &Path, days: f64, group: Option<&str>, src: Option<&str>, sess: Option<&str>, ev: Option<&str>, conf: Option<&str>) -> Value {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let v = {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -392,8 +463,15 @@ pub fn stats_f(data: &Path, days: f64, group: Option<&str>, src: Option<&str>, s
     let from = now - days * 86400.0;
     let evs: Vec<i64> = if ev.is_some() { crate::ktrbrief::ev_times(data, from - 7200.0, now + 7200.0) } else { vec![] };
     let near = |w: f64| evs.iter().any(|t| (w - *t as f64).abs() <= 3600.0);
+    let cs = if conf.is_some() { conf_set(&v) } else { Default::default() };
+    let idx: std::collections::HashMap<*const Value, usize> = if conf.is_some() { v.iter().enumerate().map(|(i, x)| (x as *const Value, i)).collect() } else { Default::default() };
     let keep = |x: &Value| -> bool {
         let w = x["wall"].as_f64().unwrap_or(0.0);
+        if let Some(c) = conf {
+            let kk = x["k"].as_str().map(conf_kind).unwrap_or(false);
+            let on = idx.get(&(x as *const Value)).map(|i| cs.contains(i)).unwrap_or(false);
+            if !kk || (c == "multi") != on { return false }
+        }
         if let Some(s) = sess { if sess_of(w) != s { return false } }
         match ev { Some("near") => near(w), Some("far") => !near(w), _ => true }
     };
