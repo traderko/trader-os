@@ -3403,7 +3403,9 @@ fn app(state: Shared) -> Router {
             let days = q.get("days").and_then(|x| x.parse::<f64>().ok()).unwrap_or(30.0).clamp(1.0, 365.0);
             let g = q.get("group").filter(|x| !x.is_empty() && x.as_str() != "all").cloned();
             let src = q.get("src").filter(|x| x.as_str() == "live" || x.as_str() == "back").cloned();
-            Json(sig::stats(&s.data, days, g.as_deref(), src.as_deref())).into_response()
+            let sess = q.get("sess").filter(|x| ["asia", "europe", "us"].contains(&x.as_str())).cloned();
+            let ev = q.get("ev").filter(|x| x.as_str() == "near" || x.as_str() == "far").cloned();
+            Json(sig::stats_f(&s.data, days, g.as_deref(), src.as_deref(), sess.as_deref(), ev.as_deref())).into_response()
         }))
         .route("/rs/signals/backfill", axum::routing::post(|State(s): State<Shared>, body: axum::body::Bytes| async move {
             let days = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["days"].as_i64()).unwrap_or(30).clamp(1, 90);

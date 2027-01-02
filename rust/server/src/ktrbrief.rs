@@ -427,6 +427,11 @@ fn ev_recent(data: &Path, now: f64) -> Vec<(i64, Vec<String>)> {
     ev_range(data, now - 3.0 * 3600.0, now + 1.0)
 }
 
+/// 지표 발표 시각 (UTC 초) - 같은 시각은 하나로 · 📡 신호 성적표 '지표 ±1시간' 거르기
+pub fn ev_times(data: &Path, from: f64, to: f64) -> Vec<i64> {
+    ev_range(data, from, to).into_iter().map(|x| x.0).collect()
+}
+
 fn ev_range(data: &Path, from: f64, to: f64) -> Vec<(i64, Vec<String>)> {
     let Ok(c) = rusqlite::Connection::open_with_flags(data.join("traderos.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return vec![] };
     let _ = c.busy_timeout(std::time::Duration::from_secs(5));

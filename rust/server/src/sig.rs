@@ -373,12 +373,30 @@ pub fn brief(data: &Path, g: &str, tf: &str, k: &str) -> Option<String> {
 // ── 성적표 ──
 
 pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> Value {
+    stats_f(data, days, group, src, None, None)
+}
+
+/// 시간대 (한국 시각) - 아시아 08~16시 · 유럽 16~22시 · 미장 22~08시
+pub fn sess_of(t: f64) -> &'static str {
+    let h = (t as i64 + 9 * 3600).rem_euclid(86400) / 3600;
+    if (8..16).contains(&h) { "asia" } else if (16..22).contains(&h) { "europe" } else { "us" }
+}
+
+/// 성적표 + 거르기: sess = asia · europe · us · ev = near(지표 발표 ±1시간) · far(그 밖)
+pub fn stats_f(data: &Path, days: f64, group: Option<&str>, src: Option<&str>, sess: Option<&str>, ev: Option<&str>) -> Value {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let v = {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         load(data)
     };
     let from = now - days * 86400.0;
+    let evs: Vec<i64> = if ev.is_some() { crate::ktrbrief::ev_times(data, from - 7200.0, now + 7200.0) } else { vec![] };
+    let near = |w: f64| evs.iter().any(|t| (w - *t as f64).abs() <= 3600.0);
+    let keep = |x: &Value| -> bool {
+        let w = x["wall"].as_f64().unwrap_or(0.0);
+        if let Some(s) = sess { if sess_of(w) != s { return false } }
+        match ev { Some("near") => near(w), Some("far") => !near(w), _ => true }
+    };
     // (k, tf) → [n, r1, r2, stop(1R 전), pending, stop(1R 뒤)]
     let mut m: std::collections::BTreeMap<(String, usize), [i64; 6]> = Default::default();
     let tf_i = |tf: &str| TFS.iter().position(|x| x.0 == tf).unwrap_or(9);
@@ -397,6 +415,9 @@ pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> 
             if x["src"].as_str() != Some(s) {
                 continue;
             }
+        }
+        if !keep(x) {
+            continue;
         }
         first = first.min(wall);
         let (Some(k), Some(tf)) = (x["k"].as_str(), x["tf"].as_str()) else { continue };
@@ -419,6 +440,7 @@ pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> 
         if wall < from { continue }
         if let Some(g) = group { if x["g"].as_str() != Some(g) { continue } }
         if let Some(s) = src { if x["src"].as_str() != Some(s) { continue } }
+        if !keep(x) { continue }
         let (Some(k), Some(tf), Some(g), Some(dir)) = (x["k"].as_str(), x["tf"].as_str(), x["g"].as_str(), x["dir"].as_i64()) else { continue };
         for (mg, t0, md, r) in &mine {
             if mg == g && *md == dir && *t0 >= wall - 60.0 && *t0 <= wall + 1200.0 {
@@ -452,7 +474,7 @@ pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> 
     gs.sort();
     gs.dedup();
     json!({"rows": rows, "groups": gs, "since": if first.is_finite() { Value::from(first) } else { Value::Null }, "total": v.len(),
-           "bad_mode": bad_mode(data), "bad_n": BAD_N, "rule": "1R = 그 시간봉 ATR(14) 의 절반 · 닿은 자리에서 들어갔다고 보고 다음 5분봉부터 48시간 · 한 봉에서 둘 다 닿으면 손절로"})
+           "ev_n": evs.len(), "bad_mode": bad_mode(data), "bad_n": BAD_N, "rule": "1R = 그 시간봉 ATR(14) 의 절반 · 닿은 자리에서 들어갔다고 보고 다음 5분봉부터 48시간 · 한 봉에서 둘 다 닿으면 손절로"})
 }
 
 // ── 📊 주간 신호 리포트 - 토요일 아침 8시 (한국) 뒤 한 번 · 지난 7일 · 금액 없이 R 만 · 📈 흐름방 (우위표와 같은 중요도) ──

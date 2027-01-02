@@ -275,6 +275,9 @@
   .sgp .sgtbl .bd { color: var(--red, #ef4444); }
   .sgp .sgtbl tr.sgbad td { background: rgba(239, 68, 68, .08); }
   .sgp .sgbl { font-size: 16px; font-weight: 600; margin-right: 6px; }
+  .sgp .sgsum { font-size: 17px; margin: 4px 0 8px; }
+  .sgp .sgsum .gd { color: var(--green, #22c55e); }
+  .sgp .sgsum .bd { color: var(--red, #ef4444); }
   .sgp .sgwrap { overflow-x: auto; }
   .sgp .sgbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   .pd .pdit { border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; font-size: 16px; line-height: 1.55; background: var(--card); cursor: pointer; }
@@ -1178,6 +1181,8 @@
       <div class="seg mini" id="sgGroup"><button data-v="all">전체</button></div>
       <div class="seg mini" id="sgDays"><button data-v="7">7일</button><button data-v="30">30일</button><button data-v="90">90일</button></div>
       <div class="seg mini" id="sgSrc" title="실시간 = 서버가 켜져 있을 때 잡은 것 · 지난 봉 = 지난 5분봉으로 다시 계산해 채운 것"><button data-v="">전부</button><button data-v="live">실시간</button><button data-v="back">지난 봉</button></div>
+      <div class="seg mini" id="sgSess" title="신호가 나온 한국 시각 - 아시아 08~16시 · 유럽 16~22시 · 미장 22~다음 날 08시"><button data-v="">모든 시간</button><button data-v="asia">아시아</button><button data-v="europe">유럽</button><button data-v="us">미장</button></div>
+      <div class="seg mini" id="sgEv" title="지표 발표 ±1시간 안에 나온 신호 · 그 밖의 평소 신호 (📏 지표 KTR 과 같은 경제지표 목록)"><button data-v="">지표 상관없이</button><button data-v="near">📏 지표 ±1시간</button><button data-v="far">평소</button></div>
       <button class="btn small ghost" id="sgFill" title="지난 90일 5분봉으로 다시 계산해서 채움 (몇 분 걸림)">↻ 90일 채우기</button>
     </div>
     <div class="sgbar"><span class="sgbl" title="지난 90일 20번 이상 나왔고 평균 R 이 마이너스인 신호 - 텔레그램 알림을 어떻게 할지 (기록 · 채점은 늘 함)">⚠️ 성적 나쁜 신호 알림</span>
@@ -2533,20 +2538,24 @@ $('lvSrc').onclick = async (e) => {
 };
 srcLoad();
 /* 📡 신호 성적표 - /signals/stats (금액 없이 R · 비율만) */
-const SG = { g: 'all', days: '30', src: '' };
+const SG = { g: 'all', days: '30', src: '', sess: '', ev: '' };
 const SG_LAB = { gold: '🧈 골드', nasdaq: '🗽 나스닥', btc: '₿ 비트', oil: '🛢 오일' };
 function sgSeg(id, v) { document.querySelectorAll('#' + id + ' button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); }
 function sgPct(a, n) { return n ? Math.round(a * 100 / n) + '%' : '-'; }
 async function sgLoad() {
   let d;
-  try { d = await api('/signals/stats?days=' + SG.days + '&group=' + SG.g + '&src=' + SG.src); }
+  try { d = await api('/signals/stats?days=' + SG.days + '&group=' + SG.g + '&src=' + SG.src + '&sess=' + SG.sess + '&ev=' + SG.ev); }
   catch (er) { $('sgBody').innerHTML = '<div class="empty">아직 못 불러옴 - 서버를 업데이트하면 나와요</div>'; return; }
   const gs = ['all'].concat(d.groups || []);
   $('sgGroup').innerHTML = gs.map(g => `<button data-v="${g}">${g === 'all' ? '전체' : (SG_LAB[g] || esc(g))}</button>`).join('');
-  sgSeg('sgGroup', SG.g); sgSeg('sgDays', SG.days); sgSeg('sgSrc', SG.src); if (d.bad_mode) sgSeg('sgBad', d.bad_mode);
+  sgSeg('sgGroup', SG.g); sgSeg('sgDays', SG.days); sgSeg('sgSrc', SG.src); if (d.bad_mode) sgSeg('sgBad', d.bad_mode); sgSeg('sgSess', SG.sess); sgSeg('sgEv', SG.ev);
   const rows = d.rows || [];
   if (!rows.length) { $('sgBody').innerHTML = '<div class="empty">아직 기록이 없어요 - 서버가 켜지면 지난 30일을 채우고, 그 뒤로 닿을 때마다 쌓여요</div>'; return; }
-  let h = '<div class="sgwrap"><table class="sgtbl"><thead><tr><th>신호</th><th>횟수</th><th>1R</th><th>2R</th><th>손절</th><th title="2R 익절 · -1R 손절로만 했다면 한 번에 평균 몇 R (48시간 안에 어느 쪽도 안 닿으면 0R)">평균 R</th><th title="신호 뒤 20분 안에 같은 종목 · 같은 방향으로 실제 들어간 내 매매 묶음 - 횟수 · 승 · R 합">내 매매</th></tr></thead><tbody>';
+  const tn = rows.reduce((a, r) => a + r.n, 0), te = tn ? rows.reduce((a, r) => a + r.exp * r.n, 0) / tn : 0;
+  const SESS_KR = { asia: '아시아 (08~16시)', europe: '유럽 (16~22시)', us: '미장 (22~08시)' }, EV_KR = { near: '지표 발표 ±1시간', far: '지표 없는 평소' };
+  const cond = [SESS_KR[SG.sess], EV_KR[SG.ev]].filter(Boolean).join(' · ');
+  let h = `<p class="sgsum">${cond ? esc(cond) + ' · ' : ''}합계 <b>${tn}번</b> · 다 들어갔다면 평균 <b class="${te > 0.05 ? 'gd' : te < -0.05 ? 'bd' : ''}">${te >= 0 ? '+' : ''}${te.toFixed(2)}R</b>${SG.ev && !d.ev_n ? ' <span class="muted">(이 기간 지표 일정이 DB 에 없어요)</span>' : ''}</p>`;
+  h += '<div class="sgwrap"><table class="sgtbl"><thead><tr><th>신호</th><th>횟수</th><th>1R</th><th>2R</th><th>손절</th><th title="2R 익절 · -1R 손절로만 했다면 한 번에 평균 몇 R (48시간 안에 어느 쪽도 안 닿으면 0R)">평균 R</th><th title="신호 뒤 20분 안에 같은 종목 · 같은 방향으로 실제 들어간 내 매매 묶음 - 횟수 · 승 · R 합">내 매매</th></tr></thead><tbody>';
   for (const r of rows) {
     const e = r.exp, ec = r.n >= 5 ? (e > 0.15 ? 'gd' : e < -0.15 ? 'bd' : '') : 'muted';
     h += `<tr${r.bad ? ' class="sgbad" title="지난 90일 ' + (d.bad_n || 20) + '번 이상 · 평균 R 마이너스 - 성적 나쁜 신호"' : ''}><td>${r.bad ? '⚠️ ' : ''}${esc(r.tfname)} ${esc(r.name)}</td><td>${r.n}${r.pending ? ` <small class="muted">+${r.pending}</small>` : ''}</td>`
@@ -2561,6 +2570,8 @@ async function sgLoad() {
 $('sgGroup').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.g = b.dataset.v; sgLoad(); };
 $('sgDays').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.days = b.dataset.v; sgLoad(); };
 $('sgSrc').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.src = b.dataset.v; sgLoad(); };
+$('sgSess').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.sess = b.dataset.v; sgLoad(); };
+$('sgEv').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; SG.ev = b.dataset.v; sgLoad(); };
 const SGBAD_KR = { mark: '⚠️ 표시만 - 알림은 그대로 오고 성적 줄에 ⚠️', quiet: '🔕 조용히 - ⚠️ 표시 + 소리 없이', skip: '🚫 안 보냄 - 기록 · 채점만 하고 텔레그램은 안 보내요' };
 $('sgBad').onclick = async (e) => {
   const b = e.target.closest('button'); if (!b) return;
