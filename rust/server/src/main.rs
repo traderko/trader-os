@@ -4275,7 +4275,7 @@ async fn main() {
         tokio::spawn(gp::ma120_tp_loop(data.clone(), http.clone()));
         // 📍 매물대 지지 · 저항 도착 알림 (src/zn.rs) - data/rust_zones.off 가 있으면 안 함
         tokio::spawn(zn::run(data.clone(), http.clone(), py.clone()));
-        tokio::spawn(sig::run(data.clone(), http.clone()));
+        tokio::spawn(sig::run(data.clone(), http.clone(), py.clone()));
         // 📊 더캔이지추격깨 우위표 (src/et.rs) - data/rust_edge.off 가 있으면 안 함
         tokio::spawn(et::run(data.clone(), http.clone(), py.clone()));
         // 🧭 아침 시나리오 카드 (src/sc.rs) - data/rust_scenario.off 가 있으면 안 함

@@ -404,8 +404,84 @@ pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> 
            "rule": "1R = 그 시간봉 ATR(14) 의 절반 · 닿은 자리에서 들어갔다고 보고 다음 5분봉부터 48시간 · 한 봉에서 둘 다 닿으면 손절로"})
 }
 
-/// 5분마다 채점 · 처음 켤 때 기록이 없으면 30일 백필
-pub async fn run(data: std::path::PathBuf, http: reqwest::Client) {
+// ── 📊 주간 신호 리포트 - 토요일 아침 8시 (한국) 뒤 한 번 · 지난 7일 · 금액 없이 R 만 · 📈 흐름방 (우위표와 같은 중요도) ──
+fn kst_parts(t: f64) -> (i64, i64, i64, i64) {
+    let x = t as i64 + 9 * 3600;
+    let days = x.div_euclid(86400);
+    let (_, m, d) = crate::lock::civil_from_days(days);
+    ((days + 4).rem_euclid(7), x.rem_euclid(86400) / 3600, m as i64, d as i64)   // (요일 0=일, 시, 월, 일)
+}
+
+fn weekly_text(data: &Path, st: &Value, now: f64) -> Option<String> {
+    let groups: Vec<String> = stats(data, 7.0, None, None)["groups"].as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+    let lab = |g: &str| -> String {
+        st.get("symbols").and_then(|v| v.as_array()).and_then(|a| a.iter().find(|x| x["key"].as_str() == Some(g)))
+            .and_then(|x| x.get("label")).map(crate::settings::py_str)
+            .unwrap_or_else(|| match g { "gold" => "골드", "nasdaq" => "나스닥", "oil" => "오일", "btc" => "비트", x => x }.to_string())
+    };
+    let mut rows: Vec<(String, Value)> = vec![];
+    for g in &groups {
+        for r in stats(data, 7.0, Some(g), None)["rows"].as_array().cloned().unwrap_or_default() {
+            rows.push((g.clone(), r));
+        }
+    }
+    let n_all: i64 = rows.iter().map(|x| x.1["n"].as_i64().unwrap_or(0)).sum();
+    if n_all == 0 {
+        return None;
+    }
+    let exp_all = rows.iter().map(|x| x.1["exp"].as_f64().unwrap_or(0.0) * x.1["n"].as_f64().unwrap_or(0.0)).sum::<f64>() / n_all as f64;
+    let (_, _, m1, d1) = kst_parts(now - 7.0 * 86400.0);
+    let (_, _, m2, d2) = kst_parts(now - 86400.0);
+    let sg = |x: f64| format!("{}{:.2}R", if x >= 0.0 { "+" } else { "" }, x);
+    let line = |g: &str, r: &Value| format!("• {} {} {} {}번 · 1R {}% · {}", lab(g), r["tfname"].as_str().unwrap_or(""), r["name"].as_str().unwrap_or(""),
+        r["n"], r["r1"].as_i64().unwrap_or(0) * 100 / r["n"].as_i64().unwrap_or(1).max(1), sg(r["exp"].as_f64().unwrap_or(0.0)));
+    let mut ok: Vec<&(String, Value)> = rows.iter().filter(|x| x.1["n"].as_i64().unwrap_or(0) >= 3).collect();
+    ok.sort_by(|a, b| b.1["exp"].as_f64().unwrap_or(0.0).partial_cmp(&a.1["exp"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out = vec![format!("📊 <b>주간 신호 리포트</b> · {m1:02}/{d1:02}~{m2:02}/{d2:02}"),
+                       format!("MT5 로 잡은 닿음 {n_all}번 · 다 들어갔다면 평균 {}", sg(exp_all))];
+    let top: Vec<String> = ok.iter().filter(|x| x.1["exp"].as_f64().unwrap_or(0.0) > 0.0).take(5).map(|x| line(&x.0, &x.1)).collect();
+    let bot: Vec<String> = ok.iter().rev().filter(|x| x.1["exp"].as_f64().unwrap_or(0.0) < 0.0).take(5).map(|x| line(&x.0, &x.1)).collect();
+    if !top.is_empty() {
+        out.push(format!("\n👍 <b>잘 된 신호</b> (3번 이상)\n{}", top.join("\n")));
+    }
+    if !bot.is_empty() {
+        out.push(format!("\n👎 <b>안 된 신호</b>\n{}", bot.join("\n")));
+    }
+    let mine: Vec<String> = rows.iter().filter(|x| x.1["my_n"].as_i64().unwrap_or(0) > 0).map(|(g, r)| format!("• {} {} {} {}번 {}승 · {}", lab(g), r["tfname"].as_str().unwrap_or(""),
+        r["name"].as_str().unwrap_or(""), r["my_n"], r["my_win"], sg(r["my_r"].as_f64().unwrap_or(0.0)).replace("R", "R 합"))).collect();
+    out.push(if mine.is_empty() { "\n🧑 <b>내 매매</b>: 신호 뒤 20분 안에 같은 방향으로 들어간 매매 없음".into() } else { format!("\n🧑 <b>내 매매</b> (신호 뒤 20분 안 · 같은 방향)\n{}", mine.join("\n")) });
+    out.push("<i>닿은 자리에서 들어갔다고 보고 1R = 그 시간봉 ATR 절반 · 2R 익절 / -1R 손절로 셈 · 일주일은 표본이 작아서 참고만 - 자세히는 웹 📊 통계 탭</i>".into());
+    Some(out.join("\n"))
+}
+
+async fn weekly_once(data: &Path, http: &reqwest::Client, py: &str, now: f64) {
+    if data.join("rust_sig_weekly.off").exists() {
+        return;
+    }
+    let (dow, h, m, d) = kst_parts(now);
+    if dow != 6 || h < 8 {
+        return;
+    }
+    let key = format!("{m:02}-{d:02}");
+    let p = data.join("sig_weekly.json");
+    let last = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["last"].as_str().map(String::from));
+    if last.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let Ok(st) = crate::settings::get(data) else { return };
+    let _ = std::fs::write(&p, json!({"last": key}).to_string());
+    let Some(body) = weekly_text(data, &st, now) else { return };
+    let nc = crate::notify::Ctx { data, http, py };
+    let title = "📊 주간 신호 리포트".to_string();
+    let b = body.splitn(2, '\n').nth(1).unwrap_or("").to_string();
+    if !crate::notify::push(&nc, &title, &b, &json!({"type": "edge_table"}), None).await {
+        let _ = crate::notify::push_json(http, py, &json!({"title": title, "body": b, "type": "edge_table"}), 30).await;
+    }
+    log(data, "주간 신호 리포트 보냄");
+}
+
+/// 5분마다 채점 · 처음 켤 때 기록이 없으면 30일 백필 · 토요일 아침 주간 리포트
+pub async fn run(data: std::path::PathBuf, http: reqwest::Client, py: String) {
     tokio::time::sleep(std::time::Duration::from_secs(90)).await;
     if data.join("rust_signals.off").exists() {
         return;
@@ -442,6 +518,7 @@ pub async fn run(data: std::path::PathBuf, http: reqwest::Client) {
         if n > 0 {
             log(&data, &format!("채점 {n}개"));
         }
+        weekly_once(&data, &http, &py, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)).await;
         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
     }
 }
