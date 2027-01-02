@@ -347,6 +347,8 @@ async fn push_inner(c: &Ctx<'_>, title: &str, body: &str, payload: &Value, butto
     if lv == "off" {
         return true;
     }
+    // ⚠️ 성적 나쁜 신호 '조용히' - 소리 없이 (보내는 방은 그대로)
+    let lv = if payload.get("quiet").and_then(|v| v.as_bool()) == Some(true) { "quiet".to_string() } else { lv };
     let Some((token, main)) = tg_cfg(c.data, &st) else { return false };
     if !token.is_empty() && !main.is_empty() {
         let (t, b) = match lv.as_str() {

@@ -1327,6 +1327,12 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
                     tv_log(data, &format!("MT5 계산 안 보냄 - {first} 에서 먼저 보냄 (둘 다 잡음) | {g} {tfname} {what}"));
                     continue;
                 }
+                let bad = crate::sig::is_bad(data, g, tf, &sk);
+                let bmode = crate::sig::bad_mode(data);
+                if bad && bmode == "skip" {
+                    tv_log(data, &format!("MT5 계산 안 보냄 - ⚠️ 성적 나쁜 신호 (안 보냄으로 해 둠) | {g} {tfname} {what}"));
+                    continue;
+                }
                 let mut txt = format!("{} {tfname} {what} {} · 지금 {} (봉 마감 전)", label(&stg, g), pz(y, g), pz(price, g));
                 if let Some(line) = crate::sig::brief(data, g, tf, &sk) {
                     txt = format!("{txt}\n{line}");
@@ -1347,7 +1353,8 @@ pub async fn band_mt5_once(data: &Path, http: &reqwest::Client, py: &str, now: f
                     d.insert("text".into(), json!(txt));
                     png = tokio::time::timeout(std::time::Duration::from_secs(30), tv_band_chart(data, http, &stg, g, &d, now)).await.ok().flatten();
                 }
-                if !crate::notify::push_photo(&nc, &title, &txt, &json!({"type": typ}), None, png.as_deref()).await {
+                let pl = json!({"type": typ, "quiet": bad && bmode == "quiet"});
+                if !crate::notify::push_photo(&nc, &title, &txt, &pl, None, png.as_deref()).await {
                     let _ = crate::notify::push_json(http, py, &json!({"title": title, "body": txt, "type": typ}), 30).await;
                 }
                 tv_log(data, &format!("MT5 계산 보냄 | {}", txt.chars().take(160).collect::<String>()));
@@ -1990,11 +1997,22 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
         }
         // 원비 · 더블비 · 장기이평: ⚠️ 피해야 할 구간 점검 (▲ = 매수 · ▼ = 매도 자리)
         let mut txt = txt.clone();
+        let mut quiet = false;
         if band {
             if let (Some(g), Some((btf, bk))) = (&group, tv_band_key(kind, &txt)) {
                 if let Some(first) = band_dup(g, &btf, &bk, "트뷰") {
                     tv_log(data, &format!("안 보냄 - {first} 에서 먼저 보냄 (둘 다 잡음) | {}", txt.chars().take(120).collect::<String>()));
                     return;
+                }
+                if crate::sig::is_bad(data, g, &btf, &bk) {
+                    match crate::sig::bad_mode(data).as_str() {
+                        "skip" => {
+                            tv_log(data, &format!("안 보냄 - ⚠️ 성적 나쁜 신호 (안 보냄으로 해 둠) | {}", txt.chars().take(120).collect::<String>()));
+                            return;
+                        }
+                        "quiet" => quiet = true,
+                        _ => {}
+                    }
                 }
                 if let Some(line) = crate::sig::brief(data, g, &btf, &bk) {
                     txt = format!("{txt}\n{line}");
@@ -2011,7 +2029,7 @@ pub async fn tv_hook(data: &Path, http: &reqwest::Client, py: &str, raw: &str, n
                 }
             }
         }
-        let ok = crate::notify::push_photo(&nc, &title, &txt, &json!({"type": typ}), None, png.as_deref()).await;
+        let ok = crate::notify::push_photo(&nc, &title, &txt, &json!({"type": typ, "quiet": quiet}), None, png.as_deref()).await;
         if !ok {
             let _ = crate::notify::push_json(&http, &py, &json!({"title": title, "body": txt, "type": typ}), 30).await;
         }

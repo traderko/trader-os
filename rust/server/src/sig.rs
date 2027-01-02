@@ -296,6 +296,50 @@ fn detect(g: &str, tf: &str, sec: i64, m5: &[Bar], htf: &[Bar], off: f64) -> Vec
 }
 
 /// 알림에 붙이는 한 줄 - 이 신호(종목 · 시간봉 · 종류)의 지난 90일 성적
+// ── ⚠️ 성적 나쁜 신호 - 지난 90일 20번 이상 · 평균 R 마이너스 ──
+pub const BAD_N: i64 = 20;
+
+/// 나쁜 신호 알림을 어떻게: "mark"(⚠️ 표시만 · 기본) · "quiet"(⚠️ + 소리 없이) · "skip"(안 보냄 · 기록은 함)
+pub fn bad_mode(data: &Path) -> String {
+    std::fs::read(data.join("sig_bad.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["mode"].as_str().map(String::from)).filter(|m| ["mark", "quiet", "skip"].contains(&m.as_str())).unwrap_or_else(|| "mark".into())
+}
+
+pub fn set_bad_mode(data: &Path, m: &str) {
+    let _ = std::fs::write(data.join("sig_bad.json"), json!({"mode": m}).to_string());
+}
+
+/// 90일 (종목, 시간봉, 신호) → (횟수, 1R, 평균 R)
+fn tally90(v: &[Value], now: f64) -> std::collections::HashMap<(String, String, String), (i64, i64, f64)> {
+    let mut m: std::collections::HashMap<(String, String, String), [i64; 4]> = Default::default();
+    for x in v {
+        if x["res"].is_null() || now - x["wall"].as_f64().unwrap_or(0.0) > 90.0 * 86400.0 {
+            continue;
+        }
+        let (Some(g), Some(tf), Some(k)) = (x["g"].as_str(), x["tf"].as_str(), x["k"].as_str()) else { continue };
+        let e = m.entry((g.into(), tf.into(), k.into())).or_insert([0; 4]);
+        e[0] += 1;
+        if x["res"]["r1"].as_bool() == Some(true) { e[1] += 1 }
+        if x["res"]["r2"].as_bool() == Some(true) { e[2] += 1 }
+        if x["res"]["stop"].as_bool() == Some(true) || x["res"]["stop_after1"].as_bool() == Some(true) { e[3] += 1 }
+    }
+    m.into_iter().map(|(key, c)| (key, (c[0], c[1], (2.0 * c[2] as f64 - c[3] as f64) / c[0] as f64))).collect()
+}
+
+fn is_bad_t(t: (i64, i64, f64)) -> bool {
+    t.0 >= BAD_N && t.2 < 0.0
+}
+
+/// 이 신호가 성적 나쁜 신호인가 (90일 20번 이상 · 평균 R < 0)
+pub fn is_bad(data: &Path, g: &str, tf: &str, k: &str) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+    let v = {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load(data)
+    };
+    tally90(&v, now).get(&(g.to_string(), tf.to_string(), k.to_string())).map(|t| is_bad_t(*t)).unwrap_or(false)
+}
+
 pub fn brief(data: &Path, g: &str, tf: &str, k: &str) -> Option<String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let v = {
@@ -319,6 +363,9 @@ pub fn brief(data: &Path, g: &str, tf: &str, k: &str) -> Option<String> {
         return None;
     }
     let exp = (2.0 * r2 as f64 - st as f64) / n as f64;
+    if is_bad_t((n, r1, exp)) {
+        return Some(format!("⚠️ <b>성적 나쁜 신호</b> · 지난 90일 {n}번 · 1R {}% · 평균 {:.2}R", r1 * 100 / n, exp));
+    }
     let head = format!("📊 이 신호 지난 90일 {n}번 · 1R {}% · 평균 {}{:.2}R", r1 * 100 / n, if exp >= 0.0 { "+" } else { "" }, exp);
     Some(if n < 5 { format!("{head} <i>(표본 적음)</i>") } else { head })
 }
@@ -385,10 +432,14 @@ pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> 
             }
         }
     }
+    let t90 = group.map(|_| tally90(&v, now)).unwrap_or_default();
     let order = ["w0", "w1", "w6", "w7", "w2", "w3", "w4", "w5", "lu", "ld", "tu", "td"];
     let mut rows: Vec<Value> = m.iter().map(|((k, ti), c)| {
         let me = my.get(&(k.clone(), *ti));
+        let tfk = TFS.get(*ti).map(|x| x.0).unwrap_or("?");
+        let bad = group.and_then(|g| t90.get(&(g.to_string(), tfk.to_string(), k.clone()))).map(|t| is_bad_t(*t)).unwrap_or(false);
         json!({
+        "bad": bad,
         "my_n": me.map(|x| x.0).unwrap_or(0), "my_win": me.map(|x| x.1).unwrap_or(0), "my_r": me.map(|x| (x.2 * 100.0).round() / 100.0).unwrap_or(0.0),
         "k": k, "name": name(k), "tf": TFS.get(*ti).map(|x| x.0).unwrap_or("?"), "tfname": TFS.get(*ti).map(|x| x.2).unwrap_or("?"),
         "n": c[0], "r1": c[1], "r2": c[2], "stop": c[3], "pending": c[4],
@@ -401,7 +452,7 @@ pub fn stats(data: &Path, days: f64, group: Option<&str>, src: Option<&str>) -> 
     gs.sort();
     gs.dedup();
     json!({"rows": rows, "groups": gs, "since": if first.is_finite() { Value::from(first) } else { Value::Null }, "total": v.len(),
-           "rule": "1R = 그 시간봉 ATR(14) 의 절반 · 닿은 자리에서 들어갔다고 보고 다음 5분봉부터 48시간 · 한 봉에서 둘 다 닿으면 손절로"})
+           "bad_mode": bad_mode(data), "bad_n": BAD_N, "rule": "1R = 그 시간봉 ATR(14) 의 절반 · 닿은 자리에서 들어갔다고 보고 다음 5분봉부터 48시간 · 한 봉에서 둘 다 닿으면 손절로"})
 }
 
 // ── 📊 주간 신호 리포트 - 토요일 아침 8시 (한국) 뒤 한 번 · 지난 7일 · 금액 없이 R 만 · 📈 흐름방 (우위표와 같은 중요도) ──

@@ -692,7 +692,7 @@ const ONCE: [&str; 9] = ["POST /lock/confirm", "POST /lock/manual-lock", "POST /
                           "POST /accounts/{account_number}/grid/execute", "POST /accounts/{account_number}/grid/close",
                           "POST /live/{account_number}/close", "POST /live/{account_number}/market"];
 
-const ROUTES: [&str; 144] = [
+const ROUTES: [&str; 146] = [
     "POST /accounts",
     "GET /admin/api/ping",
     "PATCH /accounts/{account_number}/mt5", "PATCH /accounts/{account_number}/default",
@@ -715,7 +715,7 @@ const ROUTES: [&str; 144] = [
     "POST /donations", "PUT /donations/{did}", "DELETE /donations/{did}", "DELETE /trade-images/{image_id}",
     "PUT /fx", "PUT /accounts/{account_number}/grid/ma120",
     "GET /zones/source", "PUT /zones/source", "GET /admin/api/zones/source", "PUT /admin/api/zones/source",
-    "GET /signals/stats", "POST /signals/backfill",
+    "GET /signals/stats", "POST /signals/backfill", "GET /signals/bad", "PUT /signals/bad",
     "PUT /backtest/{key}/tags",
     "GET /admin/api/events",
     "PATCH /admin/api/phrases/{id}", "POST /admin/api/phrases", "POST /admin/api/phrases/to-guidelines", "POST /admin/api/phrases/defaults", "DELETE /admin/api/phrases/{id}", "POST /admin/api/accounts", "PATCH /admin/api/accounts/{id}", "DELETE /admin/api/accounts/{id}", "POST /admin/api/accounts/{id}/restart-mt5", "POST /admin/api/accounts/{id}/unlock", "POST /admin/api/accounts/{id}/loss-limit-release", "POST /admin/api/accounts/{id}/loss-limit-reset", "GET /admin/api/telegram/chats", "PUT /admin/api/wallets", "GET /symbols", "GET /debug-check", "GET /events/week", "GET /admin/api/accounts", "GET /admin/api/status", "GET /admin/api/update", "GET /admin/api/update/source", "PUT /admin/api/update/source",
@@ -3389,6 +3389,16 @@ fn app(state: Shared) -> Router {
         .route("/rs/live/{account_number}", get(live_snap))
         .route("/rs/zones/compute", get(zones_compute))
         .route("/rs/zones/source", get(zones_source_get).put(zones_source_put))
+        .route("/rs/signals/bad", get(|State(s): State<Shared>| async move { Json(json!({"mode": sig::bad_mode(&s.data), "n": sig::BAD_N})).into_response() })
+            .put(|State(s): State<Shared>, Json(v): Json<Value>| async move {
+                match v["mode"].as_str().filter(|m| ["mark", "quiet", "skip"].contains(m)) {
+                    Some(m) => {
+                        sig::set_bad_mode(&s.data, m);
+                        Json(json!({"mode": sig::bad_mode(&s.data), "n": sig::BAD_N})).into_response()
+                    }
+                    None => err(StatusCode::BAD_REQUEST, "mode 는 mark · quiet · skip"),
+                }
+            }))
         .route("/rs/signals/stats", get(|State(s): State<Shared>, axum::extract::Query(q): Q| async move {
             let days = q.get("days").and_then(|x| x.parse::<f64>().ok()).unwrap_or(30.0).clamp(1.0, 365.0);
             let g = q.get("group").filter(|x| !x.is_empty() && x.as_str() != "all").cloned();
